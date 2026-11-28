@@ -491,7 +491,6 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
         page.insert_text((left, 39), header_title, fontsize=15, fontname="hebo", color=navy)
         page.draw_line((left, 55), (right, 55), color=navy, width=1.1)
         page.draw_line((left, 810), (right, 810), color=(0.82, 0.84, 0.87), width=0.5)
-        page.insert_text((right - 75, 826), f"Halaman {page_number}", fontsize=8, fontname="helv", color=muted)
         y = top
 
     def wrap_cell(value, font, size, width):
@@ -660,7 +659,15 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
 
     try:
         new_page()
-        lines = content.splitlines()
+        # The model may emit manual page labels; pagination belongs to the renderer.
+        lines = [
+            line for line in content.splitlines()
+            if not re.fullmatch(
+                r"\s*Halaman\s+\d+(?:\s+dari\s+\d+)?\s*",
+                line,
+                flags=re.I,
+            )
+        ]
         blocks, current_table = [], []
 
         def flush_table():
@@ -773,6 +780,24 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
                 draw_paragraph(label, size=size, font="hebo", color=navy, gap=5)
                 continue
             draw_paragraph(value)
+
+        # Stamp one authoritative footer after pagination is complete.
+        total_pages = doc.page_count
+        footer_rect = fitz.Rect(left, 814, right, 835)
+        for physical_page_number, physical_page in enumerate(doc, start=1):
+            footer_text = f"Halaman {physical_page_number} dari {total_pages}"
+            remaining = physical_page.insert_textbox(
+                footer_rect,
+                footer_text,
+                fontsize=8,
+                fontname="helv",
+                color=muted,
+                align=fitz.TEXT_ALIGN_CENTER,
+            )
+            if remaining < 0:
+                raise ValueError(
+                    f"Footer PDF tidak muat pada halaman {physical_page_number}."
+                )
         return doc.tobytes(deflate=True)
     finally:
         doc.close()
@@ -2578,6 +2603,27 @@ def validate_document_file(format_name: str, prompt: str, data: bytes, enforce_m
                 raise ValueError("PDF tidak memiliki halaman atau teks.")
             result["pages"] = doc.page_count
             result["text_chars"] = len(extracted.strip())
+
+            # Verify one centered renderer-owned footer on every physical page.
+            # Body references (such as a table of contents) are outside this band.
+            for physical_page_number, page in enumerate(doc, start=1):
+                expected_footer = f"Halaman {physical_page_number} dari {doc.page_count}"
+                footer_hits = page.search_for(expected_footer)
+                if len(footer_hits) != 1:
+                    raise ValueError(
+                        f"Footer halaman {physical_page_number} harus muncul tepat sekali; "
+                        f"ditemukan {len(footer_hits)}."
+                    )
+                footer_box = footer_hits[0]
+                if (
+                    abs(((footer_box.x0 + footer_box.x1) / 2) - (page.rect.width / 2)) > 2.0
+                    or footer_box.y0 < 812
+                    or footer_box.y1 > 837
+                ):
+                    raise ValueError(
+                        f"Footer halaman {physical_page_number} tidak berada di tengah bawah "
+                        f"pada posisi standar: {tuple(round(v, 2) for v in footer_box)}."
+                    )
 
             page_sizes = [(round(page.rect.width), round(page.rect.height)) for page in doc]
             result["page_sizes"] = page_sizes
