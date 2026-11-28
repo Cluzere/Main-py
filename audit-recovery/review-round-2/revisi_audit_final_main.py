@@ -4679,8 +4679,8 @@ class ClouzerBot(commands.Bot):
             # Keep the pending task for an intentional manual retry after review.
             retry_prompt = str(task.get("prompt") or "")
             if re.search(
-                r"(?i)\\b(?:100|seratus)\\s*[- ]?(?:halaman|pages?)\\b|"
-                r"\\b(?:halaman|pages?)\\s*[- ]?(?:100|seratus)\\b",
+                r"(?i)\b(?:100|seratus)\s*[- ]?(?:halaman|pages?)\b|"
+                r"\b(?:halaman|pages?)\s*[- ]?(?:100|seratus)\b",
                 retry_prompt,
             ):
                 task["auto_resume"] = False
