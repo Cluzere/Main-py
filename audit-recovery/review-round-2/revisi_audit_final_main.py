@@ -4675,6 +4675,23 @@ class ClouzerBot(commands.Bot):
             task = normalize_pending_retry_task(state.get("pending_retry_task"))
             if not task or task.get("kind") != "file" or task.get("format") != "pdf":
                 continue
+            # Never replay oversized 100-page PDF prompts automatically at startup.
+            # Keep the pending task for an intentional manual retry after review.
+            retry_prompt = str(task.get("prompt") or "")
+            if re.search(
+                r"(?i)\\b(?:100|seratus)\\s*[- ]?(?:halaman|pages?)\\b|"
+                r"\\b(?:halaman|pages?)\\s*[- ]?(?:100|seratus)\\b",
+                retry_prompt,
+            ):
+                task["auto_resume"] = False
+                state["pending_retry_task"] = task
+                await self.save_memory()
+                logging.warning(
+                    "[PDF-STARTUP-RESUME] scope=%s stage=oversized_prompt_blocked "
+                    "page_target=100 action=manual_retry_required",
+                    scope_key,
+                )
+                continue
             if task.get("delivery_started") is True:
                 logging.error(
                     "[PDF-STARTUP-RESUME] scope=%s stage=delivery_reconciliation_required action=manual_inspection_required",
