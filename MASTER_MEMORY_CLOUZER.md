@@ -12,6 +12,41 @@
 
 
 
+## HANDOFF AKTIF — UNTUK SESI BERIKUTNYA
+
+**Proyek:** CLOUZER AI  
+**Tanggal handoff:** 29 November 2026  
+**Repository/branch:** `Cluzere/Main-py` / `audit-recovery-gpt-2026-11-23`
+
+### Status terakhir
+- Global Workload Manager telah dipatch pada kandidat dan dicatat pada §52.76.
+- Source/test commit: `933814e5a0f8e1077b6106e8501b202ad41a8f33`.
+- Exact-head GitHub Actions: **3/3 SUCCESS**. Run: [46128684441](https://github.com/Cluzere/Main-py/actions/runs/46128684441), [46128684437](https://github.com/Cluzere/Main-py/actions/runs/46128684437), [46128684496](https://github.com/Cluzere/Main-py/actions/runs/46128684496).
+- File: `audit-recovery/review-round-2/revisi_audit_final_main.py`, `clouzer_workload.py`, `test_clouzer_workload.py`. Blob SHA dan detail GWM ada di §52.76.
+- Assistant sebelumnya menyatakan kandidat siap untuk controlled restart manual oleh pengguna.
+
+### Yang belum terbukti
+- **Wispbyte belum terbukti direstart setelah commit GWM.** Aktivasi GWM di proses runtime = NOT VERIFIED.
+- CPU/RAM/throttling pada workload nyata, PDF auto-resume/persistence, PDF 100 halaman, Discord attachment delivery, PPTX visual live, dan automatic upload CLOUZER→Box = NOT VERIFIED.
+- Isu indikator Discord “🌐 Sedang menelusuri web secara live...” masih belum ditemukan akar masalahnya. Log §52.74 menunjukkan web calls selesai total 6.419 detik, first text 54.631 detik, response completion 586.667 detik; jangan menyebut search call berlangsung 10 menit.
+
+### Langkah berikutnya
+1. Fetch current branch HEAD dan cocokkan source/helper sebelum menyatakan versi kandidat.
+2. Tanyakan/konfirmasi apakah pengguna sudah melakukan restart manual setelah GWM patch; jangan menganggap sudah.
+3. Jika pengguna memilih restart, minta satu controlled restart manual pada Wispbyte candidate runtime, lalu kumpulkan log sampai `[ONLINE]` dan SHA checkout. Jangan jalankan stress/load test atau CPU spike.
+4. Setelah runtime terverifikasi, lanjutkan audit read-only lifecycle progress indicator web-search jika diminta.
+
+### Batas otorisasi
+- Hanya branch kandidat `audit-recovery-gpt-2026-11-23`.
+- Jangan mengubah production `/home/container/main.py` atau branch `main`.
+- Jangan merge PR #6, deploy, restart, atau mengubah Startup Command/config Wispbyte dari sisi asisten.
+- Pengguna mengendalikan restart.
+- Pengguna telah menerima satu warning Wispbyte dan menghindari risiko banned 5 jam; jangan meminta tes beban atau live testing berulang.
+- Jangan menurunkan PDF validator atau mengubah acceptance criteria.
+- Handoff ini hanya dihapus oleh sesi penerima setelah dibaca dan direkonsiliasi sesuai aturan A0. Jangan hapus saat menyiapkan handoff.
+
+---
+
 # A. ATURAN INDUK — WAJIB DIIKUTI
 
 ## A0. ATURAN PERTAMA — WAJIB BACA ATURAN DAN LANGSUNG RAWAT MASTER MEMORY — PRIORITAS TERTINGGI
@@ -567,58 +602,42 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 
 # F. KANDIDAT — PLANNING / PEKERJAAN BERIKUTNYA
 
-**AUDIT CPU / PROMPT BERAT — 28 NOVEMBER 2026 (READ-ONLY, BELUM ADA PATCH KODE):**
-- Source kandidat diperiksa langsung pada `audit-recovery/review-round-2/revisi_audit_final_main.py`; tidak ada perubahan source, helper, test, workflow, Startup Command, deployment, atau restart.
-- Background tasks yang dibuat eksplisit oleh source: global slash-command sync (delay 1.5 detik, satu kali) dan startup PDF resume (satu kali per proses, menunggu Discord READY, hanya satu PDF eligible per boot). Selain itu ada resource-tracker thread dan Box OAuth HTTP listener. Pencarian source tidak menemukan loop polling aplikasi yang terus-menerus selain sampling tracker; library Discord/aiohttp tetap memiliki aktivitas internal yang tidak diatribusikan oleh log ini.
-- Startup PDF resume hanya memproses tugas jika ada pending PDF yang eligible; ketika ada, source mengeluarkan `[PDF-STARTUP-RESUME] stage=starting`. Log Wispbyte 28 Nov yang diberikan pengguna tidak menampilkan marker tersebut, jadi tidak ada bukti PDF resume sedang berjalan pada periode CPU naik. Ketiadaan marker bukan bukti absolut tanpa log level/runtime tracing lengkap.
-- Resource tracker mengambil snapshot procfs/cgroup setiap 1 detik, menulis satu baris CSV, dan membuat ringkasan tiap 30 detik. Peringatan `[RESOURCE-ALERT]` dipicu jika CPU >=80% atau ada delta throttling >0; dengan demikian alert tracker dapat muncul walau rata-rata CPU rendah. Tracker mengukur agregat proses/cgroup, bukan CPU per coroutine/thread/fungsi; log yang ada tidak bisa mengidentifikasi pemakan CPU.
-- Source saat ini memiliki `MAX_CONCURRENT_AI_CALLS=4`, `MAX_CONCURRENT_ATTACHMENTS=3`, antrean per scope, dan batas ukuran lampiran/konteks. Ini bukan scheduler global yang mengklasifikasikan prompt berat atau mengendalikan CPU lintas scope.
-- PDF panjang dapat melakukan hingga 12 continuation calls sequentially dengan target konten sampai 350.000 karakter; itu beban kerja panjang, bukan lonjakan paralel. Format lain dan prompt analisis panjang belum memakai kebijakan heavy-work global yang seragam.
-- Interpretasi log pengguna 28 Nov: kuota cgroup berubah dari `100000 100000` menjadi `35000 100000` sekitar 90 detik setelah ONLINE; angka itu kuota 100% lalu 35%, bukan pemakaian aktual. CPU terukur naik hingga sekitar 32% dan ada throttling. Log tidak menunjukkan PDF generation marker. Akar penyebab kenaikan CPU belum teridentifikasi.
-- Rekomendasi desain (belum diimplementasikan): klasifikasi beban di jalur ingress/turn; satu scheduler global untuk pekerjaan CPU-heavy dengan concurrency ketat; semaphore terpisah untuk parsing/rendering/visual/audio; chunking dan cooperative yield di antara tahap berat; batas waktu/ukuran yang eksplisit; dan telemetry per tahap agar CPU dapat diatribusikan. Jangan membuat CPU spike buatan. Host quota tidak dapat dijamin/dikendalikan penuh oleh aplikasi.
-- Next action: tambahkan instrumentasi ringan per tahap dan audit fungsi CPU-bound/loops sebelum memilih patch. Setelah itu desain satu kebijakan yang mencakup file generation, file reading/parsing, prompt panjang/deep reasoning, image/audio, ZIP extraction, dan tool workflows. Kode belum diubah; perlu persetujuan terpisah sebelum patch.
+## F1. Status terkini setelah implementasi Global Workload Manager — 29 November 2026
+
+- Implementasi GWM pada kandidat telah selesai sesuai §52.76. Jangan kembali memperlakukan GWM sebagai backlog desain atau mengatakan belum diimplementasikan.
+- Candidate entrypoint: `audit-recovery/review-round-2/revisi_audit_final_main.py`.
+- GWM helper: `audit-recovery/review-round-2/clouzer_workload.py`.
+- GWM regression tests: `audit-recovery/review-round-2/test_clouzer_workload.py`.
+- Source/test commit yang dicatat §52.76: `933814e5a0f8e1077b6106e8501b202ad41a8f33`. Candidate entrypoint blob `004e7b794bc093767a5959aaeb98e66ace6585e9`; helper blob `c2d532df7970e6dea1fcf1fd61fe2f6f7aeb3a12`; test blob `490eb428770dd197b42d0a658b0148cd8d481d29`. Selalu fetch HEAD dan file aktual sebelum tindakan; jangan menganggap SHA statis sebagai HEAD.
+- Exact-head CI untuk source/test commit tersebut dicatat PASS 3/3 pada §52.76: audit candidate syntax, audit recovery candidate, dan CLOUZER multi-format file audit. Run: [46128684441](https://github.com/Cluzere/Main-py/actions/runs/46128684441), [46128684437](https://github.com/Cluzere/Main-py/actions/runs/46128684437), [46128684496](https://github.com/Cluzere/Main-py/actions/runs/46128684496).
+- GWM mencakup global admission/queue, heavy-work concurrency, per-kind attachment/image caps, host-pressure admission, cancellation/timeout cleanup, fairness, serta lock-allocation hardening. Detail dan batasnya ada di §52.76.
+- Kandidat dinyatakan siap untuk controlled restart oleh pengguna berdasarkan source/CI. Ini **bukan** bukti runtime CPU safety, live Discord/provider, PDF persistence/auto-resume, atau delivery.
+- **Belum ada bukti bahwa Wispbyte sudah direstart setelah GWM commit.** Log startup yang pernah dikirim pengguna adalah bukti runtime pada saat log tersebut saja; cocokkan SHA startup terbaru sebelum menganggap GWM sudah aktif. Status aktivasi GWM runtime: **NOT VERIFIED**.
+- Pengguna yang melakukan restart. Jangan restart, deploy, atau mengubah Startup Command/config Wispbyte dari sisi asisten. Jangan merge PR #6 atau menyentuh production.
+- Karena pengguna pernah menerima warning Wispbyte dan menyatakan risiko banned 5 jam, jangan jalankan stress/load test, CPU spike, atau live test berulang. Tahap runtime berikutnya hanya controlled restart oleh pengguna jika ia memilih, lalu observasi startup/log normal tanpa tes beban.
+
+## F2. Masalah progress indicator web-search — diagnosis terpisah
+
+- Log §52.74: dua web search calls selesai dalam 6.419 detik; first text 54.631 detik; request selesai setelah 586.667 detik. Pengguna melihat indikator “Sedang menelusuri web secara live...” tertahan beberapa menit.
+- Jangan menyimpulkan search call memakan hampir 10 menit. Durasi search yang tercatat jauh lebih pendek.
+- Akar penyebab indikator Discord yang tertahan dan lamanya response generation tetap **NOT VERIFIED**. Audit source read-only lifecycle progress/edit/cleanup di semua terminal/error/cancel paths jika pekerjaan ini dilanjutkan. Jangan menggabungkannya dengan GWM atau menyatakan GWM pasti memperbaiki indikator.
+
+## F3. Next action
+
+1. Jika pengguna melakukan controlled restart, minta log startup sampai `[ONLINE]` dan catat SHA checkout yang benar-benar ter-fetch. Tidak perlu membuat stress test.
+2. Jika bot ONLINE, cukup verifikasi startup tanpa memicu beban tambahan. Status GWM runtime hanya boleh PASS setelah source/helper yang berjalan cocok dengan commit kandidat.
+3. Setelah itu, audit read-only lifecycle indikator web-search bila pengguna meminta kelanjutan.
+4. PDF 100-page acceptance, startup-resume live behavior, real Discord attachment delivery, CPU/RAM/throttle under workload, PPTX visual live acceptance, dan automatic CLOUZER→Box upload tetap NOT VERIFIED kecuali ada bukti baru.
+5. Jangan mengulang tes live yang berisiko warning. Jangan menurunkan validator PDF atau mengubah acceptance criteria demi hasil semu.
+
+## F4. Batas otorisasi
+
+- Candidate branch saja: `audit-recovery-gpt-2026-11-23`.
+- Production root `/home/container/main.py`, production branch `main`, deployment, merge PR #6, dan konfigurasi permanen Wispbyte dilindungi.
+- Tidak ada izin restart dari asisten; pengguna mengendalikan restart.
+- Perubahan kode kandidat berikutnya harus mengikuti aturan A, termasuk otorisasi, exact-head CI, dan pembaruan Master Memory.
 
 
-**PEMBARUAN STATUS — 28 NOVEMBER 2026:** PyMuPDF static audit, existing PDF rendering optimizations, and Wispbyte dependency checks remain as recorded in §§52.57–52.61. Existing CPU-work reduction (deduplicated validation/cached PyMuPDF extraction) is retained; it is not a Python CPU-throttling mechanism. Wispbyte previously stopped a server for average CPU 15.98% (user-supplied email); the approximate 15% threshold discussed historically was unverified community context. Cgroup quota is host-side and has varied between `100000 100000` and `35000 100000`.
-
-**PDF LONG-OUTPUT REGRESSION — NEW ACTIVE PRIORITY:** User supplied 100-page PDF test logs on 28 November. Resource samples showed CPU peak 17.9% one-core, RSS ~127 MB, cgroup memory ~160 MB / 588.8 MB, quota later `35000 100000`, and zero throttle events. At 02:10:50, log recorded `[FILE-RETRY] reason=stream_interrupted partial_chars=65536`; user-facing failure followed at 02:11:04. Candidate source inspection found global 65.536-character cap was applied to file-generation SSE as well as normal chat; the append helper raises when exceeded and the stream wrapper can reclassify that exception as `ResponsesStreamInterrupted`. Exact 65.536 match strongly implicates the internal cap, although previous historical SSE timeouts/rate-limit errors (§G1 around lines 790–792) mean real transport/provider interruptions remain possible. Patch now committed:
-- File generation cap: `MAX_FILE_RESPONSES_OUTPUT_CHARS=350000` default, max 500000.
-- Normal chat cap remains 65536.
-- SSE append paths select per-request cap.
-- Retry log now includes exception type/message.
-- Regression test added.
-Exact candidate code/test commit: `c4007796e21fcc1b249d19fbaeffeb3c8d5369c9`. Exact-head CI PASS (§52.67); live retest NOT VERIFIED.
-
-1. **PDF 100-page stream fix — priority 1.**
-   - First verify all required GitHub Actions on exact SHA `c4007796...` reach terminal SUCCESS; if a test/workflow fails, inspect logs, fix candidate only, commit, and repeat.
-   - After CI PASS, ask user to update/restart only the Wispbyte candidate runtime when they explicitly choose to do so. Do not restart/deploy it yourself and do not touch production.
-   - Run the same controlled 100-page PDF prompt once. Verify startup SHA, `[PDF-CONTINUATION]` pass/total/target logs, absence/presence of `[FILE-RETRY]` with detailed exception, final page count, validator result, CPU/RAM/quota/throttle, and Discord attachment send separately.
-   - If it still interrupts, use newly logged `error_type` and `error` to distinguish output cap, SSE timeout, provider rate limit, and transport failure. Do not assume CPU is the cause from low CPU utilization.
-   - Preserve minimum-100-page validator; never lower the requested page count to make the test pass.
-2. **PPTX live acceptance — next priority after PDF stream regression closes.** Candidate visual fail-closed/routing CI is recorded in §52.64; Wispbyte live visual generation and artifact review remain NOT VERIFIED. Use one controlled 5-slide test only after the PDF issue is closed.
-3. **CSV/JSON and reliability backlog:** inspect only reproducible gaps; SSE interruption/provider rate-limit/backoff remains separate from PDF rendering and CPU optimization.
-4. **Discord attachment delivery:** verify send, receipt, and download separately from file creation/validation.
-5. **CLOUZER → Box automatic upload:** remains NOT VERIFIED.
-
-**Batas otorisasi:** perubahan hanya pada candidate branch `audit-recovery-gpt-2026-11-23`. Production `/home/container/main.py`, branch `main`, PR #6 merge, Wispbyte Startup Command, deployment, dan restart tetap dilindungi. Pengguna mengendalikan restart Wispbyte. Jangan mengubah atau melemahkan PDF validator.
-
-Setiap bukti baru harus dipilah ke C/D/E/F/G. Jangan menandai CI, runtime, PDF 100 halaman, atau Discord delivery PASS tanpa bukti.
-
-
-
-**HANDOFF SESI BARU + RENCANA CPU/WORKLOAD — 28 NOVEMBER 2026:**
-- Handoff aktif disimpan sementara di bagian awal dokumen dengan judul `HANDOFF AKTIF — UNTUK SESI BERIKUTNYA`. Penerima wajib membaca A–F dan blok tersebut, merekonsiliasi informasi ke bagian permanen, lalu menghapus hanya blok sementara dan mencatat penerimaannya di arsip G.
-- Status PDF startup-resume mengacu §52.69: source/helper/test committed dan exact-head CI PASS 3/3 pada `2b096388e74783407bdf8479dcb1c620b5b21169`; seluruh acceptance live Wispbyte, persistensi, auto-resume, PDF, Discord delivery, dan CPU tetap NOT VERIFIED.
-- CPU audit masih diagnosis belum tuntas. Jangan menganggap startup resume sebagai penyebab CPU ramp tanpa marker/log. Rencana berikut: live validation terkontrol; ukur stage-level CPU/wall time dengan instrumentasi rendah overhead; baru setelah bukti, rancang global workload scheduler untuk prompt panjang, analisis berat, parsing/render PDF, ZIP, image/audio, multi-tool, dan generator dokumen.
-- Desain scheduler yang dituju: global admission control + antrean, kelas ringan/berat, concurrency per tahap, backpressure berdasarkan beban/queue, chunking/cooperative yield, timeout/cancellation, serta telemetry task-level. Jaga interaksi ringan tetap responsif. Tidak menjanjikan hard CPU cap karena quota dikendalikan host.
-- Tidak ada patch kode atau tindakan runtime dalam sesi handoff ini. Implementasi GWM memerlukan instruksi eksplisit; seluruh perubahan kandidat saja.
-## F.1. Keputusan terbaru: hentikan live testing dan prioritaskan diagnosis read-only — 28 November 2026
-
-- Pengguna menyatakan sudah menerima satu peringatan Wispbyte; dua peringatan berikutnya berisiko menyebabkan banned 5 jam. Pengguna secara eksplisit mengatakan testing runtime sudah cukup dan tidak ingin mengambil risiko peringatan tambahan.
-- Karena itu, item lama di F yang meminta controlled 100-page PDF retest atau PPTX live test ditangguhkan. Jangan meminta restart atau mengulang tes tersebut. Status PDF live acceptance tetap NOT VERIFIED, bukan PASS.
-- Global workload scheduler tetap backlog desain. Jangan menjalankan stress/load test, CPU spike buatan, atau eksperimen untuk memicu quota. Bila diminta melanjutkan, mulai dengan source inspection read-only dan rancangan pengukuran low-overhead; tidak ada patch yang diizinkan secara otomatis.
-- Isu indikator Discord “🌐 Sedang menelusuri web secara live...” tertahan beberapa menit harus diaudit terpisah dari latensi web search. Log terbaru menunjukkan dua web calls selesai 6.419s, first text 54.631s, tetapi request selesai 586.667s. Akar penyebab progress indicator yang tidak diperbarui belum diketahui.
-- Detail log, batas diagnosis, dan handoff sesi berikutnya ada di blok HANDOFF AKTIF dan arsip G §52.74.
 
 # G. ARSIP KRONOLOGIS LENGKAP — RIWAYAT ASLI DIPERTAHANKAN
 
@@ -6151,3 +6170,16 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - Live Discord/provider, PDF persistence/auto-resume, real multi-user, CPU/RAM/throttling sesudah restart masih **NOT VERIFIED**. Jangan lakukan stress/load test atau CPU spike.
 - Pengguna yang melakukan restart; assistant tidak restart/deploy. Setelah restart, kumpulkan log startup sampai [ONLINE]/Ready, marker `[PDF-STARTUP-RESUME]`, dan status task PDF dari `memory.json` dalam bentuk tersensor. Verifikasi file runtime adalah kandidat yang tepat.
 - Jangan merge PR #6, jangan ubah production source/branch, dan jangan ubah Startup Command atau konfigurasi Wispbyte.
+
+## 52.77 New-session handoff after GWM implementation — 29 November 2026
+
+- Pengguna memulai sesi baru setelah assistant melaporkan GWM selesai dan kandidat siap untuk controlled restart. Prosedur A0 dijalankan: Master Memory versi branch kandidat difetch, aturan A dibaca, bagian B–F direkonsiliasi, dan arsip G ditinjau untuk status terbaru.
+- Sumber status implementasi terbaru adalah §52.76, bukan planning CPU/GWM lama di F atau handoff historis §52.70. GWM sudah diimplementasikan pada kandidat; jangan menyebutnya masih berupa rancangan.
+- Source/test commit GWM: `933814e5a0f8e1077b6106e8501b202ad41a8f33`; helper `clouzer_workload.py`; test `test_clouzer_workload.py`. Exact-head CI tercatat 3/3 SUCCESS dengan run IDs 46128684441, 46128684437, 46128684496. Detail, blob SHA, dan batas bukti ada di §52.76.
+- Status runtime: **NOT VERIFIED**. Tidak ada bukti dalam pesan terbaru bahwa Wispbyte telah direstart setelah GWM commit atau bahwa proses aktif memuat helper/source GWM. Jangan mengklaim GWM sudah aktif di runtime hanya dari CI.
+- Keputusan restart tetap di tangan pengguna. Assistant tidak restart/deploy, tidak mengubah Startup Command, tidak merge PR #6, dan tidak menyentuh production `main.py`/branch `main`.
+- Pengguna sebelumnya memperingatkan bahwa sudah ada satu warning Wispbyte dan dua warning berikutnya berisiko banned 5 jam. Karena itu tidak boleh meminta atau menjalankan stress/load test, CPU spike, atau tes live berulang. Bila pengguna memilih restart, lakukan hanya satu controlled restart manual dan observasi log startup normal sampai `[ONLINE]`, tanpa beban buatan.
+- Isu Discord progress indicator “Sedang menelusuri web secara live...” tetap terpisah. §52.74 mencatat dua web searches completed dalam 6.419s, first text 54.631s, response completion 586.667s. Penyebab indikator tertahan/durasi respons tetap NOT VERIFIED; audit source read-only lifecycle progress berikutnya bila diminta.
+- Pekerjaan yang tetap NOT VERIFIED: runtime activation GWM, CPU/RAM/throttling pada workload nyata, PDF persistence/startup-resume live, PDF 100-page acceptance, Discord attachment delivery, PPTX visual live acceptance, dan automatic CLOUZER→Box upload.
+- Langkah pertama sesi penerima: baca A–F dan handoff ini, cocokkan current branch HEAD serta file blobs dari GitHub, lalu konfirmasi kepada pengguna bahwa GWM source/CI PASS tetapi runtime belum terverifikasi. Jangan menganggap restart sudah dilakukan.
+
