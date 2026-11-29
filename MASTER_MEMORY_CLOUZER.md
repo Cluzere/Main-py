@@ -648,6 +648,73 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 
 
 
+
+
+## C4. Pagination heading PDF — defect terbaru dan target patch berikutnya (30 November 2026)
+
+- Artefak Box terbaru `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_194125.pdf` dibuat/diperbarui 29 Nov 2026 19:44:04 UTC dan telah diperiksa langsung. Artefak ini menunjukkan patch caption/header Tabel 5 bekerja, tetapi menemukan defect berbeda: heading bab dapat tertinggal di akhir halaman.
+- Lokasi defect: halaman 6, heading `Bab 7 — Kontrol Kualitas dan Penerimaan Hasil` berada pada y≈698.5–717.8 pt di halaman 6, sedangkan isi pertama Bab 7 (`7.1 Tetapkan kriteria sebelum pengujian`) baru mulai halaman 7. Heading Bab 7 jadi yatim di bawah halaman.
+- Ini bukan regression Tabel 5. Caption `Tabel 5. Indikator Evaluasi Proyek`, header tabel, dan baris data pertama berada bersama pada halaman 7; tabel berlanjut ke halaman 8 dengan header tabel berulang.
+- Akar penyebab heading orphan belum ditentukan dari source. Jangan mengasumsikan keep-with-next untuk heading+paragraf sudah mencakup kasus semua tipe heading. Audit algoritme layout/flow heading dan penghitungan tinggi block berikutnya.
+- Target patch: heading bab/section tidak boleh dirender pada halaman jika ruang tersisa tidak cukup untuk heading beserta block konten pertama yang mengikutinya. Pertahankan perilaku heading yang memang boleh berada di akhir halaman hanya jika aturan dokumen mengizinkan; tetapkan acceptance eksplisit.
+
+
+## D3. Pemeriksaan artefak PDF 194125 — 30 November 2026
+
+- Box authenticated; exact file ditemukan di folder `CLOUZER_BUANGAN_UPLOAD`: `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_194125.pdf`, Box ID `2623119851493`, size 6,549,112 bytes, SHA-1 `9c76244484c5217c61bec024da57d38938e13be4`, modified `2026-11-29T19:44:04Z`. Link: https://account.box.com/file/2623119851493.
+- Raw PDF diunduh dan diperiksa dengan `pdfinfo`/PyMuPDF serta render visual contact sheet seluruh halaman. PDF valid, 9 halaman A4 (595×842 pt), tidak terenkripsi; text extraction tersedia.
+- Footer: 9/9 halaman menampilkan satu footer `Halaman N dari 9`. Bbox setiap footer sama: x≈267.044–327.956 pt, y=814.0–824.992 pt; center horizontal 297.5 pt pada lebar halaman 595 pt. Footer visual konsisten dan tidak tampak terpotong/bertumpuk pada contact sheet. Verdict footer untuk artefak ini **PASS**.
+- Tabel 5: caption, header, dan baris data pertama berada pada halaman 7; tabel lanjut ke halaman 8 dengan header berulang. Defect lama caption/header terpisah tidak tampak pada artefak ini. Verdict regression Tabel 5 untuk artefak ini **PASS**.
+- Defect baru: heading `Bab 7 — Kontrol Kualitas dan Penerimaan Hasil` berada sendiri di bagian bawah halaman 6 (bbox y≈698.5–717.8 pt); isi Bab 7 baru mulai halaman 7 dengan `7.1 Tetapkan kriteria sebelum pengujian`. Ini heading orphan; verdict pagination seluruh heading **FAIL**.
+- Verdict artefak keseluruhan **PARTIAL**, bukan PASS. Visual contact sheet 9 halaman diperiksa; detail block extraction halaman 6–7 tersimpan pada sesi ini. File lama tidak diubah.
+
+
+## E4. Artefak PDF profesional 194125 — hasil terverifikasi (30 November 2026)
+
+- Untuk Box file ID `2623119851493`: PDF valid 9 halaman A4; text extraction PASS; footer visual 9/9 PASS dengan posisi konsisten; pagination caption/header/baris pertama Tabel 5 PASS pada halaman 7–8.
+- Acceptance keseluruhan **PARTIAL** karena heading Bab 7 tertinggal sendiri pada halaman 6. Jangan mencatat PDF generator secara umum PASS; hasil ini hanya berlaku untuk artefak tersebut dan pemeriksaan yang dijelaskan di §52.83.
+
+
+## F4. Next actions — heading orphan PDF dan acceptance ulang (30 November 2026)
+
+1. Audit `clouzer_file_creation.py` pada candidate branch dan cari jalur render heading Bab/section; tentukan kenapa keep-with-next tidak mencegah heading Bab 7 berada sendirian di akhir halaman.
+2. Tambahkan regression test sintetis yang membuat kondisi batas halaman persis seperti artefak: heading tingkat Bab dekat bagian bawah, diikuti subheading/paragraf pada halaman berikutnya. Test harus gagal sebelum patch dan lulus setelah patch; cakup variasi heading diikuti paragraph, list, dan table bila memang didukung renderer.
+3. Patch hanya candidate branch; jangan melemahkan kriteria atau sekadar memindahkan heading tertentu berdasarkan teks literal. Buat aturan layout generik yang menghitung kebutuhan ruang heading + konten pertama.
+4. Jalankan suite dan seluruh workflow wajib sampai terminal. Exact tested HEAD wajib dicatat; jangan menganggap CI PASS 6563558... otomatis membuktikan commit baru.
+5. Setelah CI hijau, regenerasi PDF dari prompt yang setara dan inspeksi semua halaman. Acceptance: tidak ada orphan heading, caption/header/first data row tabel tetap bersama, header tabel berulang, footer global tunggal dan konsisten, teks selectable, tidak ada clipping/overlap/halaman kosong.
+6. Setelah PDF PASS, baru lanjutkan planning format berikutnya sesuai urutan historis di Master Memory (DOCX berikutnya). Jangan lakukan Wispbyte restart/live/load test tanpa izin dan kondisi aman.
+7. Jangan mengubah production `main.py`, branch `main`, PR #6, deployment, atau Startup Command.
+
+
+# HANDOFF AKTIF — UNTUK SESI BERIKUTNYA
+
+**Tanggal:** 30 November 2026  
+**Repository:** `Cluzere/Main-py`  
+**Branch kandidat:** `audit-recovery-gpt-2026-11-23`  
+**Master Memory:** `MASTER_MEMORY_CLOUZER.md`
+
+## Status paling baru
+- PDF Box `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_194125.pdf` (ID `2623119851493`, SHA-1 `9c76244484c5217c61bec024da57d38938e13be4`) telah diunduh dan diperiksa secara visual seluruh 9 halaman.
+- Footer: PASS 9/9; nomor `Halaman 1 dari 9` sampai `Halaman 9 dari 9`, satu per halaman, center x=297.5 pt, y konsisten.
+- Tabel 5: PASS pada artefak ini; caption + header + baris data pertama di halaman 7; tabel lanjut halaman 8 dengan header berulang.
+- Keseluruhan PDF: **PARTIAL** karena heading `Bab 7 — Kontrol Kualitas dan Penerimaan Hasil` tertinggal sendirian di bawah halaman 6, sedangkan isi Bab 7 baru mulai halaman 7. Jangan menyatakan acceptance PDF PASS.
+- Temuan dan next action sudah ditaruh permanen pada C4/D3/E4/F4 dan arsip §52.83.
+
+## Langkah pertama sesi penerima
+1. Fetch Master Memory branch kandidat terbaru dan baca Bagian A–F serta handoff ini; rekonsiliasikan lalu hapus blok handoff aktif sesuai A0.12 setelah dibaca.
+2. Fetch ulang current branch HEAD dan `clouzer_file_creation.py`, `test_file_creation.py`, serta workflow files. SHA `65635584...` adalah CI baseline yang tercatat, bukan asumsi HEAD saat sesi penerima.
+3. Audit algoritme pagination generik untuk heading Bab/section yang diikuti konten pertama. Buat regression test kondisi batas halaman; jangan hardcode string Bab 7.
+4. Patch candidate branch, commit, jalankan semua workflow wajib sampai terminal dan catat exact-head CI.
+5. Regenerate PDF sebanding dan inspeksi semua halaman sebelum acceptance. Jika semua kriteria lolos, perbarui E/F dan rencanakan format berikutnya (DOCX) sesuai urutan proyek.
+
+## Otorisasi dan batas keras
+- Hanya candidate branch yang boleh diedit sesuai izin perbaikan yang sudah diberikan.
+- Production root `main.py`, branch `main`, deployment, PR #6 merge, dan Startup Command tidak boleh disentuh tanpa izin eksplisit terpisah.
+- Jangan restart atau melakukan live/load/stress test Wispbyte; pengguna pernah melaporkan warning dan risiko suspend 5 jam. Tidak ada restart yang dilakukan pada sesi ini.
+- Tidak ada klaim bahwa PDF artefak lama telah diubah; file Box tetap artefak hasil tes, hanya diperiksa.
+
+**Handoff ini bersifat sementara. Jangan hapus sebelum sesi penerima membaca dan merekonsiliasikannya sesuai A0.**
+
 # G. ARSIP KRONOLOGIS LENGKAP — RIWAYAT ASLI DIPERTAHANKAN
 
 Bagian berikut adalah salinan lengkap dokumen Master Memory sebelum restrukturisasi. Seluruh catatan, hasil tes, log, link, commit SHA, file ID, keputusan, dan konteks historis dipertahankan. Arsip ini sengaja tidak dipangkas agar tidak ada bukti yang hilang. Untuk aturan yang berlaku, gunakan Bagian A; untuk status ringkas terkini, gunakan Bagian C–F.
@@ -6286,3 +6353,15 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - CI kandidat sekarang hijau. Tidak ada perubahan production main.py/branch main, tidak ada merge PR #6, deploy, Wispbyte restart, atau tes live. Hindari restart/test live karena risiko warning/suspend Wispbyte yang telah dicatat.
 - PDF Box lama 2623086455335 tetap merupakan artefak pra-patch dan status keseluruhannya PARTIAL. Patch kode tidak mengubah file Box lama. Next action: gunakan jalur offline/safe untuk generate ulang PDF dengan source candidate exact HEAD 65635584..., lalu inspeksi visual seluruh halaman dan khususnya pagination caption/header Tabel 5 di sekitar halaman 6–7; verifikasi footer global tetap benar.
 - Jangan menyatakan PDF lama telah diperbaiki atau artefak baru PASS sebelum hasil render aktual diperiksa. Production tetap tidak disentuh.
+
+
+## 52.83 Inspeksi artefak PDF 194125 dan handoff sesi baru — 30 November 2026
+
+- Pengguna memberi sinyal `New sesi`; handoff ini disimpan di Master Memory sesuai A0. Box authentication berhasil. File `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_194125.pdf` ditemukan ulang dengan Box ID `2623119851493`, folder `CLOUZER_BUANGAN_UPLOAD`, 6,549,112 bytes, SHA-1 `9c76244484c5217c61bec024da57d38938e13be4`, modified 2026-11-29 19:44:04 UTC. Link: https://account.box.com/file/2623119851493.
+- File diunduh dan diperiksa secara lokal: PDF valid, 9 halaman A4, text selectable/extractable. Semua halaman dirender menjadi contact sheet dan diperiksa; halaman 6–7 juga diperiksa pada level text blocks/bounding boxes.
+- Footer PASS untuk artefak: 9/9 halaman memiliki satu footer `Halaman N dari 9`; bbox konsisten x≈267.044–327.956, y=814.0–824.992 pt; center tepat 297.5 pt.
+- Perbaikan Tabel 5 terbukti pada artefak ini: caption, header, dan baris data pertama berada bersama di halaman 7; tabel berlanjut halaman 8 dengan repeated header. Tidak ditemukan defect lama pada transisi caption/header.
+- Temuan baru: `Bab 7 — Kontrol Kualitas dan Penerimaan Hasil` tertinggal sendirian di bagian bawah halaman 6; isi Bab 7 mulai halaman 7. Maka pagination headings FAIL dan PDF keseluruhan PARTIAL. Jangan menulis PASS keseluruhan.
+- Source generator yang membuat artefak ini belum dibuktikan berasal dari exact candidate HEAD `65635584f5126f2a35d93fe82ca7739971401f46`; jangan menganggap hasil artefak ini sebagai runtime proof untuk candidate code commit tersebut.
+- CI baseline yang tercatat sebelumnya: exact candidate HEAD `65635584...` memiliki 3/3 workflow SUCCESS (run 46301651894, 46301651878, 46301651841; detail §52.82). Ini bukti CI untuk HEAD itu, bukan untuk setiap perubahan berikutnya.
+- Tidak ada perubahan kode, rerun CI, restart Wispbyte, deployment, merge PR #6, atau perubahan production pada sesi inspeksi ini.
