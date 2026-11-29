@@ -2370,7 +2370,11 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
                         index for index, page in enumerate(doc)
                         if phrase in page.get_text()
                     ])
-                self.assertTrue(all(len(pages) == 1 for pages in page_sets))
+                self.assertTrue(
+                    all(len(pages) == 1 for pages in page_sets),
+                    f"filler_count={filler_count}; page_sets={page_sets}; "
+                    + repr([page.get_text() for page in doc]),
+                )
                 self.assertEqual(len({pages[0] for pages in page_sets}), 1)
 
     def test_pdf_horizontal_rule_renders_as_graphic_not_literal_dashes(self):
