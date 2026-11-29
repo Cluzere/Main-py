@@ -562,6 +562,16 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 - **Defect pagination tabel:** pada artefak lama, caption/header Tabel 5 tertinggal sendiri di bagian bawah halaman 6; isi tabel baru dimulai di halaman 7. Perbaikan kandidat telah dibuat pada helper PDF agar heading/caption sebelum tabel ikut mempertimbangkan tinggi header tabel dan baris data pertama sebelum memutuskan page break. Regression test sintetis untuk kondisi batas halaman lulus di GitHub Actions, tetapi artefak Box lama belum dibuat ulang. Verdict artefak lama tetap **PARTIAL**.
 - Tidak ada Wispbyte live retest, restart, stress test, atau perubahan kode yang dilakukan. Pemeriksaan ini read-only terhadap file Box.
 
+
+## D6. PDF nested-heading keep-with-content patch — 30 November 2026
+
+- Candidate helper patch: commit `66d0089320d04a932166ba265871479fb6086490`; follow-up correctness fix commit `099231c08769ebfb1c725976009e14a2410e635e`. Final helper blob: `ab212b7f0f753bee76a724a3d9f50219ed2e2afe`.
+- Regression test commit: `cf986ea3a2666f3003735ef7ad8a5d4a8252469c`; test blob `45df510c51149046acf1b9e2898235eedd9a79ee`. Test exercises nine filler levels (18–26 paragraphs) and asserts chapter heading, subsection heading, and first paragraph share one physical page.
+- Source and test files were fetched back from the exact candidate branch; content markers and blob SHAs matched.
+- Workflow files inspected: `.github/workflows/audit-candidate-check.yml`, `.github/workflows/audit-recovery.yml`, `.github/workflows/clouzer-multiformat-audit.yml`. Their push path filters include the changed helper and/or `test_*.py`; the commits should match the configured push triggers.
+- GitHub connector combined-status query for final helper commit returned no statuses; `fetch_commit_workflow_runs` returned an empty list and is documented to expose PR-triggered runs only. This does **not** prove the push workflows failed or did not run. Push-workflow run IDs, job logs, local Python execution, and terminal CI results are not available through the currently exposed connector actions. Exact-head CI is therefore **NOT VERIFIED**, not PASS.
+- No local test execution was performed. No new PDF was generated or inspected. Do not promote the previous PDF PARTIAL to PASS based on this source patch alone.
+
 # E. KANDIDAT — HASIL YANG SUDAH TERBUKTI# E. KANDIDAT — HASIL YANG SUDAH TERBUKTI
 
 Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rinci tetap di Bagian G.
@@ -655,8 +665,10 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 - Artefak Box terbaru `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_194125.pdf` dibuat/diperbarui 29 Nov 2026 19:44:04 UTC dan telah diperiksa langsung. Artefak ini menunjukkan patch caption/header Tabel 5 bekerja, tetapi menemukan defect berbeda: heading bab dapat tertinggal di akhir halaman.
 - Lokasi defect: halaman 6, heading `Bab 7 — Kontrol Kualitas dan Penerimaan Hasil` berada pada y≈698.5–717.8 pt di halaman 6, sedangkan isi pertama Bab 7 (`7.1 Tetapkan kriteria sebelum pengujian`) baru mulai halaman 7. Heading Bab 7 jadi yatim di bawah halaman.
 - Ini bukan regression Tabel 5. Caption `Tabel 5. Indikator Evaluasi Proyek`, header tabel, dan baris data pertama berada bersama pada halaman 7; tabel berlanjut ke halaman 8 dengan header tabel berulang.
-- Akar penyebab heading orphan belum ditentukan dari source. Jangan mengasumsikan keep-with-next untuk heading+paragraf sudah mencakup kasus semua tipe heading. Audit algoritme layout/flow heading dan penghitungan tinggi block berikutnya.
-- Target patch: heading bab/section tidak boleh dirender pada halaman jika ruang tersisa tidak cukup untuk heading beserta block konten pertama yang mengikutinya. Pertahankan perilaku heading yang memang boleh berada di akhir halaman hanya jika aturan dokumen mengizinkan; tetapkan acceptance eksplisit.
+- Akar penyebab ditemukan pada algoritme keep-with-next: perhitungan lama hanya melihat satu block berikutnya, sehingga rangkaian heading Bab → subheading → paragraf pertama tidak dihitung sebagai satu unit. Selain itu, regex lama untuk mengenali heading berikutnya memakai `\\s` literal, bukan whitespace, sehingga nested heading tidak dikenali sebagai heading.
+- Patch kandidat: lookahead sekarang menghitung rangkaian heading berurutan sampai block konten pertama (paragraf/list atau lead tabel), lalu memindahkan rangkaian tersebut ke halaman baru bila ruang tersisa tidak cukup. Spacing heading dan fallback untuk rangkaian yang lebih tinggi dari kapasitas halaman dipertahankan.
+- Commit implementasi terakhir: `099231c08769ebfb1c725976009e14a2410e635e`; helper blob `ab212b7f0f753bee76a724a3d9f50219ed2e2afe`. Regression test commit: `cf986ea3a2666f3003735ef7ad8a5d4a8252469c`; test blob `45df510c51149046acf1b9e2898235eedd9a79ee`.
+- Status implementasi sudah fetch-back diverifikasi dari branch kandidat. Eksekusi regression test, seluruh suite, CI terminal state, dan artefak PDF baru masih **NOT VERIFIED**.
 
 
 ## D3. Pemeriksaan artefak PDF 194125 — 30 November 2026
@@ -677,14 +689,12 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 
 ## F4. Next actions — heading orphan PDF dan acceptance ulang (30 November 2026)
 
-1. Audit `clouzer_file_creation.py` pada candidate branch dan cari jalur render heading Bab/section; tentukan kenapa keep-with-next tidak mencegah heading Bab 7 berada sendirian di akhir halaman.
-2. Tambahkan regression test sintetis yang membuat kondisi batas halaman persis seperti artefak: heading tingkat Bab dekat bagian bawah, diikuti subheading/paragraf pada halaman berikutnya. Test harus gagal sebelum patch dan lulus setelah patch; cakup variasi heading diikuti paragraph, list, dan table bila memang didukung renderer.
-3. Patch hanya candidate branch; jangan melemahkan kriteria atau sekadar memindahkan heading tertentu berdasarkan teks literal. Buat aturan layout generik yang menghitung kebutuhan ruang heading + konten pertama.
-4. Jalankan suite dan seluruh workflow wajib sampai terminal. Exact tested HEAD wajib dicatat; jangan menganggap CI PASS 6563558... otomatis membuktikan commit baru.
-5. Setelah CI hijau, regenerasi PDF dari prompt yang setara dan inspeksi semua halaman. Acceptance: tidak ada orphan heading, caption/header/first data row tabel tetap bersama, header tabel berulang, footer global tunggal dan konsisten, teks selectable, tidak ada clipping/overlap/halaman kosong.
-6. Setelah PDF PASS, baru lanjutkan planning format berikutnya sesuai urutan historis di Master Memory (DOCX berikutnya). Jangan lakukan Wispbyte restart/live/load test tanpa izin dan kondisi aman.
-7. Jangan mengubah production `main.py`, branch `main`, PR #6, deployment, atau Startup Command.
-
+1. Implementasi generik nested-heading keep-with-content sudah masuk candidate branch; lihat C4/D6. Jangan menganggap defect artefak 194125 sudah terbukti selesai sebelum tes dan PDF baru diverifikasi.
+2. Jalankan regression test `test_pdf_chapter_and_nested_section_headings_stay_with_first_content` dan seluruh suite pada exact candidate HEAD `099231c08769ebfb1c725976009e14a2410e635e`. Periksa semua workflow push yang wajib hingga terminal; konektor sesi ini belum mengekspos daftar run push/job IDs.
+3. Jika tes/CI gagal, ambil log, temukan akar masalah, patch hanya candidate branch, lalu ulangi hingga hijau. Jika run tidak dapat diakses, status tetap NOT VERIFIED/BLOCKED; jangan mengklaim PASS.
+4. Setelah CI PASS, regenerasi PDF sebanding dengan artefak 194125 dan inspeksi semua halaman. Acceptance: tidak ada orphan heading, caption/header/first data row tabel tetap bersama, header tabel berulang, footer global tunggal dan konsisten, teks selectable, tidak ada clipping/overlap/halaman kosong.
+5. Setelah PDF PASS, baru lanjutkan planning format berikutnya sesuai urutan historis di Master Memory (DOCX berikutnya). Jangan lakukan Wispbyte restart/live/load test tanpa izin dan kondisi aman.
+6. Jangan mengubah production `main.py`, branch `main`, PR #6, deployment, atau Startup Command.
 
 # G. ARSIP KRONOLOGIS LENGKAP — RIWAYAT ASLI DIPERTAHANKAN
 
@@ -6343,3 +6353,13 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - Sesi penerima fetch Master Memory dari branch kandidat dan membaca aturan Bagian A, kondisi proyek B, implementasi C, pengujian/CI D, hasil terbukti E, planning F, serta blok HANDOFF AKTIF.
 - Handoff §52.83 direkonsiliasi dengan catatan permanen yang sudah ada: temuan PDF 194125, Box ID `2623119851493`, footer 9/9 PASS, Tabel 5 PASS, heading Bab 7 orphan pada halaman 6, verdict PDF PARTIAL, dan next action perbaikan pagination heading telah tercatat pada C4, D3, E4, F4, serta arsip §52.83.
 - Blok HANDOFF AKTIF sementara dibersihkan setelah dibaca; tidak ada fakta/keputusan dari handoff yang dihapus dari catatan permanen. Tidak ada perubahan kode, CI, runtime, Wispbyte, production, PR #6, deployment, atau Startup Command.
+
+
+## 52.85 Patch generik pagination nested heading PDF — 30 November 2026
+
+- Audit source mengidentifikasi akar defect heading Bab 7 yatim: algoritme keep-with-next sebelumnya hanya mengukur satu block sesudah heading dan regex deteksi heading berikutnya salah meng-escape whitespace (`\\s` literal). Karena itu Bab 7 dianggap cukup aman dengan subheading sebagai satu block kecil, sementara isi subheading berpindah halaman.
+- Implementasi kandidat menghitung seluruh rangkaian heading berurutan sampai block konten pertama, termasuk estimasi lead tabel. Jika rangkaian tidak muat pada sisa halaman, heading pertama dipindahkan ke halaman baru. Follow-up commit mempertahankan `heading_height` dan jarak awal heading serta fallback saat tinggi rangkaian melebihi kapasitas halaman.
+- Commit implementasi: `66d0089320d04a932166ba265871479fb6086490`; follow-up: `099231c08769ebfb1c725976009e14a2410e635e`. Test commit: `cf986ea3a2666f3003735ef7ad8a5d4a8252469c`.
+- Regression test baru menguji 9 tingkat pengisian halaman dan mensyaratkan heading Bab, subheading, dan paragraf pertama berada pada halaman fisik yang sama.
+- Fetch-back helper/test berhasil dan blob SHA final tercatat di C4/D6. Belum ada eksekusi test lokal, CI terminal state, PDF baru, atau visual acceptance. Status patch: implementasi tersimpan; validasi runtime/CI/artefak masih NOT VERIFIED.
+- Tidak ada perubahan production, PR #6, deployment, Wispbyte, atau Startup Command.
