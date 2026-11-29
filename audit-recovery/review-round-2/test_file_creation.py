@@ -2347,16 +2347,16 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
         from clouzer_file_creation import _make_pdf
 
         for filler_count in range(18, 27):
-            filler = "\\n\\n".join(
+            filler = "\n\n".join(
                 "Paragraf pengisi untuk menguji ruang halaman dan konsistensi pagination. "
                 "Kalimat ini cukup panjang agar menggunakan beberapa baris."
                 for _ in range(filler_count)
             )
             content = (
-                "# Uji Pagination\\n\\n" + filler
-                + "\\n\\n## 8. Evaluasi\\n\\n"
+                "# Uji Pagination\n\n" + filler
+                + "\n\n## 8. Evaluasi\n\n"
                 + "Evaluasi menilai hasil produk dan proses kerja tim."
-                + "\\n\\n### 8.1 Nilai hasil\\n\\n"
+                + "\n\n### 8.1 Nilai hasil\n\n"
                 + "Tim memeriksa bukti penggunaan dan tindak lanjut."
             )
             data = _make_pdf(content, "Uji Pagination")
@@ -2378,7 +2378,7 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
         from clouzer_file_creation import _make_pdf
 
         data = _make_pdf(
-            "# Judul\\n\\nParagraf pertama.\\n\\n---\\n\\nParagraf kedua.",
+            "# Judul\n\nParagraf pertama.\n\n---\n\nParagraf kedua.",
             "Uji Horizontal Rule",
         )
         with pymupdf.open(stream=data, filetype="pdf") as doc:
