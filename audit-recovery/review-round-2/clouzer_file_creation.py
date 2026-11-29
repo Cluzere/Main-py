@@ -818,38 +818,50 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
                 label = re.sub(r"\*\*(.*?)\*\*", r"\1", heading.group(2)).strip()
                 size = 14 if level == 1 else 11 if level == 2 else 10
 
-                # Keep a heading with the paragraph that immediately follows it.
-                # Otherwise the heading can be stranded at the foot of a page.
-                heading_height = size * 1.45 + 10
-                following_height = 0
-                if block_index + 1 < len(blocks):
-                    next_kind, next_value = blocks[block_index + 1]
-                    if next_kind == "table":
-                        following_height = table_lead_height(next_value)
-                    elif next_kind == "text" and not re.match(r"^(#{1,6})\\s+", next_value):
-                        next_value = re.sub(r"\*\*(.*?)\*\*", r"\1", next_value)
-                        next_value = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", next_value)
-                        next_value = next_value.replace(chr(96), "")
-                        next_marker = re.match(r"^(?:[-*•]\s+|\d+[.)]\s+)", next_value)
+                # Keep a heading together with any immediately nested headings
+                # and the first real content block. Reserving only the next block
+                # fails for chapter -> subsection -> paragraph sequences: the
+                # chapter heading can fit, while its subsection and body move.
+                keep_height = 0
+                lookahead = block_index
+                saw_following_content = False
+                while lookahead < len(blocks):
+                    next_kind, next_value = blocks[lookahead]
+                    if next_kind == "text":
+                        next_heading = re.match(r"^(#{1,6})\s+(.+)$", next_value)
+                        if next_heading:
+                            next_level = len(next_heading.group(1))
+                            next_size = 14 if next_level == 1 else 11 if next_level == 2 else 10
+                            keep_height += 5 + (next_size * 1.45 + 10) + 5
+                            lookahead += 1
+                            continue
+                        # First paragraph/list after the heading chain.
+                        plain_next = re.sub(r"\*\*(.*?)\*\*", r"\1", next_value)
+                        plain_next = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", plain_next)
+                        plain_next = plain_next.replace(chr(96), "")
+                        next_marker = re.match(r"^(?:[-*•]\s+|\d+[.)]\s+)", plain_next)
                         next_width = content_width - (18 if next_marker else 0)
-                        next_lines = wrap_cell(next_value, "helv", 9.5, next_width)
+                        next_lines = wrap_cell(plain_next, "helv", 9.5, next_width)
                         next_line_height = 9.5 * 1.35
-                        following_height = max(
+                        keep_height += max(
                             next_line_height + 5,
                             len(next_lines) * next_line_height * 1.25 + 10,
                         )
-
-                keep_height = 5 + heading_height + following_height + 5
+                        saw_following_content = True
+                        break
+                    # A table is the first content block after the heading chain.
+                    keep_height += table_lead_height(next_value)
+                    saw_following_content = True
+                    break
                 if keep_height <= bottom - top:
                     if y + keep_height > bottom:
                         new_page()
-                elif following_height > 0 or y + heading_height > bottom:
-                    # If the full paragraph cannot be reserved on the current
-                    # page, start the heading on a fresh page. Oversized prose
-                    # has already been split into bounded sentence chunks.
+                elif saw_following_content or y + heading_height > bottom:
+                    # If an unusually tall heading chain cannot fit as a unit,
+                    # at least begin it on a clean page rather than strand its
+                    # first heading at the bottom of the previous page.
                     new_page()
 
-                y += 5
                 draw_paragraph(label, size=size, font="hebo", color=navy, gap=5)
                 continue
             draw_paragraph(value)
