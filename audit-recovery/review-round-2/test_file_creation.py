@@ -2368,7 +2368,7 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
                 ):
                     page_sets.append([
                         index for index, page in enumerate(doc)
-                        if phrase in page.get_text()
+                        if phrase in " ".join(page.get_text().split())
                     ])
                 self.assertTrue(
                     all(len(pages) == 1 for pages in page_sets),
