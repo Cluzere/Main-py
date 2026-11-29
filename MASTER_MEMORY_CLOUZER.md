@@ -9,40 +9,6 @@
 
 > **Cara membaca dokumen ini:** Bagian A adalah aturan operasional yang berlaku dan menjadi sumber otoritatif. Bagian B adalah kondisi proyek. Bagian C, D, E, dan F memisahkan pengembangan kandidat, pengujian, hasil yang terbukti, dan planning. Bagian G adalah arsip kronologis asli yang dipertahankan untuk menjaga bukti, detail, SHA, log, dan keputusan lama. Jika ada kalimat aturan lama di arsip yang tampak bertentangan dengan Bagian A, ikuti Bagian A; arsip adalah rekaman historis, bukan sumber aturan yang lebih baru.
 
-
-
-
-
-## HANDOFF AKTIF — UNTUK SESI BERIKUTNYA
-
-**Tanggal handoff:** 30 November 2026  
-**Repository/branch:** `Cluzere/Main-py` / `audit-recovery-gpt-2026-11-23`  
-**Master Memory terakhir diperbarui:** lihat commit dokumentasi pada tautan GitHub di akhir handoff.
-
-### Status perubahan kode terbaru
-1. **Penghapusan seluruh auto-retry PDF saat startup** — perubahan kandidat dilaporkan committed pada `2ea9e4622592019d162263f74342a9b81ce04325`. Tujuan: startup tidak lagi menjalankan ulang pending PDF task secara otomatis; manual retry `Ulangi` tetap tersedia dan data pending task tetap disimpan. Tidak ada bukti Wispbyte runtime setelah perubahan; runtime behavior **NOT VERIFIED**.
-2. **Perbaikan footer PDF setelah merge** — perubahan kandidat dilaporkan committed pada `45d92586d71bd5b79e444923ad82b2867891eaa1`. Tujuan: nomor halaman global berdasarkan jumlah halaman final setelah merge, footer lama dibersihkan, footer tunggal format `Halaman X dari Y` di tengah bawah, dan validator memeriksa nomor/count/posisi. Tes offline PyMuPDF atas simulasi merge 2 PDF menjadi 4 halaman sebelumnya dilaporkan PASS; tidak ada CI/Wispbyte test yang dibuktikan pada sesi ini.
-
-### Artefak Box terbaru yang diperiksa
-- File: `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_190813.pdf`
-- Box ID: `2623086455335`; folder `CLOUZER_BUANGAN_UPLOAD`; ukuran 6.29 MB.
-- Ekstraksi teks berhasil dan menunjukkan dokumen 8 halaman. Teks footer yang terekstrak berurutan `Halaman 1 dari 8` sampai `Halaman 8 dari 8`.
-- Ini baru membuktikan teks dan urutan nomor pada layer ekstraksi. **Posisi footer, alignment tengah bawah, tidak ada footer ganda/overlap/cut-off, dan kualitas visual seluruh halaman belum diperiksa. Verdict visual: NOT VERIFIED.**
-- Tautan Box: https://account.box.com/file/2623086455335
-
-### Prioritas sesi berikutnya
-1. Baca seluruh Bagian A–F dan handoff ini, lalu rekonsiliasi status dengan HEAD/commit/file aktual di GitHub.
-2. Lanjutkan audit visual PDF Box ID di atas pada seluruh 8 halaman (render/preview halaman satu per satu). Jangan menyatakan footer PASS sebelum posisi, alignment, duplikasi, clipping, dan konsistensi seluruh halaman benar-benar diperiksa.
-3. Jika visual footer PASS, catat acceptance spesifik artefak ini di E dan rencanakan format berikutnya sesuai urutan proyek/keputusan pengguna. Jika gagal, catat defect yang terlihat dan buat planning perbaikan footer yang terarah; jangan mengubah acceptance criteria.
-4. Jangan jalankan tes live/restart/stress di Wispbyte. Pengguna pernah menerima warning dan risiko suspend; lindungi runtime.
-5. Candidate branch saja. Jangan sentuh production `main.py`/branch `main`, jangan merge PR #6, deploy, restart, atau ubah Startup Command tanpa izin eksplisit pengguna.
-
-### Batas bukti
-- Penghapusan startup auto-retry: commit tercatat dari sesi sebelumnya, tetapi runtime belum diverifikasi.
-- Footer global numbering: commit dan offline simulation test dilaporkan dari sesi sebelumnya; CI dan live runtime belum diverifikasi.
-- PDF Box: konten teks dan delapan nomor footer berhasil diekstrak; inspeksi visual belum dilakukan.
-- Jangan menganggap Box upload ini dilakukan otomatis oleh CLOUZER; file diperiksa melalui konektor Box ChatGPT.
-
 # A. ATURAN INDUK — WAJIB DIIKUTI
 
 ## A0. ATURAN PERTAMA — WAJIB BACA ATURAN DAN LANGSUNG RAWAT MASTER MEMORY — PRIORITAS TERTINGGI
@@ -6277,3 +6243,11 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - Sesi berikutnya harus memeriksa visual semua 8 halaman PDF Box. Jika posisi footer tengah bawah, tidak ganda, tidak overlap/cut-off, dan nomor konsisten, catat acceptance footer PASS khusus artefak ini dan lanjutkan planning format berikutnya. Jika gagal, buat planning remediasi berdasarkan halaman/defect yang benar-benar terlihat.
 - Cocokkan ulang branch HEAD, source diff, commit, dan exact-head CI untuk dua patch sebelum membuat klaim verifikasi baru.
 - Production root `main.py`, production branch `main`, deployment, merge PR #6, dan Wispbyte Startup Command tidak disentuh.
+
+## 52.80 Penerimaan handoff PDF retry/footer dan rekonsiliasi Master Memory — 30 November 2026
+
+- Sesi penerima fetch ulang `MASTER_MEMORY_CLOUZER.md` dari branch `audit-recovery-gpt-2026-11-23`, membaca blok handoff aktif, aturan Bagian A, ringkasan Bagian B–F, dan catatan arsip terbaru yang relevan.
+- Handoff mengonfirmasi dua perubahan kandidat: penghapusan seluruh auto-retry PDF saat startup (commit yang tercatat `2ea9e4622592019d162263f74342a9b81ce04325`; retry manual `Ulangi` tetap dipertahankan) dan perbaikan footer global setelah merge (commit yang tercatat `45d92586d71bd5b79e444923ad82b2867891eaa1`). Runtime Wispbyte untuk penghapusan retry tetap NOT VERIFIED; CI/runtime exact-head untuk footer belum dibuktikan, sementara simulasi merge offline dilaporkan PASS.
+- Artefak Box `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_190813.pdf`, Box ID `2623086455335`, teridentifikasi sebagai PDF 8 halaman. Ekstraksi teks/footer 1/8 hingga 8/8 berhasil; posisi visual, alignment, duplikasi, clipping, dan kualitas visual masih NOT VERIFIED. Verdict keseluruhan tetap PARTIAL.
+- Handoff diterima dan direkonsiliasi; fakta dan pekerjaan tertunda sudah tercatat permanen pada Bagian C–F dan §52.79. Blok sementara HANDOFF AKTIF di bagian awal dihapus. Tidak ada perubahan kode kandidat, CI, runtime, Wispbyte, production, PR #6, deployment, atau Startup Command.
+- Next action tetap audit visual read-only seluruh 8 halaman PDF Box. Jika visual footer PASS, catat acceptance artefak dan susun planning format berikutnya; jika gagal, catat defect spesifik dan rencana remediasi. Hindari tes live/restart/stress Wispbyte.
