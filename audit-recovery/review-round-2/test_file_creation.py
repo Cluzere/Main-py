@@ -2144,6 +2144,9 @@ Deskripsi visual: Gambar robot dengan teks AI besar."""
             background = pictures[0]
             self.assertEqual((background.left, background.top), (0, 0))
             self.assertEqual((background.width, background.height), (presentation.slide_width, presentation.slide_height))
+            with Image.open(io.BytesIO(background.image.blob)) as embedded:
+                self.assertEqual(embedded.format, "JPEG")
+                self.assertEqual(embedded.size, (1280, 720))
             text_shapes = [shape for shape in slide.shapes if getattr(shape, "has_text_frame", False) and shape.text.strip()]
             self.assertTrue(any(expected in shape.text for shape in text_shapes))
             self.assertLess(list(slide.shapes).index(background), min(list(slide.shapes).index(shape) for shape in text_shapes))
