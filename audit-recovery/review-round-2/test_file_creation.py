@@ -2295,5 +2295,38 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
         self.assertIn("stage=delivery_reconciliation_required", worker_source)
 
 
+    def test_pdf_table_caption_stays_with_header_and_first_data_row_at_page_boundary(self):
+        import pymupdf
+        from clouzer_file_creation import _make_pdf
+
+        filler = "\\n\\n".join(
+            "Paragraf pengisi untuk memaksa pagination mendekati batas halaman. "
+            "Konten ini menjaga tinggi halaman terpakai tanpa mengubah struktur tabel."
+            for _ in range(34)
+        )
+        content = (
+            "# Uji Keep With Table\\n\\n"
+            + filler
+            + "\\n\\n## Tabel 5. Daftar pemeriksaan kualitas\\n\\n"
+            + "| Area | Hal yang diperiksa | Bukti pemeriksaan |\\n"
+            + "| Fungsi | Alur utama dan validasi masukan | Hasil uji dan catatan temuan |\\n"
+            + "| Konten | Ketepatan informasi dan ejaan | Konten yang telah ditinjau |\\n"
+            + "| Tampilan | Keterbacaan dan susunan elemen | Catatan pemeriksaan visual |"
+        )
+        data = _make_pdf(content, "Uji Keep With Table")
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
+            pages = [page.get_text() for page in doc]
+            caption_pages = [
+                index for index, text in enumerate(pages)
+                if "Tabel 5. Daftar pemeriksaan kualitas" in text
+            ]
+            self.assertEqual(len(caption_pages), 1)
+            page_text = pages[caption_pages[0]]
+            self.assertIn("Area", page_text)
+            self.assertIn("Fungsi", page_text)
+            self.assertIn("Alur utama", page_text)
+            self.assertIn("Hasil uji", page_text)
+
+
 if __name__ == "__main__":
     unittest.main()
