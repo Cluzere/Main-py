@@ -461,6 +461,8 @@ def _validate_content(content: str) -> str:
 
 def _stamp_pdf_footers(doc, clear_existing: bool = False) -> None:
     """Stamp one globally numbered, horizontally centered footer on every physical page."""
+    import pymupdf as fitz
+
     total_pages = doc.page_count
     footer_rect = fitz.Rect(46, 814, 549, 835)
     for physical_page_number, physical_page in enumerate(doc, start=1):
