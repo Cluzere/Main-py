@@ -2342,6 +2342,58 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
 
 
 
+    def test_pdf_chapter_intro_and_first_subsection_stay_together(self):
+        import pymupdf
+        from clouzer_file_creation import _make_pdf
+
+        for filler_count in range(18, 27):
+            filler = "\\n\\n".join(
+                "Paragraf pengisi untuk menguji ruang halaman dan konsistensi pagination. "
+                "Kalimat ini cukup panjang agar menggunakan beberapa baris."
+                for _ in range(filler_count)
+            )
+            content = (
+                "# Uji Pagination\\n\\n" + filler
+                + "\\n\\n## 8. Evaluasi\\n\\n"
+                + "Evaluasi menilai hasil produk dan proses kerja tim."
+                + "\\n\\n### 8.1 Nilai hasil\\n\\n"
+                + "Tim memeriksa bukti penggunaan dan tindak lanjut."
+            )
+            data = _make_pdf(content, "Uji Pagination")
+            with pymupdf.open(stream=data, filetype="pdf") as doc:
+                page_sets = []
+                for phrase in (
+                    "8. Evaluasi", "Evaluasi menilai hasil",
+                    "8.1 Nilai hasil", "Tim memeriksa bukti",
+                ):
+                    page_sets.append([
+                        index for index, page in enumerate(doc)
+                        if phrase in page.get_text()
+                    ])
+                self.assertTrue(all(len(pages) == 1 for pages in page_sets))
+                self.assertEqual(len({pages[0] for pages in page_sets}), 1)
+
+    def test_pdf_horizontal_rule_renders_as_graphic_not_literal_dashes(self):
+        import pymupdf
+        from clouzer_file_creation import _make_pdf
+
+        data = _make_pdf(
+            "# Judul\\n\\nParagraf pertama.\\n\\n---\\n\\nParagraf kedua.",
+            "Uji Horizontal Rule",
+        )
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
+            page = doc[0]
+            self.assertIn("Paragraf pertama", page.get_text())
+            self.assertIn("Paragraf kedua", page.get_text())
+            self.assertNotIn("---", page.get_text())
+            horizontal_lines = [
+                item for drawing in page.get_drawings()
+                for item in drawing.get("items", [])
+                if item[0] == "l" and abs(item[1].y - item[2].y) < 0.5
+            ]
+            self.assertTrue(horizontal_lines)
+
+
 if __name__ == "__main__":
     unittest.main()
 
