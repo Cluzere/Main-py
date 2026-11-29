@@ -6265,3 +6265,24 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - GitHub Actions pada exact HEAD `32da782...` menjalankan 101 tes dalam suite file creation: **2 failures + 2 errors**, jadi workflow keseluruhan **FAIL**. Failure/error yang tercatat: satu test mengharapkan startup PDF resume worker yang sudah dihapus sesuai keputusan terbaru; dua regression test masih mencari method worker tersebut (stale tests yang bertentangan dengan penghapusan auto-retry); satu test appendix mengharapkan `Halaman 4` dari `page_number_start` tetapi menerima `Halaman 1 dari 1`. Isu appendix numbering perlu diagnosis tersendiri; jangan klaim suite PASS.
 - Workflow lain pada dua commit juga gagal akibat test suite yang sama. Compile, dependency consistency, vulnerability scan, dan Bandit pada workflow candidate check telah lulus sebelum langkah file tests gagal. Ini bukan live Wispbyte test.
 - Artefak Box lama ID `2623086455335` belum diregenerasi memakai patch. Perbaikan visual pada file tersebut **NOT VERIFIED**. Langkah berikutnya: rapikan test usang terkait startup resume dan investigasi kompatibilitas `page_number_start`, jalankan ulang suite sampai hijau, lalu regenerasi PDF kandidat dan inspeksi visual halaman 6–7. Tidak ada production, Wispbyte, restart, deployment, atau PR #6 yang disentuh.
+
+## 52.82 Pemulihan CI: footer appendix numbering dan test PDF startup usang — 30 November 2026
+
+### Diagnosis dan patch
+- Branch kandidat sebelum perbaikan diverifikasi pada HEAD 084e06e68e18d5ae5aaf12d87ce7386e285e8475; CI exact-head 32da7829285add763d3e08e47deabfbd516e8817 gagal karena empat test: dua assertion/error mencari worker startup PDF yang sengaja telah dihapus, satu assertion mengharapkan worker tersebut dalam delivery-gate test, dan satu kegagalan nyata pada page_number_start karena _make_pdf() tetap memanggil _stamp_pdf_footers() dengan awal nomor 1.
+- Patch source pada audit-recovery/review-round-2/clouzer_file_creation.py: _stamp_pdf_footers() sekarang menerima page_number_start, menomori halaman dari nilai awal itu, dan menghitung total label appendix sebagai start + page_count - 1. _make_pdf() meneruskan parameter yang sama ke footer stamp. Ini memperbaiki regression appendix tanpa mengubah default dokumen normal (mulai 1).
+- Source commit a75b45f9dd2c06d184be07a9c2069547509338f3; source blob SHA 12e04c159462ac83cc21529058fad9ecf780f4d4.
+- Test suite diperbarui agar mencerminkan kebijakan aktual: tidak ada replay otomatis PDF saat startup; retry manual tetap menjadi jalur pemulihan. Test lama yang mewajibkan _resume_one_startup_pdf_job / schedule_startup_pdf_resume diganti dengan pemeriksaan bahwa worker/scheduler tersebut memang tidak ada. Delivery-gate test tetap memeriksa urutan persist delivery_started sebelum Discord send, tetapi tidak lagi mengasumsikan worker startup yang sudah dihapus.
+- Test commit / candidate HEAD saat CI hijau 65635584f5126f2a35d93fe82ca7739971401f46; test blob SHA 732c3c5ee8fe468003a8d44058fad9ecf780f4d4.
+
+### Hasil CI exact candidate HEAD
+- Audit candidate syntax check: run 46301651894 — SUCCESS, job 141467685604.
+- CLOUZER multi-format file audit: run 46301651878 — SUCCESS, job 141467685743.
+- Audit recovery candidate: run 46301651841 — SUCCESS, job 141467685573.
+- Seluruh tiga workflow yang terpicu pada exact HEAD 65635584... selesai SUCCESS. Ini bukti CI kandidat, bukan bukti runtime Wispbyte atau production.
+- Regression pagination caption/header/baris pertama Tabel 5 tetap ada dan sebelumnya telah PASS pada suite. Perbaikan footer appendix sekarang juga melewati workflow CI hijau exact HEAD.
+
+### Batas dan next actions
+- CI kandidat sekarang hijau. Tidak ada perubahan production main.py/branch main, tidak ada merge PR #6, deploy, Wispbyte restart, atau tes live. Hindari restart/test live karena risiko warning/suspend Wispbyte yang telah dicatat.
+- PDF Box lama 2623086455335 tetap merupakan artefak pra-patch dan status keseluruhannya PARTIAL. Patch kode tidak mengubah file Box lama. Next action: gunakan jalur offline/safe untuk generate ulang PDF dengan source candidate exact HEAD 65635584..., lalu inspeksi visual seluruh halaman dan khususnya pagination caption/header Tabel 5 di sekitar halaman 6–7; verifikasi footer global tetap benar.
+- Jangan menyatakan PDF lama telah diperbaiki atau artefak baru PASS sebelum hasil render aktual diperiksa. Production tetap tidak disentuh.
