@@ -459,13 +459,14 @@ def _validate_content(content: str) -> str:
     return content
 
 
-def _stamp_pdf_footers(doc, clear_existing: bool = False) -> None:
-    """Stamp one globally numbered, horizontally centered footer on every physical page."""
+def _stamp_pdf_footers(doc, clear_existing: bool = False, page_number_start: int = 1) -> None:
+    """Stamp one numbered, horizontally centered footer on every physical page."""
     import pymupdf as fitz
 
     total_pages = doc.page_count
     footer_rect = fitz.Rect(46, 814, 549, 835)
-    for physical_page_number, physical_page in enumerate(doc, start=1):
+    start_number = max(1, int(page_number_start))
+    for physical_page_number, physical_page in enumerate(doc, start=start_number):
         if clear_existing:
             # The footer band is reserved; clear stale per-part labels before
             # stamping the final document-wide page numbers.
@@ -475,7 +476,7 @@ def _stamp_pdf_footers(doc, clear_existing: bool = False) -> None:
                 cross_out=False,
             )
             physical_page.apply_redactions(images=0, graphics=0)
-        footer_text = f"Halaman {physical_page_number} dari {total_pages}"
+        footer_text = f"Halaman {physical_page_number} dari {start_number + total_pages - 1}"
         remaining = physical_page.insert_textbox(
             footer_rect,
             footer_text,
@@ -854,7 +855,7 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
             draw_paragraph(value)
 
         # Stamp the final physical-page numbering only after pagination.
-        _stamp_pdf_footers(doc)
+        _stamp_pdf_footers(doc, page_number_start=page_number_start)
         return doc.tobytes(deflate=True)
     finally:
         doc.close()
