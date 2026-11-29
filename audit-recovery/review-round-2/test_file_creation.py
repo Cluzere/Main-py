@@ -2301,5 +2301,46 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
             self.assertIn("Hasil uji", page_text)
 
 
+    def test_pdf_chapter_and_nested_section_headings_stay_with_first_content(self):
+        import pymupdf
+        from clouzer_file_creation import _make_pdf
+
+        # Exercise several page-fill levels around the boundary. The chapter
+        # heading is followed by a subsection heading, then the first paragraph;
+        # all three must start together rather than orphaning the chapter title.
+        for filler_count in range(18, 27):
+            filler = "\n\n".join(
+                "Paragraf pengisi untuk menguji batas halaman dan menjaga aliran "
+                "konten tetap konsisten pada dokumen PDF. Kalimat ini sengaja "
+                "memiliki panjang yang cukup untuk memakai beberapa baris."
+                for _ in range(filler_count)
+            )
+            content = (
+                "# Uji Pagination Heading\n\n"
+                + filler
+                + "\n\n# Bab 7 — Kontrol Kualitas\n\n"
+                + "## 7.1 Tetapkan kriteria sebelum pengujian\n\n"
+                + "Kriteria penerimaan harus ditentukan sebelum pengujian dimulai."
+            )
+            data = _make_pdf(content, "Uji Pagination Heading")
+            with pymupdf.open(stream=data, filetype="pdf") as doc:
+                chapter_pages = [
+                    index for index, page in enumerate(doc)
+                    if "Bab 7 — Kontrol Kualitas" in page.get_text()
+                ]
+                subsection_pages = [
+                    index for index, page in enumerate(doc)
+                    if "7.1 Tetapkan kriteria sebelum pengujian" in page.get_text()
+                ]
+                paragraph_pages = [
+                    index for index, page in enumerate(doc)
+                    if "Kriteria penerimaan harus ditentukan" in page.get_text()
+                ]
+                self.assertEqual(len(chapter_pages), 1)
+                self.assertEqual(chapter_pages, subsection_pages)
+                self.assertEqual(chapter_pages, paragraph_pages)
+
+
+
 if __name__ == "__main__":
     unittest.main()
