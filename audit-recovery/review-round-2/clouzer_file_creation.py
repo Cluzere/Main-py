@@ -818,6 +818,7 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
                 label = re.sub(r"\*\*(.*?)\*\*", r"\1", heading.group(2)).strip()
                 size = 14 if level == 1 else 11 if level == 2 else 10
 
+                heading_height = size * 1.45 + 10
                 # Keep a heading together with any immediately nested headings
                 # and the first real content block. Reserving only the next block
                 # fails for chapter -> subsection -> paragraph sequences: the
@@ -862,6 +863,7 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
                     # first heading at the bottom of the previous page.
                     new_page()
 
+                y += 5
                 draw_paragraph(label, size=size, font="hebo", color=navy, gap=5)
                 continue
             draw_paragraph(value)
