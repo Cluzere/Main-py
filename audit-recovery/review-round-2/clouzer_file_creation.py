@@ -688,6 +688,45 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
             y += row_height
         y += 10
 
+    def table_lead_height(rows):
+        """Estimate the table header plus first data row for heading keep-with-next."""
+        if len(rows) < 2:
+            return 0
+        columns = len(rows[0])
+        normalized = [list(row) + [""] * (columns - len(row)) for row in rows]
+        max_chars = [max((len(str(row[c])) for row in normalized), default=8) for c in range(columns)]
+        weights = [max(8, min(30, value)) ** 0.72 for value in max_chars]
+        total = sum(weights)
+        widths = [content_width * weight / total for weight in weights]
+        widths[-1] = content_width - sum(widths[:-1])
+        is_validation_summary = (
+            columns == 3
+            and normalized[0][0].casefold() == "kriteria"
+            and normalized[0][1].casefold() == "status"
+        )
+        pad_x, pad_y, font_size = (
+            (4, 2.5, 7.0) if is_validation_summary
+            else (6, 5, (8.2 if columns <= 5 else 7.2))
+        )
+        row_line_factor = 1.8 if is_validation_summary else 1.6
+        header_line_factor = 1.8 if is_validation_summary else row_line_factor
+        inner_widths = [max(18, width - 2 * pad_x) for width in widths]
+        header_lines = [
+            wrap_cell(value, "hebo", font_size, inner_widths[index])
+            for index, value in enumerate(normalized[0])
+        ]
+        header_height = max(len(lines) for lines in header_lines) * (font_size * header_line_factor) + 2 * pad_y
+        first_row_lines = [
+            wrap_cell(value, "helv", font_size, inner_widths[index])
+            for index, value in enumerate(normalized[1])
+        ]
+        first_row_height = (
+            max(len(lines) for lines in first_row_lines) * (font_size * row_line_factor)
+            + 2 * pad_y
+        )
+        # draw_table() itself starts a fresh page when less than header + 25pt remains.
+        return header_height + max(25, first_row_height)
+
     try:
         new_page()
         # The model may emit manual page labels; pagination belongs to the renderer.
@@ -784,7 +823,9 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
                 following_height = 0
                 if block_index + 1 < len(blocks):
                     next_kind, next_value = blocks[block_index + 1]
-                    if next_kind == "text" and not re.match(r"^(#{1,6})\s+", next_value):
+                    if next_kind == "table":
+                        following_height = table_lead_height(next_value)
+                    elif next_kind == "text" and not re.match(r"^(#{1,6})\\s+", next_value):
                         next_value = re.sub(r"\*\*(.*?)\*\*", r"\1", next_value)
                         next_value = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", next_value)
                         next_value = next_value.replace(chr(96), "")
