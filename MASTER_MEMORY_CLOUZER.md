@@ -554,12 +554,13 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 - GitHub connector's `fetch_commit_workflow_runs` returned an empty list for this push commit, and combined status returned no checks. This connector method is documented to return PR-triggered runs only; therefore push-workflow terminal state is **NOT VERIFIED**, not evidence that no workflow ran and not CI PASS. Next session must inspect Actions runs/jobs for exact SHA `c4007796...` and wait for terminal status per A2.
 - Do not ask for Wispbyte live retest until required CI is verified PASS.
 
-## D3. Footer PDF dan artefak Box terbaru — status parsial
+## D3. Footer PDF dan artefak Box terbaru — visual footer PASS, pagination tabel PARTIAL (30 November 2026)
 
-- Footer implementation commit `45d92586d71bd5b79e444923ad82b2867891eaa1` dan offline PyMuPDF merge simulation PASS **dilaporkan dari sesi sebelumnya**. CI dan runtime tidak dibuktikan; jangan menyebut exact-head CI atau Wispbyte PASS.
-- Box artifact `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_190813.pdf` (ID `2623086455335`) berhasil diekstrak teksnya. Dokumen berisi 8 halaman dan teks footer yang terdeteksi berurutan `Halaman 1 dari 8` hingga `Halaman 8 dari 8`.
-- Status pemeriksaan Box: **PARTIAL** untuk konten/nomor footer berbasis ekstraksi teks; **NOT VERIFIED** untuk posisi visual, center alignment, footer tunggal, overlap, clipping, margin, serta konsistensi visual seluruh halaman.
-- Tidak ada live retest Wispbyte yang dilakukan atau diminta.
+- Footer implementation commit `45d92586d71bd5b79e444923ad82b2867891eaa1` dan offline PyMuPDF merge simulation PASS **dilaporkan dari sesi sebelumnya**. Exact-head CI dan Wispbyte runtime tetap NOT VERIFIED.
+- Box artifact `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_190813.pdf` (ID `2623086455335`), ukuran 6,598,915 bytes, diunduh langsung dari Box dan dirender seluruh 8 halaman pada 110 DPI. PDF terkonfirmasi 8 halaman A4 portrait.
+- **Footer visual PASS untuk artefak ini:** setiap halaman memiliki tepat satu footer; teks berurutan `Halaman 1 dari 8` sampai `Halaman 8 dari 8`; bbox footer identik pada semua halaman `[267.04, 814.00, 327.96, 824.99]` pt; titik tengah horizontal 297.50 pt sama dengan tengah halaman A4 (595 pt); baseline/posisi vertikal konsisten; tidak tampak clipping, overlap, atau footer ganda pada render.
+- **Defect pagination tabel:** pada halaman 6, judul/header Tabel 5 dan baris header tabel tertinggal sendiri di bagian bawah halaman; isi tabel dimulai pada halaman 7 dengan header berulang. Ini bukan kegagalan footer, tetapi menurunkan kualitas layout dokumen. Verdict PDF keseluruhan **PARTIAL**, bukan full PASS.
+- Tidak ada Wispbyte live retest, restart, stress test, atau perubahan kode yang dilakukan. Pemeriksaan ini read-only terhadap file Box.
 
 # E. KANDIDAT — HASIL YANG SUDAH TERBUKTI# E. KANDIDAT — HASIL YANG SUDAH TERBUKTI
 
@@ -567,11 +568,12 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 
 **PDF 100 halaman — kandidat stream fix:** source/test patch committed at `c4007796e21fcc1b249d19fbaeffeb3c8d5369c9`; source inspection, fetch-back, and exact-head CI PASS (§52.67). Wispbyte live retest and 100-page acceptance remain **NOT VERIFIED**. Do not treat this as PDF acceptance or as proof the 100-page request now succeeds.
 
-## E0. Status terbaru PDF footer dan Box artifact
+## E0. Status terbaru PDF footer dan Box artifact — 30 November 2026
 
-- Konten PDF Panduan Manajemen Proyek Digital berhasil dibaca dari Box; 8 halaman, tujuh topik inti, dan beberapa tabel terdeteksi.
-- Teks footer ter-ekstrak dengan urutan global 1–8 dan total 8 pada setiap halaman yang terwakili dalam hasil ekstraksi. Ini **bukan** bukti posisi atau kualitas visual footer.
-- Belum boleh dicatat sebagai footer visual PASS. Acceptance penuh menunggu inspeksi render semua 8 halaman.
+- Artefak `clouzer_buat_pdf_profesional_berjudul_pandua_20261129_190813.pdf` (Box ID `2623086455335`) telah diperiksa secara visual setelah diunduh dan dirender seluruh 8 halaman.
+- **Footer acceptance PASS pada artefak ini:** satu footer per halaman; nomor global 1–8 dari 8; posisi tengah horizontal terukur tepat (bbox x=267.04–327.96 pt pada lebar 595 pt); posisi vertikal sama pada semua halaman (y=814.00–824.99 pt); tidak ada clipping/overlap/ganda yang terlihat.
+- **Dokumen keseluruhan PARTIAL:** Tabel 5 pada halaman 6 terpisah buruk—judul dan header tabel tertinggal di bagian bawah halaman 6, sedangkan baris data berlanjut di halaman 7 (dengan header berulang). Defect pagination tabel perlu perbaikan terarah sebelum kualitas layout dokumen dianggap lulus.
+- Footer PASS hanya berlaku untuk artefak ini; belum membuktikan semua prompt PDF atau semua ukuran dokumen. CI dan runtime Wispbyte tetap NOT VERIFIED.
 
 ## E1. Hasil format historis
 
@@ -599,11 +601,12 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 
 # F. KANDIDAT — PLANNING / PEKERJAAN BERIKUTNYA
 
-## F0. Status PDF startup retry dan footer global — 30 November 2026
+## F0. Status PDF startup retry, footer global, dan next format — 30 November 2026
 
-- Auto-retry PDF pada startup telah dihapus pada kandidat (commit yang dilaporkan `2ea9e4622592019d162263f74342a9b81ce04325`). Pada sesi berikutnya cocokkan source diff dan pastikan startup worker/scheduler/call sites benar-benar hilang, manual `Ulangi` tetap ada, dan pending task tidak otomatis dijalankan. Runtime tidak boleh dites dengan restart tanpa izin dan kondisi aman.
-- Footer PDF global setelah merge telah diperbaiki pada kandidat (commit yang dilaporkan `45d92586d71bd5b79e444923ad82b2867891eaa1`). Offline merge simulation dilaporkan PASS, tetapi CI/live runtime/visual artifact belum terbukti.
-- Artefak Box 8 halaman menunjukkan teks footer 1/8 sampai 8/8; lakukan inspeksi visual semua halaman sebelum verdict. Bila PASS, lanjutkan planning format berikutnya. Bila gagal, dokumentasikan halaman, defect spesifik, root cause yang didukung bukti, dan patch/regression test yang diperlukan.
+- Auto-retry PDF pada startup telah dihapus pada kandidat (commit yang dilaporkan `2ea9e4622592019d162263f74342a9b81ce04325`). Source diff/HEAD perlu direkonsiliasi; manual `Ulangi` harus tetap tersedia dan pending task tidak otomatis dijalankan. Runtime Wispbyte NOT VERIFIED; jangan restart tanpa izin dan kondisi aman.
+- Footer PDF global setelah merge telah diperbaiki pada kandidat (commit yang dilaporkan `45d92586d71bd5b79e444923ad82b2867891eaa1`). Offline merge simulation sebelumnya dilaporkan PASS. Artefak Box ID `2623086455335` kini membuktikan footer visual PASS pada 8/8 halaman; exact-head CI dan runtime tetap NOT VERIFIED.
+- **Perbaikan lanjutan yang direncanakan:** audit source pagination tabel PDF dan tambahkan aturan keep-with-next/row splitting yang aman agar judul tabel/header tidak tertinggal sendirian di akhir halaman. Tambahkan regression test untuk tabel yang jatuh di batas halaman. Ini defect layout terpisah dari footer; jangan mengubah footer yang sudah PASS tanpa bukti regresi.
+- **Planning format berikutnya:** setelah defect pagination tabel PDF diperbaiki dan tes offline/CI terkait lulus, lanjutkan acceptance format DOCX berikutnya sesuai urutan proyek dan kriteria di bagian historis DOCX; jangan mulai live test Wispbyte atau tes berat. Sebelum implementasi, cek lagi backlog/urutan format di Master Memory agar tidak melewati pekerjaan yang lebih prioritas.
 - Jangan jalankan tes Wispbyte, restart, load test, atau CPU spike pada kondisi warning/suspend yang pernah dilaporkan.
 
 ## F1. Status terkini setelah implementasi Global Workload Manager — 29 November 2026
