@@ -2344,3 +2344,5 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# CI retrigger marker: pagination regression coverage remains unchanged.
