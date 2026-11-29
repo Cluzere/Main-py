@@ -41,7 +41,7 @@ class FileCreationTests(unittest.TestCase):
         self.assertNotIn("user_id", malformed)
         self.assertEqual(malformed["auto_resume_attempts"], 2)
 
-    def test_pdf_job_is_durable_and_resumed_once_per_startup(self):
+    def test_pdf_jobs_are_not_automatically_replayed_on_startup(self):
         source_path = Path(__file__).with_name("revisi_audit_final_main.py")
         source = source_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(source_path))
@@ -53,39 +53,23 @@ class FileCreationTests(unittest.TestCase):
             node.name: node for node in bot_class.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
-        self.assertIn("_resume_one_startup_pdf_job", methods)
-        self.assertIn("schedule_startup_pdf_resume", methods)
-
-        worker = ast.get_source_segment(source, methods["_resume_one_startup_pdf_job"])
-        self.assertIn('task.get("format") != "pdf"', worker)
-        self.assertIn('task.get("auto_resume") is not True', worker)
-        self.assertIn('int(task.get("auto_resume_attempts", 0)) >= 2', worker)
-        self.assertIn("candidates.sort", worker)
-        self.assertIn("await self.process_ai_turn(", worker)
-        self.assertIn("[PDF-STARTUP-RESUME]", worker)
-
-        process = next(
-            node for node in bot_class.body
-            if isinstance(node, ast.AsyncFunctionDef) and node.name == "process_ai_turn"
-        )
-        process_source = ast.get_source_segment(source, process)
-        task_pos = process_source.index('"auto_resume": requested_file_format == "pdf"')
-        persist_pos = process_source.index("await self.save_memory()", task_pos)
-        provider_pos = process_source.index("await self.run_responses_ai(", persist_pos)
-        self.assertLess(task_pos, persist_pos)
-        self.assertLess(persist_pos, provider_pos)
-        for metadata in ('"guild_id"', '"channel_id"', '"user_id"', '"source_message_id"', '"source_has_attachments"'):
-            self.assertIn(metadata, process_source)
+        self.assertNotIn("_resume_one_startup_pdf_job", methods)
+        self.assertNotIn("schedule_startup_pdf_resume", methods)
 
         on_ready = next(
             node for node in tree.body
             if isinstance(node, ast.AsyncFunctionDef) and node.name == "on_ready"
         )
         on_ready_source = ast.get_source_segment(source, on_ready)
-        self.assertIn("bot.schedule_startup_pdf_resume()", on_ready_source)
+        self.assertNotIn("schedule_startup_pdf_resume", on_ready_source)
 
-        failure_pos = process_source.index('"auto_resume": False')
-        self.assertGreater(failure_pos, provider_pos)
+        process = next(
+            node for node in bot_class.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "process_ai_turn"
+        )
+        process_source = ast.get_source_segment(source, process)
+        self.assertIn('"auto_resume": False', process_source)
+        self.assertIn("await self.save_memory()", process_source)
 
     def test_long_file_stream_has_separate_output_budget(self):
         source_path = Path(__file__).with_name("revisi_audit_final_main.py")
@@ -2223,7 +2207,7 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
             self.assertIn("CLOUZER.resume_pdf()", extracted)
             self.assertIn("Kesimpulan", extracted)
 
-    def test_startup_pdf_resume_reports_real_terminal_state(self):
+    def test_startup_pdf_resume_worker_is_absent_by_policy(self):
         source_path = Path(__file__).with_name("revisi_audit_final_main.py")
         source = source_path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=str(source_path))
@@ -2231,20 +2215,12 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
             node for node in tree.body
             if isinstance(node, ast.ClassDef) and node.name == "ClouzerBot"
         )
-        worker = next(
-            node for node in bot_class.body
-            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_resume_one_startup_pdf_job"
-        )
-        worker_source = ast.get_source_segment(source, worker)
-        for marker in (
-            "stage=failed_manual_retry_required",
-            "stage=returned_pending",
-            "stage=unexpected_pending_state",
-            "stage=completed delivery_state=attachment_confirmed",
-        ):
-            self.assertIn(marker, worker_source)
-        self.assertIn('raw_final_task is None', worker_source)
-        self.assertIn('normalize_pending_retry_task(raw_final_task)', worker_source)
+        method_names = {
+            node.name for node in bot_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        self.assertNotIn("_resume_one_startup_pdf_job", method_names)
+        self.assertNotIn("schedule_startup_pdf_resume", method_names)
 
     def test_interrupted_file_retry_keeps_long_file_output_budget(self):
         source_path = Path(__file__).with_name("revisi_audit_final_main.py")
@@ -2286,13 +2262,10 @@ class PdfWorkflowFixRegressionTests(unittest.TestCase):
         self.assertLess(gate_index, persist_index)
         self.assertLess(persist_index, send_index)
 
-        worker = next(
-            node for node in bot_class.body
-            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_resume_one_startup_pdf_job"
-        )
-        worker_source = ast.get_source_segment(source, worker)
-        self.assertIn('task.get("delivery_started") is True', worker_source)
-        self.assertIn("stage=delivery_reconciliation_required", worker_source)
+        self.assertNotIn("_resume_one_startup_pdf_job", {
+            node.name for node in bot_class.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        })
 
 
     def test_pdf_table_caption_stays_with_header_and_first_data_row_at_page_boundary(self):
