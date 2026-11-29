@@ -459,6 +459,35 @@ def _validate_content(content: str) -> str:
     return content
 
 
+def _stamp_pdf_footers(doc, clear_existing: bool = False) -> None:
+    """Stamp one globally numbered, horizontally centered footer on every physical page."""
+    total_pages = doc.page_count
+    footer_rect = fitz.Rect(46, 814, 549, 835)
+    for physical_page_number, physical_page in enumerate(doc, start=1):
+        if clear_existing:
+            # The footer band is reserved; clear stale per-part labels before
+            # stamping the final document-wide page numbers.
+            physical_page.add_redact_annot(
+                fitz.Rect(40, 812, 555, 838),
+                fill=(1, 1, 1),
+                cross_out=False,
+            )
+            physical_page.apply_redactions(images=0, graphics=0)
+        footer_text = f"Halaman {physical_page_number} dari {total_pages}"
+        remaining = physical_page.insert_textbox(
+            footer_rect,
+            footer_text,
+            fontsize=8,
+            fontname="helv",
+            color=(0.38, 0.42, 0.47),
+            align=fitz.TEXT_ALIGN_CENTER,
+        )
+        if remaining < 0:
+            raise ValueError(
+                f"Footer PDF tidak muat pada halaman {physical_page_number}."
+            )
+
+
 def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
     """Build a readable, selectable-text PDF with real tables and Excel-like styling."""
     try:
@@ -781,23 +810,8 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
                 continue
             draw_paragraph(value)
 
-        # Stamp one authoritative footer after pagination is complete.
-        total_pages = doc.page_count
-        footer_rect = fitz.Rect(left, 814, right, 835)
-        for physical_page_number, physical_page in enumerate(doc, start=1):
-            footer_text = f"Halaman {physical_page_number} dari {total_pages}"
-            remaining = physical_page.insert_textbox(
-                footer_rect,
-                footer_text,
-                fontsize=8,
-                fontname="helv",
-                color=muted,
-                align=fitz.TEXT_ALIGN_CENTER,
-            )
-            if remaining < 0:
-                raise ValueError(
-                    f"Footer PDF tidak muat pada halaman {physical_page_number}."
-                )
+        # Stamp the final physical-page numbering only after pagination.
+        _stamp_pdf_footers(doc)
         return doc.tobytes(deflate=True)
     finally:
         doc.close()
@@ -2392,7 +2406,7 @@ def _validate_master_final_pdf_report(doc, prompt: str, page_texts: list[str], p
             and record["rect"].x0 < 100
             and record["rect"].y0 >= 65
             and record["rect"].y1 <= 810
-            and not re.match(r"(?i)^Halaman\s+\d+$", record["text"])
+            and not re.match(r"(?i)^Halaman\s+\d+(?:\s+dari\s+\d+)?$", record["text"])
             and not is_table_block(record)
         ]
         paragraph_counts[section] = len(paragraphs)
@@ -2419,7 +2433,7 @@ def _validate_master_final_pdf_report(doc, prompt: str, page_texts: list[str], p
                     continue
                 if span_rect.y0 > 790 or span_rect.x0 < 46 or span_rect.x1 > 549:
                     continue
-                if re.match(r"(?i)^Halaman\s+\d+$", span_text):
+                if re.match(r"(?i)^Halaman\s+\d+(?:\s+dari\s+\d+)?$", span_text):
                     continue
                 following_spans.append((span_rect.y0, span_rect.x0, span_text))
     following_spans.sort(key=lambda item: (item[0], item[1]))
@@ -2480,7 +2494,7 @@ def _validate_master_final_pdf_report(doc, prompt: str, page_texts: list[str], p
         record for record in records
         if not is_table_block(record)
         and normalized(record["text"]) != document_title
-        and not re.match(r"(?i)^Halaman\s+\d+$", record["text"])
+        and not re.match(r"(?i)^Halaman\s+\d+(?:\s+dari\s+\d+)?$", record["text"])
     ]
     for record in body_records:
         rect = record["rect"]
@@ -3262,6 +3276,10 @@ def create_document_file(format_name: str, prompt: str, content: str) -> tuple[b
         with pymupdf.open(stream=data, filetype="pdf") as report_doc:
             with pymupdf.open(stream=appendix_data, filetype="pdf") as appendix_doc:
                 report_doc.insert_pdf(appendix_doc)
+            # The report and appendix were rendered separately. Their local
+            # footers are stale after merging; replace them with one global
+            # sequence and the final combined page count.
+            _stamp_pdf_footers(report_doc, clear_existing=True)
             data = report_doc.tobytes(garbage=3, deflate=True)
         logging.warning(
             "[PDF-STAGE] appendix_render_merge_seconds=%.3f bytes=%d",
