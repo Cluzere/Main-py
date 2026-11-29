@@ -752,6 +752,10 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
             if not stripped:
                 flush_table()
                 continue
+            if re.fullmatch(r"(?:-{3,}|\*{3,}|_{3,})", stripped):
+                flush_table()
+                blocks.append(("rule", ""))
+                continue
             if "|" in stripped and len(stripped.split("|")) >= 2:
                 cells = [cell.strip() for cell in stripped.strip("|").split("|")]
                 if cells and all(re.fullmatch(r":?-{3,}:?", cell.replace(" ", "")) for cell in cells):
@@ -809,6 +813,13 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
         blocks = paginated_blocks
 
         for block_index, (kind, value) in enumerate(blocks):
+            if kind == "rule":
+                if y + 12 > bottom:
+                    new_page()
+                y += 3
+                page.draw_line((left, y), (right, y), color=(0.72, 0.78, 0.85), width=0.8)
+                y += 9
+                continue
             if kind == "table":
                 draw_table(value)
                 continue
@@ -849,6 +860,36 @@ def _make_pdf(content: str, title: str, page_number_start: int = 1) -> bytes:
                             len(next_lines) * next_line_height * 1.25 + 10,
                         )
                         saw_following_content = True
+                        # A chapter heading may have a short introductory
+                        # paragraph before its first subsection. Keep that
+                        # opening sequence together as one visual unit:
+                        # chapter title + introduction + first subsection
+                        # title + its opening content.
+                        if level <= 2 and lookahead + 1 < len(blocks):
+                            following_kind, following_value = blocks[lookahead + 1]
+                            following_heading = (
+                                re.match(r"^(#{1,6})\s+(.+)$", following_value)
+                                if following_kind == "text" else None
+                            )
+                            if following_heading:
+                                nested_size = (
+                                    14 if len(following_heading.group(1)) == 1
+                                    else 11 if len(following_heading.group(1)) == 2
+                                    else 10
+                                )
+                                keep_height += 5 + nested_size * 1.45 + 10 + 5
+                                if lookahead + 2 < len(blocks):
+                                    body_kind, body_value = blocks[lookahead + 2]
+                                    if body_kind == "text" and not re.match(r"^#{1,6}\s+", body_value):
+                                        plain_body = re.sub(r"\*\*(.*?)\*\*", r"\1", body_value)
+                                        plain_body = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"\1", plain_body)
+                                        plain_body = plain_body.replace(chr(96), "")
+                                        body_lines = wrap_cell(plain_body, "helv", 9.5, content_width)
+                                        line_height = 9.5 * 1.35
+                                        keep_height += max(
+                                            line_height + 5,
+                                            min(len(body_lines), 5) * line_height * 1.25 + 10,
+                                        )
                         break
                     # A table is the first content block after the heading chain.
                     keep_height += table_lead_height(next_value)
