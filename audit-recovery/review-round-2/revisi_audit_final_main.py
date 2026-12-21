@@ -4798,8 +4798,12 @@ class ClouzerBot(commands.Bot):
         headers = {
             "Authorization": f"Bearer {XINGCHI_API_KEY}",
             "Content-Type": "application/json",
-            "User-Agent": "opencode/1.0.0",
-            "X-Client-Name": "OpenCode",
+            "Accept": "text/event-stream",
+            "User-Agent": "opencode/2.3.0",
+            "X-Client": "opencode",
+            "X-Client-Version": "2.3.0",
+            "Originator": "opencode",
+            "OpenAI-Beta": "responses=v1",
         }
         # File generation is a structured production task, not a deep-chat turn.
         # Keep reasoning effort low for latency, while retaining the larger output
@@ -6575,8 +6579,12 @@ async def cek_tool_cmd(interaction: discord.Interaction):
     headers = {
         "Authorization": f"Bearer {XINGCHI_API_KEY}",
         "Content-Type": "application/json",
-        "User-Agent": "opencode/1.0.0",
-        "X-Client-Name": "OpenCode",
+        "Accept": "text/event-stream",
+        "User-Agent": "opencode/2.3.0",
+        "X-Client": "opencode",
+        "X-Client-Version": "2.3.0",
+        "Originator": "opencode",
+        "OpenAI-Beta": "responses=v1",
     }
 
     async def run_probe(payload: dict) -> tuple[int, dict | None, str]:
