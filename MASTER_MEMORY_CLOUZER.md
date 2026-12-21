@@ -409,6 +409,16 @@ Riwayat pengembangan lintas format (retry/refusal recovery, XLSX parser/schema, 
 
 ---
 
+
+
+## C4. Xingchi Responses SSE headers — OpenCode 2.3.0 profile (21 December 2026)
+
+- Candidate entrypoint: `audit-recovery/review-round-2/revisi_audit_final_main.py`.
+- Commit: `4173d55cb220f2172798e02c82abc2e096c74660`; source blob after fetch-back: `85c746bb7b92cf85eb66a37529ed67a93c83473e`.
+- Updated both the primary Responses request and `/cek-tool` diagnostic request to use the exact supplied headers: `Authorization`, `Content-Type: application/json`, `Accept: text/event-stream`, `User-Agent: opencode/2.3.0`, `X-Client: opencode`, `X-Client-Version: 2.3.0`, `Originator: opencode`, and `OpenAI-Beta: responses=v1`.
+- The primary Responses payload already had `"stream": True`; this commit did not change payload construction or endpoint assembly (`{XINGCHI_BASE_URL}/responses`).
+- Candidate branch only. No production file/branch, Wispbyte startup command, deployment, or restart was changed.
+
 ## C3. Footer PDF global setelah merge — 29 November 2026
 
 **Branch:** `audit-recovery-gpt-2026-11-23`  
@@ -562,6 +572,16 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 - **Defect pagination tabel:** pada artefak lama, caption/header Tabel 5 tertinggal sendiri di bagian bawah halaman 6; isi tabel baru dimulai di halaman 7. Perbaikan kandidat telah dibuat pada helper PDF agar heading/caption sebelum tabel ikut mempertimbangkan tinggi header tabel dan baris data pertama sebelum memutuskan page break. Regression test sintetis untuk kondisi batas halaman lulus di GitHub Actions, tetapi artefak Box lama belum dibuat ulang. Verdict artefak lama tetap **PARTIAL**.
 - Tidak ada Wispbyte live retest, restart, stress test, atau perubahan kode yang dilakukan. Pemeriksaan ini read-only terhadap file Box.
 
+
+
+
+## D7. Xingchi OpenCode 2.3.0 SSE header patch — verification status (21 December 2026)
+
+- GitHub commit `4173d55cb220f2172798e02c82abc2e096c74660` was fetched back. Commit diff confirms only the two intended header dictionaries changed.
+- Fetched source blob `85c746bb7b92cf85eb66a37529ed67a93c83473e` contains the requested `OpenAI-Beta` header exactly twice, once in the primary Responses request and once in `/cek-tool`.
+- Static inspection confirms the primary request payload already sets `"stream": True`; no payload change was needed.
+- Python tests, provider live request, and GitHub Actions runs for this exact commit: **NOT VERIFIED** at the time of this entry. Do not infer that the provider accepts the header profile or that a 503 is resolved.
+- Runtime deployment/restart is not authorized by this code commit and remains user-controlled.
 
 ## D6. PDF nested-heading keep-with-content patch — 30 November 2026
 
@@ -6392,3 +6412,11 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - Batas bukti: CI membuktikan regression renderer pada fixture PDF, bukan membuktikan ulang visual PDF Box ID 2623148745181 atau menghasilkan PDF revisi final dari dokumen tersebut. Artefak Box itu tetap PARTIAL sampai dibuat ulang dari versi kode yang memuat patch ini dan diperiksa semua halamannya. Tidak ada deployment atau runtime Wispbyte/Discord live.
 - Semua perubahan hanya pada branch kandidat audit-recovery-gpt-2026-11-23. Production main.py, branch main, PR #6, deployment, Wispbyte, restart, dan Startup Command tidak disentuh.
 - Next action: jalankan generator PDF pada lingkungan kandidat yang memuat source final, buat ulang dokumen, inspeksi visual seluruh halaman termasuk Bab 8 dan semua horizontal rule, lalu catat hash/metadata/hasil acceptance artefak baru. Jangan klaim artefak PDF final PASS sebelum langkah tersebut.
+
+## 52.88 Xingchi Responses header profile committed to candidate branch — 21 December 2026
+
+- User explicitly instructed the candidate code to use the supplied OpenCode 2.3.0 header set and commit it to GitHub.
+- Updated both Responses call sites in `audit-recovery/review-round-2/revisi_audit_final_main.py`; the primary request already used the `/responses` endpoint and `stream=True` payload.
+- Commit: `4173d55cb220f2172798e02c82abc2e096c74660` — [GitHub commit](https://github.com/Cluzere/Main-py/commit/4173d55cb220f2172798e02c82abc2e096c74660). Source blob after fetch-back: `85c746bb7b92cf85eb66a37529ed67a93c83473e`.
+- Static diff/fetch-back verification: PASS. Python tests, exact-commit Actions terminal status, provider live result, and Wispbyte runtime: NOT VERIFIED.
+- No production `main.py`, `main` branch, PR #6, deployment, Wispbyte restart, or Startup Command was touched.
