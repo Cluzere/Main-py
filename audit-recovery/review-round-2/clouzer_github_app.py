@@ -115,11 +115,11 @@ def _save_store(data: dict[str, Any]) -> None:
 
 async def create_github_install_url(discord_user_id: int) -> str:
     slug = _env("GITHUB_APP_SLUG")
-    callback = _env("GITHUB_APP_CALLBACK_URL")
+    callback = _env("GITHUB_APP_SETUP_URL")
     if not slug or not re.fullmatch(r"[A-Za-z0-9-]{1,39}", slug):
         raise RuntimeError("GITHUB_APP_SLUG belum dikonfigurasi.")
     if not callback.startswith("https://") or not callback.endswith("/github/callback"):
-        raise RuntimeError("GITHUB_APP_CALLBACK_URL harus HTTPS dan berakhir /github/callback.")
+        raise RuntimeError("GITHUB_APP_SETUP_URL harus HTTPS dan berakhir /github/callback.")
     _private_key()  # Fail before redirect if App credentials are not ready.
     state = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
     async with PENDING_LOCK:
@@ -330,11 +330,11 @@ async def execute_github_tool(
 
 
 def register_github_app_routes(app: web.Application) -> bool:
-    if not (_env("GITHUB_APP_ID") and _env("GITHUB_APP_SLUG") and _env("GITHUB_APP_CALLBACK_URL")):
+    if not (_env("GITHUB_APP_ID") and _env("GITHUB_APP_SLUG") and _env("GITHUB_APP_SETUP_URL")):
         return False
-    callback = _env("GITHUB_APP_CALLBACK_URL")
+    callback = _env("GITHUB_APP_SETUP_URL")
     if not callback.startswith("https://") or not callback.endswith("/github/callback"):
-        raise RuntimeError("GITHUB_APP_CALLBACK_URL harus HTTPS dan berakhir /github/callback.")
+        raise RuntimeError("GITHUB_APP_SETUP_URL harus HTTPS dan berakhir /github/callback.")
     _private_key()
     app.router.add_get("/github/callback", _github_callback)
     return True
