@@ -332,11 +332,14 @@ async def execute_github_tool(
     headers = _headers(token)
     timeout = aiohttp.ClientTimeout(total=20)
     if tool_name == "github_list_repositories":
-        page = max(1, min(int(arguments.get("page", 1)), 10))
+        page_value = arguments.get("page", 1)
+        if isinstance(page_value, bool) or not isinstance(page_value, int):
+            raise ValueError("Nomor halaman repository harus integer.")
+        page = max(1, min(page_value, 10))
         url = f"{API}/installation/repositories?per_page=100&page={page}"
     elif tool_name in {"github_get_repository", "github_list_branches", "github_read_file"}:
-        repository = str(arguments.get("repository") or "")
-        if not _REPO_NAME.fullmatch(repository) or ".." in repository or repository.startswith("."):
+        repository = arguments.get("repository")
+        if not isinstance(repository, str) or not _REPO_NAME.fullmatch(repository) or ".." in repository or repository.startswith("."):
             raise ValueError("Nama repository tidak valid.")
         owner, repo = repository.split("/", 1)
         base = f"{API}/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
@@ -345,10 +348,16 @@ async def execute_github_tool(
         elif tool_name == "github_list_branches":
             url = base + "/branches?per_page=100"
         else:
-            path = str(arguments.get("path") or "").strip("/")
+            path_value = arguments.get("path")
+            if not isinstance(path_value, str):
+                raise ValueError("Path file harus berupa teks.")
+            path = path_value.strip("/")
             if not path or len(path) > 500 or any(part in {".", ".."} for part in path.split("/")):
                 raise ValueError("Path file tidak valid.")
-            ref = str(arguments.get("ref") or "").strip()
+            ref_value = arguments.get("ref", "")
+            if not isinstance(ref_value, str):
+                raise ValueError("Ref Git harus berupa teks.")
+            ref = ref_value.strip()
             if ref and (len(ref) > 100 or ref.startswith("-") or any(ord(ch) < 32 for ch in ref)):
                 raise ValueError("Ref Git tidak valid.")
             url = base + "/contents/" + quote(path, safe="/")
@@ -376,7 +385,13 @@ async def execute_github_tool(
             raise RuntimeError("Konten file GitHub tidak valid.") from exc
         if len(content) > MAX_FILE_BYTES:
             raise RuntimeError("File melebihi batas 256 KB.")
-        return {"repository": arguments["repository"], "path": arguments["path"], "content": content.decode("utf-8", errors="replace")}
+        decoded = content.decode("utf-8", errors="replace")
+        return {
+            "repository": arguments["repository"],
+            "path": arguments["path"],
+            "content": decoded[:20000],
+            "truncated": len(decoded) > 20000,
+        }
     if tool_name == "github_list_repositories":
         items = data.get("repositories", []) if isinstance(data, dict) else []
         return {"repositories": [{"full_name": x.get("full_name"), "private": x.get("private"), "default_branch": x.get("default_branch")} for x in items[:100] if isinstance(x, dict)]}
