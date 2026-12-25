@@ -133,8 +133,32 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     missing=[key for key in required if key not in args or args[key] is None or args[key]==""]
     if missing:
         raise ValueError("Argumen wajib belum ada: "+", ".join(missing))
-    token=await _installation_token_with_permissions(discord_user_id,session,permissions)
+    token_permissions = dict(permissions)
+    if name == "github_delete_file" and str(args.get("path") or "").lstrip("/").startswith(".github/workflows/"):
+        token_permissions["workflows"] = "write"
+    token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
     headers=_headers(token)
+    if name in {"github_delete_file", "github_delete_branch"}:
+        repository_url = _repo_base(args["repository"])
+        async with session.get(
+            repository_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
+            allow_redirects=False,
+        ) as repository_response:
+            repository_raw = await repository_response.content.read(MAX_RESPONSE_BYTES + 1)
+            if len(repository_raw) > MAX_RESPONSE_BYTES:
+                raise RuntimeError("Respons metadata repository GitHub melewati batas ukuran.")
+            if repository_response.status != 200:
+                raise RuntimeError(
+                    f"Gagal memeriksa default branch sebelum penghapusan (HTTP {repository_response.status}; "
+                    f"request_id={_github_request_id(repository_response)})."
+                )
+            repository_info = _parse_github_json(repository_raw, repository_response, "default branch")
+        default_branch = repository_info.get("default_branch") if isinstance(repository_info, dict) else None
+        target_branch = args.get("branch")
+        if not isinstance(default_branch, str) or not default_branch:
+            raise RuntimeError("GitHub tidak mengembalikan default branch yang valid; penghapusan dibatalkan.")
+        if target_branch == default_branch:
+            raise ValueError("Clouzer tidak boleh menghapus file atau branch default repository.")
     if name=="github_wait_for_workflow_run":
         timeout_seconds=args.get("timeout_seconds",180)
         if isinstance(timeout_seconds,bool) or not isinstance(timeout_seconds,int) or not 15<=timeout_seconds<=300:
