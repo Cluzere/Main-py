@@ -308,10 +308,15 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self, *args): return False
         with patch.object(app, "github_installation_info", new=AsyncMock(return_value={
             "installation_id": 9001, "account_login": "owner"
-        })), patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")), patch.object(
+        })), patch.object(app, "_installation_token_with_permissions", new=AsyncMock(return_value="installation-token")) as mint, patch.object(
             app.aiohttp, "ClientSession", return_value=SessionFactory()
         ):
             result = await app.verify_github_connection(12345)
+        self.assertEqual(mint.await_args.args[2], {
+            "contents": "write", "actions": "write", "workflows": "write",
+            "issues": "write", "pull_requests": "write", "checks": "read",
+            "statuses": "read", "administration": "read",
+        })
         self.assertTrue(result["connected"])
         self.assertEqual(result["account_login"], "owner")
         self.assertEqual(result["repository_count"], 3)
@@ -334,7 +339,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self, *args): return False
         with patch.object(app, "github_installation_info", new=AsyncMock(return_value={
             "installation_id": 9001, "account_login": "owner"
-        })), patch.object(app, "_installation_token", new=AsyncMock(return_value="stale-token")), patch.object(
+        })), patch.object(app, "_installation_token_with_permissions", new=AsyncMock(return_value="stale-token")), patch.object(
             app.aiohttp, "ClientSession", return_value=SessionFactory()
         ):
             result = await app.verify_github_connection(12345)
