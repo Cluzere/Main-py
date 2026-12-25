@@ -151,8 +151,14 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     client_id = _required_env("BOX_CLIENT_ID")
     client_secret = _required_env("BOX_CLIENT_SECRET")
     redirect_uri = _required_env("BOX_REDIRECT_URI")
-    if not (client_id and client_secret and redirect_uri):
-        log.warning("Box OAuth server disabled: set BOX_CLIENT_ID, BOX_CLIENT_SECRET, and BOX_REDIRECT_URI.")
+    box_enabled = bool(client_id and client_secret and redirect_uri)
+    github_enabled = bool(
+        (os.getenv("GITHUB_CLIENT_ID") or "").strip()
+        and (os.getenv("GITHUB_CLIENT_SECRET") or "").strip()
+        and (os.getenv("GITHUB_REDIRECT_URI") or "").strip()
+    )
+    if not box_enabled and not github_enabled:
+        log.warning("OAuth listener disabled: configure Box or GitHub OAuth credentials.")
         return None
 
     port_raw = (os.getenv("BOX_OAUTH_PORT") or os.getenv("PORT") or "15497").strip()
@@ -162,20 +168,24 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         raise RuntimeError("BOX_OAUTH_PORT/PORT must be a valid integer.") from exc
     if not 1 <= port <= 65535:
         raise RuntimeError("BOX_OAUTH_PORT/PORT is outside the valid TCP port range.")
-    if not redirect_uri.startswith("https://") or not redirect_uri.endswith("/callback"):
+    if box_enabled and (not redirect_uri.startswith("https://") or not redirect_uri.endswith("/callback")):
         raise RuntimeError("BOX_REDIRECT_URI must be the exact HTTPS callback URL ending in /callback.")
 
     app = web.Application(client_max_size=16 * 1024)
-    app["client_id"] = client_id
-    app["client_secret"] = client_secret
-    app["redirect_uri"] = redirect_uri
-    app["token_path"] = _token_path()
-    app["states"] = {}
     app["http"] = aiohttp.ClientSession()
     app.on_cleanup.append(_close_http_session)
     app.router.add_get("/health", _health)
-    app.router.add_get("/login", _login)
-    app.router.add_get("/callback", _callback)
+    if box_enabled:
+        app["client_id"] = client_id
+        app["client_secret"] = client_secret
+        app["redirect_uri"] = redirect_uri
+        app["token_path"] = _token_path()
+        app["states"] = {}
+        app.router.add_get("/login", _login)
+        app.router.add_get("/callback", _callback)
+    if github_enabled:
+        from clouzer_github_oauth import register_github_oauth_routes
+        register_github_oauth_routes(app)
 
     runner = web.AppRunner(app, access_log=None)
     try:
@@ -186,7 +196,7 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         await runner.cleanup()
         await app["http"].close()
         raise
-    log.warning("Box OAuth callback listener started on 0.0.0.0:%s.", port)
+    log.warning("OAuth callback listener started on 0.0.0.0:%s (Box=%s, GitHub=%s).", port, box_enabled, github_enabled)
     return runner
 
 
