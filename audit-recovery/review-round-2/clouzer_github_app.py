@@ -408,6 +408,5 @@ def register_github_app_routes(app: web.Application) -> bool:
     callback = _env("GITHUB_APP_SETUP_URL")
     if not callback.startswith("https://") or not callback.endswith("/github/callback"):
         raise RuntimeError("GITHUB_APP_SETUP_URL harus HTTPS dan berakhir /github/callback.")
-    _private_key()
     app.router.add_get("/github/callback", _github_callback)
     return True
