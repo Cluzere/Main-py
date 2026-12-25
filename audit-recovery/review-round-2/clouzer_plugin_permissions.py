@@ -83,7 +83,12 @@ async def get_plugin_policy(user_id: int, plugin_id: str) -> dict[str, Any]:
         normalized = {
             "mode": mode,
             "permissions": {
-                name: permissions.get(name, "ask") if permissions.get(name, "ask") in DECISIONS else "ask"
+                name: (
+                    permissions.get(name, "ask")
+                    if isinstance(permissions.get(name, "ask"), str)
+                    and permissions.get(name, "ask") in DECISIONS
+                    else "ask"
+                )
                 for name in sorted(PERMISSIONS)
             },
         }
