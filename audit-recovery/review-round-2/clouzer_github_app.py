@@ -161,7 +161,7 @@ async def _github_callback(request: web.Request) -> web.Response:
     state = request.query.get("state", "")
     installation_id = request.query.get("installation_id", "")
     setup_action = request.query.get("setup_action", "")
-    if not state or not installation_id.isdigit() or setup_action not in {"install", "update"}:
+    if not state or not installation_id.isdigit() or len(installation_id) > 20 or setup_action not in {"install", "update"}:
         return web.Response(text="Callback instalasi GitHub tidak lengkap.", status=400)
     async with PENDING_LOCK:
         pending = PENDING.pop(state, None)
@@ -328,6 +328,16 @@ async def execute_github_tool(
     arguments: dict[str, Any],
     session: aiohttp.ClientSession,
 ) -> dict[str, Any]:
+    allowed_arguments = {
+        "github_list_repositories": {"page"},
+        "github_get_repository": {"repository"},
+        "github_list_branches": {"repository"},
+        "github_read_file": {"repository", "path", "ref"},
+    }
+    if tool_name not in allowed_arguments:
+        raise ValueError("Tool GitHub tidak dikenal.")
+    if not isinstance(arguments, dict) or set(arguments) - allowed_arguments[tool_name]:
+        raise ValueError("Argumen GitHub memuat field yang tidak diizinkan.")
     token = await _installation_token(discord_user_id, session)
     headers = _headers(token)
     timeout = aiohttp.ClientTimeout(total=20)
