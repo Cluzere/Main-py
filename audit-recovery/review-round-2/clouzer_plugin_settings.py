@@ -294,6 +294,10 @@ class PluginDisconnectButton(discord.ui.Button):
                 await interaction.response.send_message(f"GitHub belum berhasil diputus: {exc}", ephemeral=True)
                 return
             await self.parent_view.refresh(interaction)
+            await interaction.followup.send(
+                "Akun Discord ini sudah diputus dari instalasi GitHub. Untuk mencabut izin GitHub sepenuhnya, buka GitHub Settings → Applications → Installed GitHub Apps lalu uninstall Clouzer.",
+                ephemeral=True,
+            )
             return
         await interaction.response.send_message(
             "Disconnect untuk provider ini belum tersedia karena integrasinya belum aktif.",
