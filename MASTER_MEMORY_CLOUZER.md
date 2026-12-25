@@ -6554,3 +6554,12 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - First CI attempt on commit 34a2d5eb68902d79cc62c3985d079d1931e432f7 confirmed the exact upstream Pillow source was fetched, but the build failed because the Ubuntu runner lacked the JPEG development headers. This was a build-environment prerequisite failure, not a Pillow patch/test failure.
 - Added an explicit apt installation step for Pillow native build dependencies (JPEG, zlib, TIFF, FreeType, LCMS, WebP, OpenJPEG, HarfBuzz, FriBidi, XCB) before the pinned upstream VCS install in all three candidate workflows.
 - The first exact-head CI runs are superseded by the next commit; do not count them as passed. Re-run all three workflows on the new exact HEAD and require pip-audit plus the ImageMath crash regression tests to pass.
+
+
+## 52.93 Follow-up: Pillow audit semantics and creator defaults — 25 December 2026
+
+- CI result for 774e90d: native Pillow build succeeded; all existing regression tests passed except the new Pillow test import, which incorrectly required packaging in the recovery/multiformat environments. The primary dependency audit failed because pip-audit's PyPI service cannot resolve Pillow 13.1.0.dev0 (the patched upstream commit is not a published PyPI release), not because the CVE was found in that patched source.
+- Updated the Pillow regression test to parse version digits without importing packaging.
+- Reworked the audit stage: run Pillow-specific crash tests while the patched upstream build is installed, then remove only that VCS dev build before running strict pip-audit against all remaining PyPI-resolvable installed dependencies. This avoids misrepresenting an unresolvable development build as audited; it does not suppress or ignore findings for other packages. Keep explicit disclosure that Pillow is separately covered by pinned upstream source provenance plus crash regression tests until an official fixed PyPI release exists.
+- Added the user's supplied Discord creator ID as the candidate source default and changed profile context default to enabled. Server Members Intent must be enabled in Discord Developer Portal before Wispbyte starts this candidate; otherwise Discord may reject the privileged intent.
+- Production runtime remains unchanged. Wispbyte's panel-level /home/container/requirements.txt and startup command install Pillow independently; no change there is claimed or performed. Before deployment, align that runtime install to the same patched upstream commit with explicit authorization.
