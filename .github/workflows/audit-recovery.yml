@@ -14,6 +14,7 @@ on:
       - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
       - "audit-recovery/review-round-2/clouzer_box_oauth.py"
       - "audit-recovery/review-round-2/tests/**"
+      - "audit-recovery/review-round-2/wispbyte.env.example"
       - "audit-recovery/review-round-2/test_*.py"
       - ".github/workflows/audit-recovery.yml"
   workflow_dispatch:
