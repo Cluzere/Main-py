@@ -1,0 +1,100 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import clouzer_github_app as app
+
+
+class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.old_store = app._store_path
+        self.old_pending = dict(app.PENDING)
+        self.old_cache = dict(app._TOKEN_CACHE)
+        app._store_path = lambda: Path(self.temp.name) / "installations.json"
+        app.PENDING.clear()
+        app._TOKEN_CACHE.clear()
+
+    async def asyncTearDown(self):
+        app._store_path = self.old_store
+        app.PENDING.clear()
+        app.PENDING.update(self.old_pending)
+        app._TOKEN_CACHE.clear()
+        app._TOKEN_CACHE.update(self.old_cache)
+        self.temp.cleanup()
+
+    async def test_install_url_binds_random_one_time_state_to_discord_user(self):
+        with patch.dict("os.environ", {
+            "GITHUB_APP_SLUG": "clouzer",
+            "GITHUB_APP_SETUP_URL": "https://bot.example.com/github/callback",
+        }), patch.object(app, "_private_key", return_value=object()):
+            url = await app.create_github_install_url(12345)
+        self.assertTrue(url.startswith("https://github.com/apps/clouzer/installations/new?state="))
+        state = url.split("state=", 1)[1]
+        self.assertIn(state, app.PENDING)
+        self.assertEqual(app.PENDING[state][0], "12345")
+
+    async def test_install_callback_consumes_state_and_binds_installation(self):
+        state = "one-time-state"
+        app.PENDING[state] = ("12345", __import__("time").monotonic())
+        class FakeResponse:
+            status = 200
+            async def json(self, content_type=None):
+                return {"account": {"id": 777, "login": "owner", "type": "User"}}
+        class FakeSession:
+            def get(self, *args, **kwargs):
+                return FakeContext(FakeResponse())
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+        request = type("Request", (), {
+            "query": {"state": state, "installation_id": "9001", "setup_action": "install"},
+            "app": {"http": FakeSession()},
+        })()
+        with patch.object(app, "_mint_installation_token", new=AsyncMock(return_value="short-token")), patch.object(app, "_jwt", return_value="app-jwt"):
+            response = await app._github_callback(request)
+        self.assertEqual(response.status, 200)
+        self.assertFalse(response.text.startswith("Callback"))
+        self.assertEqual((await app.github_installation_info(12345))["installation_id"], 9001)
+        self.assertNotIn(state, app.PENDING)
+
+    async def test_expired_or_unknown_state_is_rejected(self):
+        request = type("Request", (), {
+            "query": {"state": "missing", "installation_id": "9001", "setup_action": "install"},
+            "app": {"http": object()},
+        })()
+        response = await app._github_callback(request)
+        self.assertEqual(response.status, 400)
+
+    async def test_disconnect_removes_only_selected_discord_user_mapping(self):
+        app._save_store({"123": {"installation_id": 1}, "456": {"installation_id": 2}})
+        self.assertTrue(await app.disconnect_github(123))
+        self.assertEqual((await app.github_installation_info(456))["installation_id"], 2)
+        self.assertIsNone(await app.github_installation_info(123))
+
+    async def test_only_read_only_github_tools_are_exposed(self):
+        tools = app.github_tools()
+        self.assertEqual(len(tools), 4)
+        self.assertEqual({tool["name"] for tool in tools}, {
+            "github_list_repositories", "github_get_repository", "github_list_branches", "github_read_file"
+        })
+        self.assertFalse(any("write" in tool["name"] for tool in tools))
+
+
+    async def test_github_tool_rejects_unknown_arguments_before_network_access(self):
+        with self.assertRaises(ValueError):
+            await app.execute_github_tool(
+                12345, "github_list_repositories", {"page": 1, "delete_all": True}, None
+            )
+
+    async def test_github_tool_rejects_unknown_tool_before_network_access(self):
+        with self.assertRaises(ValueError):
+            await app.execute_github_tool(12345, "github_delete_repository", {}, None)
+
+
+if __name__ == "__main__":
+    unittest.main()
