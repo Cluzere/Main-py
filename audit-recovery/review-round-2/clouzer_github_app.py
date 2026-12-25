@@ -289,6 +289,36 @@ def _headers(token: str) -> dict[str, str]:
     }
 
 
+def _github_request_id(response: Any) -> str:
+    headers = getattr(response, "headers", {}) or {}
+    return str(headers.get("X-GitHub-Request-Id") or headers.get("x-github-request-id") or "unavailable")[:80]
+
+
+def _parse_github_json(raw: bytes, response: Any, operation: str) -> Any:
+    content_type = str((getattr(response, "headers", {}) or {}).get("Content-Type", "unknown"))[:100]
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise RuntimeError(
+            f"GitHub mengirim respons non-JSON untuk {operation} "
+            f"(HTTP {getattr(response, 'status', 'unknown')}; "
+            f"content-type={content_type}; request_id={_github_request_id(response)}; "
+            f"bytes={len(raw)})."
+        ) from exc
+
+
+def _require_github_shape(data: Any, expected: type, response: Any, operation: str) -> Any:
+    if not isinstance(data, expected):
+        actual = type(data).__name__
+        raise RuntimeError(
+            f"Struktur respons GitHub tidak sesuai untuk {operation} "
+            f"(expected={expected.__name__}; actual={actual}; "
+            f"HTTP={getattr(response, 'status', 'unknown')}; "
+            f"request_id={_github_request_id(response)})."
+        )
+    return data
+
+
 async def _mint_installation_token(
     installation_id: int, session: aiohttp.ClientSession, contents_permission: str = "read"
 ) -> str:
@@ -309,6 +339,53 @@ async def _mint_installation_token(
         if granted not in {"read", "write"} or (contents_permission == "write" and granted != "write"):
             raise RuntimeError("GitHub App belum memberikan Contents: Read & write pada instalasi ini.")
         return str(data["token"])
+
+
+async def verify_github_connection(discord_user_id: int) -> dict[str, Any]:
+    """Verify the mapped installation with a fresh installation-scoped API request."""
+    info = await github_installation_info(discord_user_id)
+    if not info:
+        return {"status": "not_connected", "connected": False}
+    try:
+        async with aiohttp.ClientSession() as session:
+            token = await _installation_token(discord_user_id, session, "read")
+            async with session.get(
+                f"{API}/installation/repositories?per_page=1&page=1",
+                headers=_headers(token),
+                timeout=aiohttp.ClientTimeout(total=15),
+                allow_redirects=False,
+            ) as response:
+                raw = await response.content.read(64 * 1024 + 1)
+                if len(raw) > 64 * 1024:
+                    raise RuntimeError("Respons verifikasi GitHub melewati batas ukuran.")
+                if response.status != 200:
+                    _clear_user_token_cache(discord_user_id)
+                    return {
+                        "status": "verification_failed",
+                        "connected": False,
+                        "reason": f"GitHub API HTTP {response.status}",
+                        "request_id": _github_request_id(response),
+                    }
+                data = _parse_github_json(raw, response, "verifikasi koneksi")
+                _require_github_shape(data, dict, response, "verifikasi koneksi")
+                repositories = data.get("repositories")
+                if not isinstance(repositories, list):
+                    raise RuntimeError(
+                        "Struktur verifikasi GitHub tidak sesuai "
+                        f"(request_id={_github_request_id(response)})."
+                    )
+        return {
+            "status": "connected",
+            "connected": True,
+            "account_login": str(info.get("account_login") or ""),
+            "repository_count": data.get("total_count") if isinstance(data.get("total_count"), int) else None,
+        }
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, RuntimeError) as exc:
+        return {
+            "status": "verification_failed",
+            "connected": False,
+            "reason": str(exc)[:240],
+        }
 
 
 async def _installation_token(
@@ -555,11 +632,40 @@ async def execute_github_tool(
                 raise RuntimeError("Konflik GitHub. Baca ulang branch/file sebelum mencoba lagi.")
             if response.status == 422:
                 raise RuntimeError("GitHub menolak perubahan. Periksa branch/file atau SHA yang digunakan.")
-            raise RuntimeError(f"GitHub API gagal (HTTP {response.status})" + (f": {detail}" if detail else ""))
-        try:
-            data = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
-            raise RuntimeError("GitHub mengirim respons yang tidak valid.") from exc
+            raise RuntimeError(
+                f"GitHub API gagal untuk {tool_name} (HTTP {response.status}; "
+                f"content-type={str(response.headers.get('Content-Type', 'unknown'))[:100]}; "
+                f"request_id={_github_request_id(response)})"
+                + (f": {detail}" if detail else "")
+            )
+        data = _parse_github_json(raw, response, tool_name)
+
+    if tool_name == "github_list_repositories":
+        _require_github_shape(data, dict, response, tool_name)
+        if not isinstance(data.get("repositories"), list):
+            raise RuntimeError(
+                "Struktur daftar repository GitHub tidak sesuai "
+                f"(field=repositories; request_id={_github_request_id(response)})."
+            )
+    elif tool_name == "github_list_branches":
+        _require_github_shape(data, list, response, tool_name)
+    elif tool_name in {"github_get_repository", "github_read_file", "github_create_branch",
+                       "github_create_file", "github_update_file"}:
+        _require_github_shape(data, dict, response, tool_name)
+
+    if tool_name in {"github_create_file", "github_update_file"}:
+        commit_data = data.get("commit")
+        content_data = data.get("content")
+        if not isinstance(commit_data, dict) or not isinstance(commit_data.get("sha"), str):
+            raise RuntimeError(
+                f"Respons commit GitHub tidak lengkap untuk {tool_name} "
+                f"(request_id={_github_request_id(response)})."
+            )
+        if not isinstance(content_data, dict) or not isinstance(content_data.get("sha"), str):
+            raise RuntimeError(
+                f"Respons file GitHub tidak lengkap untuk {tool_name} "
+                f"(request_id={_github_request_id(response)})."
+            )
 
     if tool_name == "github_read_file":
         if not isinstance(data, dict) or data.get("type") != "file" or data.get("encoding") != "base64":

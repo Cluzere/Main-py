@@ -254,5 +254,89 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["repositories"][0]["full_name"], "Cluzere/Main-py")
 
 
+    async def test_non_json_github_response_reports_safe_diagnostics(self):
+        class Response:
+            status = 200
+            headers = {"Content-Type": "text/html; charset=utf-8", "X-GitHub-Request-Id": "ABC123"}
+        with self.assertRaisesRegex(RuntimeError, "content-type=text/html"):
+            app._parse_github_json(b"<html>proxy error</html>", Response(), "github_list_repositories")
+        with self.assertRaisesRegex(RuntimeError, "request_id=ABC123"):
+            app._parse_github_json(b"<html>proxy error</html>", Response(), "github_list_repositories")
+
+    async def test_repository_list_rejects_unexpected_response_schema(self):
+        class FakeContent:
+            async def read(self, limit):
+                return b'{"items":[]}'
+        class FakeResponse:
+            status = 200
+            headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "REQ-SCHEMA"}
+            content = FakeContent()
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, *args, **kwargs): return FakeContext()
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+            with self.assertRaisesRegex(RuntimeError, "request_id=REQ-SCHEMA"):
+                await app.execute_github_tool(12345, "github_list_repositories", {"page": 1}, FakeSession())
+
+    async def test_verify_connection_checks_live_installation_repository_endpoint(self):
+        import json
+        class FakeContent:
+            async def read(self, limit):
+                return json.dumps({"total_count": 3, "repositories": [{"full_name": "owner/repo"}]}).encode()
+        class FakeResponse:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            content = FakeContent()
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, url, **kwargs):
+                self.url = url
+                return FakeContext()
+        session = FakeSession()
+        class SessionFactory:
+            def __init__(self): return None
+            async def __aenter__(self): return session
+            async def __aexit__(self, *args): return False
+        with patch.object(app, "github_installation_info", new=AsyncMock(return_value={
+            "installation_id": 9001, "account_login": "owner"
+        })), patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")), patch.object(
+            app.aiohttp, "ClientSession", return_value=SessionFactory()
+        ):
+            result = await app.verify_github_connection(12345)
+        self.assertTrue(result["connected"])
+        self.assertEqual(result["account_login"], "owner")
+        self.assertEqual(result["repository_count"], 3)
+        self.assertEqual(session.url, app.API + "/installation/repositories?per_page=1&page=1")
+
+    async def test_verify_connection_reports_revoked_or_unavailable_installation(self):
+        class FakeContent:
+            async def read(self, limit): return b'{"message":"Bad credentials"}'
+        class FakeResponse:
+            status = 401
+            headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "REQ-401"}
+            content = FakeContent()
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, *args, **kwargs): return FakeContext()
+        class SessionFactory:
+            async def __aenter__(self): return FakeSession()
+            async def __aexit__(self, *args): return False
+        with patch.object(app, "github_installation_info", new=AsyncMock(return_value={
+            "installation_id": 9001, "account_login": "owner"
+        })), patch.object(app, "_installation_token", new=AsyncMock(return_value="stale-token")), patch.object(
+            app.aiohttp, "ClientSession", return_value=SessionFactory()
+        ):
+            result = await app.verify_github_connection(12345)
+        self.assertFalse(result["connected"])
+        self.assertEqual(result["status"], "verification_failed")
+        self.assertEqual(result["request_id"], "REQ-401")
+
+
 if __name__ == "__main__":
     unittest.main()

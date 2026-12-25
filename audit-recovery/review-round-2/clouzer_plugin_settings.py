@@ -9,7 +9,8 @@ from pathlib import Path
 
 import discord
 
-from clouzer_github_app import create_github_install_url, disconnect_github, github_installation_info, github_is_connected
+from clouzer_github_app import (create_github_install_url, disconnect_github, github_installation_info,
+                                github_is_connected, verify_github_connection)
 from clouzer_plugin_permissions import (
     get_plugin_policy,
     set_plugin_mode,
@@ -118,6 +119,7 @@ class PluginSettingsView(discord.ui.View):
         self.owner_id = int(owner_id)
         self.selected = selected
         self.access_level = "read_only"
+        self.github_verification = None
         self.plugin_picker = PluginPicker(self)
         self.mode_select = PluginModeSelect(self)
         self.access_level_select = AccessLevelSelect(self)
@@ -148,17 +150,33 @@ class PluginSettingsView(discord.ui.View):
         policy = selected["policy"]
         connection_state = selected.get("connected")
         connected = connection_state is True
+        verification = self.github_verification if self.selected == "github" else None
         enabled = bool(selected.get("enabled", True))
         mode = MODE_LABELS.get(policy.get("mode"), "Ask First")
         access_level = policy.get("access_level", "read_only")
-        color = discord.Color.green() if connected and enabled else (
-            discord.Color.red() if not enabled else discord.Color.blurple()
+        if self.selected == "github" and connected:
+            if verification and verification.get("status") == "verification_failed":
+                connection_label = "GAGAL VERIFIKASI"
+            elif verification and verification.get("connected"):
+                connection_label = "TERHUBUNG"
+            else:
+                connection_label = "TERCATAT · PERLU VERIFIKASI"
+        elif self.selected == "github":
+            connection_label = "BELUM TERHUBUNG"
+        else:
+            connection_label = "BELUM DIINTEGRASIKAN"
+        verified = bool(verification and verification.get("connected"))
+        verification_failed = bool(verification and verification.get("status") == "verification_failed")
+        color = discord.Color.green() if verified and enabled else (
+            discord.Color.orange() if connected or verification_failed else (
+                discord.Color.red() if not enabled else discord.Color.blurple()
+            )
         )
         embed = discord.Embed(
             title=f"⚙️  INTEGRASI  /  {CATALOG[self.selected]['name']}",
             description=(
                 f"{CATALOG[self.selected]['description']}\n\n"
-                f"{'🟢' if connected else '⚪'} **KONEKSI**  {'TERHUBUNG' if connected else 'BELUM TERHUBUNG' if connection_state is False else 'BELUM DIINTEGRASIKAN'}"
+                f"{'🟢' if verification and verification.get('connected') else '🟠' if connected else '⚪'} **KONEKSI**  {connection_label}"
                 f"     {'🟢' if enabled else '🔴'} **PLUGIN**  {'AKTIF' if enabled else 'NONAKTIF'}"
             ),
             color=color,
@@ -167,8 +185,14 @@ class PluginSettingsView(discord.ui.View):
             info = await github_installation_info(self.owner_id) if connected else None
             account = (info or {}).get("account_login") or "Belum terhubung"
             if connected:
+                if verification and verification.get("status") == "verification_failed":
+                    verification_note = "Akses GitHub gagal diverifikasi. Tekan Perbarui status lagi atau hubungkan ulang."
+                elif verification and verification.get("connected"):
+                    verification_note = "Installation token dan akses repository berhasil diverifikasi langsung ke GitHub."
+                else:
+                    verification_note = "Mapping instalasi tersimpan. Tekan Perbarui status untuk memeriksa akses GitHub secara langsung."
                 embed.add_field(name="🔗 AKUN GITHUB",
-                                value=f"**@{account}**\nInstalasi GitHub App sudah diverifikasi.",
+                                value=f"**@{account}**\n{verification_note}",
                                 inline=False)
                 embed.add_field(name="🛡️ AKSES REPOSITORY",
                                 value="Mengikuti repository yang dipilih saat instalasi GitHub App.",
@@ -202,7 +226,7 @@ class PluginSettingsView(discord.ui.View):
         ]
         self.enable_button.label = "Disable" if enabled else "Enable"
         self.enable_button.style = discord.ButtonStyle.danger if enabled else discord.ButtonStyle.success
-        self.connect_button.disabled = self.selected != "github" or connected
+        self.connect_button.disabled = self.selected != "github" or (connected and not verification_failed)
         self.disconnect_button.disabled = self.selected != "github" or not connected
         self.enable_button.disabled = False
         self.refresh_button.disabled = False
@@ -279,12 +303,14 @@ class PluginConnectButton(discord.ui.Button):
             )
             return
         # Cegah panel lama memulai instalasi ulang setelah callback sukses.
-        if await github_is_connected(self.parent_view.owner_id):
+        current = await verify_github_connection(self.parent_view.owner_id)
+        if current.get("connected"):
+            self.parent_view.github_verification = current
             await interaction.response.edit_message(
                 content="", embed=await self.parent_view.render(), view=self.parent_view
             )
             await interaction.followup.send(
-                "✅ GitHub sudah terhubung. Tidak perlu instalasi ulang.", ephemeral=True
+                "✅ GitHub sudah terhubung dan akses repository berhasil diverifikasi.", ephemeral=True
             )
             return
         try:
@@ -306,14 +332,30 @@ class PluginRefreshButton(discord.ui.Button):
         super().__init__(label="↻ Perbarui status", style=discord.ButtonStyle.secondary, row=3)
 
     async def callback(self, interaction: discord.Interaction):
-        await self.parent_view.refresh(interaction)
-        settings = await _user_settings(self.parent_view.owner_id)
-        if settings["github"].get("connected"):
-            info = await github_installation_info(self.parent_view.owner_id)
-            account = (info or {}).get("account_login") or "akun GitHub"
-            await interaction.followup.send(f"✅ GitHub terverifikasi terhubung sebagai **@{account}**.", ephemeral=True)
+        await interaction.response.defer()
+        result = await verify_github_connection(self.parent_view.owner_id)
+        self.parent_view.github_verification = result
+        await interaction.edit_original_response(
+            embed=await self.parent_view.render(), view=self.parent_view
+        )
+        if result.get("connected"):
+            account = result.get("account_login") or "akun GitHub"
+            count = result.get("repository_count")
+            suffix = f" · {count} repository terdeteksi" if isinstance(count, int) else ""
+            await interaction.followup.send(
+                f"✅ GitHub terverifikasi sebagai **@{account}**{suffix}.", ephemeral=True
+            )
+        elif result.get("status") == "not_connected":
+            await interaction.followup.send(
+                "Belum ada instalasi GitHub yang terhubung ke akun Discord ini.", ephemeral=True
+            )
         else:
-            await interaction.followup.send("Belum ada instalasi GitHub yang terverifikasi untuk akun Discord ini.", ephemeral=True)
+            reason = result.get("reason") or "GitHub tidak dapat memverifikasi instalasi."
+            request_id = result.get("request_id")
+            suffix = f" (request ID: `{request_id}`)" if request_id else ""
+            await interaction.followup.send(
+                f"⚠️ Verifikasi GitHub gagal: {reason}{suffix}", ephemeral=True
+            )
 
 
 
