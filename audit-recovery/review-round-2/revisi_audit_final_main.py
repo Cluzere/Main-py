@@ -5981,8 +5981,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 raise ValueError("Argumen GitHub harus berupa objek.")
                             if not await is_plugin_enabled(user.id, "github"):
                                 raise PluginPolicyError("Plugin GitHub sedang dinonaktifkan.")
+                            write_tools = {"github_create_branch", "github_create_file", "github_update_file"}
+                            permission = "write" if github_call["name"] in write_tools else "read"
                             decision = await evaluate_plugin_call(
-                                user.id, "github", ["read"], requires_approval=False
+                                user.id, "github", [permission], requires_approval=False
                             )
                             if decision["requires_approval"]:
                                 approved = await request_github_approval(
@@ -5991,7 +5993,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 if not approved:
                                     raise PluginPolicyError(
                                         "Pengguna tidak menyetujui tindakan ini atau permintaan izin kedaluwarsa. "
-                                        "Tidak ada data GitHub yang dibaca."
+                                        "Tidak ada perubahan GitHub yang dijalankan."
                                     )
                             result = await execute_github_tool(
                                 user.id, github_call["name"], github_args, self.http_session
