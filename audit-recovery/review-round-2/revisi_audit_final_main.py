@@ -85,7 +85,7 @@ if (not _provider_host or _provider_url.username or _provider_url.password
         or not (_provider_is_https or _provider_is_local_http)):
     raise RuntimeError("XINGCHI_BASE_URL wajib HTTPS; HTTP hanya diizinkan untuk localhost/loopback tanpa kredensial URL.")
 XINGCHI_MODEL = os.getenv("XINGCHI_MODEL", "gpt-6.3-astra")
-CREATOR_DISCORD_ID = os.getenv("CREATOR_DISCORD_ID", "696701796097458287").strip()
+CREATOR_DISCORD_ID = (os.getenv("CREATOR_DISCORD_ID") or "696701796097458287").strip()
 if not CREATOR_DISCORD_ID.isdigit():
     CREATOR_DISCORD_ID = ""
 DISCORD_PROFILE_CONTEXT_ENABLED = os.getenv("DISCORD_PROFILE_CONTEXT_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
