@@ -1554,6 +1554,18 @@ class ViewStateStore:
         self._entries.move_to_end(mid)
         return entry
 
+    def rekey(self, old_message_id: int, new_message_id: int) -> None:
+        """Move a response's controls/state to the message that carries the final chunk."""
+        old_mid, new_mid = int(old_message_id), int(new_message_id)
+        if old_mid == new_mid:
+            return
+        entry = self._entries.pop(old_mid, None)
+        if entry is not None:
+            self._entries[new_mid] = entry
+            self._entries.move_to_end(new_mid)
+            self._dirty = True
+            self._enforce_limits()
+
     async def save(self) -> None:
         if not self._dirty:
             return
@@ -1612,6 +1624,7 @@ class ViewStateStore:
                 "response_text": str(entry.get("response_text") or "")[:200_000],
                 "chunk_message_ids": [int(x) for x in (entry.get("chunk_message_ids") or []) if str(x).isdigit()][:100],
                 "channel_id": int(entry.get("channel_id") or 0),
+                "first_message_id": int(entry.get("first_message_id") or 0),
                 "ts": entry["ts"],
             }
         return {"version": 1, "entries": entries}
@@ -1683,6 +1696,7 @@ class ViewStateStore:
                     "response_text": str(raw.get("response_text") or "")[:200_000],
                     "chunk_message_ids": [int(x) for x in (raw.get("chunk_message_ids") or []) if str(x).isdigit()][:100],
                     "channel_id": int(raw.get("channel_id") or 0),
+                    "first_message_id": int(raw.get("first_message_id") or 0),
                     "compacted": True,
                     "ts": float(ts),
                 }))
@@ -2223,8 +2237,10 @@ class AIResponseView(discord.ui.View):
             regenerated_text = f"**Hasil Regenerate:**\n\n{(new_reply or 'Tidak ada respons.')}"
             regenerated_chunks = split_discord_chunks(regenerated_text, limit=DISCORD_MSG_CHUNK_LIMIT)
             if interaction.message is not None:
-                await interaction.message.edit(content=regenerated_chunks[0], view=self)
                 channel = interaction.channel
+                first_message_id = int(state.get("first_message_id") or interaction.message.id)
+                first_message = await channel.fetch_message(first_message_id)
+                await first_message.edit(content=regenerated_chunks[0], view=None)
                 for old_id in list(state.get("chunk_message_ids") or []):
                     try:
                         old_message = await channel.fetch_message(int(old_id))
@@ -2234,12 +2250,19 @@ class AIResponseView(discord.ui.View):
                     except Exception:
                         logging.warning("Gagal menghapus chunk lama saat Regenerate: %s", old_id, exc_info=True)
                 new_chunk_ids = []
-                for chunk in regenerated_chunks[1:]:
-                    sent = await channel.send(chunk)
+                control_message = first_message
+                for index, chunk in enumerate(regenerated_chunks[1:], start=1):
+                    is_last = index == len(regenerated_chunks) - 1
+                    sent = await channel.send(chunk, view=self if is_last else None)
                     new_chunk_ids.append(sent.id)
+                    control_message = sent
+                if len(regenerated_chunks) == 1:
+                    await first_message.edit(content=regenerated_chunks[0], view=self)
                 state["response_text"] = regenerated_text
                 state["chunk_message_ids"] = new_chunk_ids
+                state["first_message_id"] = first_message_id
                 state["channel_id"] = int(getattr(channel, "id", 0) or 0)
+                self.bot_instance.view_states.rekey(interaction.message.id, control_message.id)
                 await self.bot_instance.view_states.save()
             else:
                 await interaction.edit_original_response(content=regenerated_chunks[0], view=self)
@@ -6448,17 +6471,22 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 ui_view = self.get_response_view()
                 chunks = split_discord_chunks(reply_text, limit=DISCORD_MSG_CHUNK_LIMIT)
                 _discord_delivery_started = _turn_loop.time()
-                await status_msg.edit(content=chunks[0], view=ui_view)
+                await status_msg.edit(content=chunks[0], view=ui_view if len(chunks) == 1 else None)
                 chunk_message_ids = []
-                for chunk in chunks[1:]:
-                    sent_chunk = await target_channel.send(chunk)
+                control_message = status_msg
+                for index, chunk in enumerate(chunks[1:], start=1):
+                    is_last = index == len(chunks) - 1
+                    sent_chunk = await target_channel.send(chunk, view=ui_view if is_last else None)
                     chunk_message_ids.append(sent_chunk.id)
+                    control_message = sent_chunk
                 try:
                     button_state = self.view_states.get(status_msg.id)
                     if button_state is not None:
                         button_state["response_text"] = reply_text
                         button_state["chunk_message_ids"] = chunk_message_ids
+                        button_state["first_message_id"] = int(status_msg.id)
                         button_state["channel_id"] = int(getattr(target_channel, "id", 0) or 0)
+                        self.view_states.rekey(status_msg.id, control_message.id)
                         await self.view_states.save()
                 except Exception:
                     logging.exception("Gagal menyimpan gabungan chunk jawaban (%s)", scope_key)
