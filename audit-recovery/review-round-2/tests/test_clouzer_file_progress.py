@@ -3,7 +3,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from clouzer_progress import file_generation_timeout_values, github_tool_progress_text
+from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
+from clouzer_file_creation import create_document_file
 
 
 class FileGenerationProgressTests(unittest.TestCase):
@@ -40,6 +41,18 @@ class FileGenerationProgressTests(unittest.TestCase):
         self.assertIn("Membaca struktur repository", label)
         self.assertIn("Cluzere/Main-py", label)
         self.assertIn("(2/3)", label)
+
+
+    def test_txt_is_scheduled_as_lightweight_but_pdf_is_not(self):
+        self.assertTrue(is_lightweight_file_format("txt"))
+        self.assertTrue(is_lightweight_file_format(".md"))
+        self.assertFalse(is_lightweight_file_format("pdf"))
+
+    def test_txt_builder_is_local_utf8_and_validates_content(self):
+        data, filename, mime = create_document_file("txt", "buatkan file txt", "Isi teks biasa.")
+        self.assertEqual(data, "Isi teks biasa.".encode("utf-8"))
+        self.assertTrue(filename.endswith(".txt"))
+        self.assertEqual(mime, "text/plain; charset=utf-8")
 
     def test_unknown_github_operation_has_truthful_fallback(self):
         label = github_tool_progress_text("github_future_tool", {}, 1, 1)
