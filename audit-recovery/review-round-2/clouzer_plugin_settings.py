@@ -165,8 +165,12 @@ class PluginSettingsView(discord.ui.View):
             connection_label = "BELUM TERHUBUNG"
         else:
             connection_label = "BELUM DIINTEGRASIKAN"
-        color = discord.Color.green() if connected and enabled else (
-            discord.Color.red() if not enabled else discord.Color.blurple()
+        verified = bool(verification and verification.get("connected"))
+        verification_failed = bool(verification and verification.get("status") == "verification_failed")
+        color = discord.Color.green() if verified and enabled else (
+            discord.Color.orange() if connected or verification_failed else (
+                discord.Color.red() if not enabled else discord.Color.blurple()
+            )
         )
         embed = discord.Embed(
             title=f"⚙️  INTEGRASI  /  {CATALOG[self.selected]['name']}",
@@ -222,7 +226,7 @@ class PluginSettingsView(discord.ui.View):
         ]
         self.enable_button.label = "Disable" if enabled else "Enable"
         self.enable_button.style = discord.ButtonStyle.danger if enabled else discord.ButtonStyle.success
-        self.connect_button.disabled = self.selected != "github" or connected
+        self.connect_button.disabled = self.selected != "github" or (connected and not verification_failed)
         self.disconnect_button.disabled = self.selected != "github" or not connected
         self.enable_button.disabled = False
         self.refresh_button.disabled = False
