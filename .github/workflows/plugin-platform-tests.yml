@@ -1,0 +1,25 @@
+name: Plugin Platform Tests
+
+on:
+  pull_request:
+    paths:
+      - "audit-recovery/review-round-2/clouzer_plugin_platform.py"
+      - "audit-recovery/review-round-2/tests/**"
+      - ".github/workflows/plugin-platform-tests.yml"
+  push:
+    branches:
+      - audit-recovery-gpt-2026-11-23
+    paths:
+      - "audit-recovery/review-round-2/clouzer_plugin_platform.py"
+      - "audit-recovery/review-round-2/tests/**"
+
+jobs:
+  plugin-platform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run plugin platform unit tests
+        run: python -m unittest discover -s audit-recovery/review-round-2/tests -p "test_clouzer_plugin_platform.py" -v
