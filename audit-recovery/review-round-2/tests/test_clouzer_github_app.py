@@ -63,6 +63,36 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await app.github_installation_info(12345))["installation_id"], 9001)
         self.assertNotIn(state, app.PENDING)
 
+    async def test_persisted_connect_state_survives_process_restart(self):
+        import time
+        with patch.dict("os.environ", {
+            "GITHUB_APP_SLUG": "clouzer-ai",
+            "GITHUB_APP_SETUP_URL": "https://bot.example.com/github/callback",
+        }), patch.object(app, "_private_key", return_value=object()):
+            url = await app.create_github_install_url(12345)
+        state = url.split("state=", 1)[1]
+        app.PENDING.clear()  # Simulate a Wispbyte process restart before GitHub redirects.
+
+        class FakeResponse:
+            status = 200
+            async def json(self, content_type=None):
+                return {"account": {"id": 777, "login": "Cluzere", "type": "User"}}
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, *args, **kwargs): return FakeContext(FakeResponse())
+        request = type("Request", (), {
+            "query": {"state": state, "installation_id": "9001", "setup_action": "update"},
+            "app": {"http": FakeSession()},
+        })()
+        with patch.object(app, "_jwt", return_value="app-jwt"):
+            response = await app._github_callback(request)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await app.github_installation_info(12345))["account_login"], "Cluzere")
+        self.assertNotIn(state, app._load_pending_store())
+
     async def test_expired_or_unknown_state_is_rejected(self):
         request = type("Request", (), {
             "query": {"state": "missing", "installation_id": "9001", "setup_action": "install"},
