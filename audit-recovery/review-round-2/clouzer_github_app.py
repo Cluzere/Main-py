@@ -682,7 +682,7 @@ async def execute_github_tool(
     async with request_method(url, headers={**headers, **({"Content-Type": "application/json"} if payload is not None else {})},
                               json=payload, timeout=timeout, allow_redirects=False) as response:
         response_limit = (MAX_FILE_BYTES * 2) if tool_name == "github_read_file" else MAX_RESPONSE_BYTES
-        raw = await response.read()
+        raw = await response.read() if tool_name == "github_read_file" else await response.content.read(response_limit + 1)
         if len(raw) > response_limit:
             raise RuntimeError("Respons GitHub melewati batas ukuran yang didukung API.")
         expected = {200} if method == "GET" or tool_name == "github_update_file" else {201}
