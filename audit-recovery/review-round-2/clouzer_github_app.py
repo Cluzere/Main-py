@@ -348,10 +348,12 @@ async def execute_github_tool(
             path = str(arguments.get("path") or "").strip("/")
             if not path or len(path) > 500 or any(part in {".", ".."} for part in path.split("/")):
                 raise ValueError("Path file tidak valid.")
-            ref = str(arguments.get("ref") or "HEAD")
-            if len(ref) > 100 or ref.startswith("-"):
+            ref = str(arguments.get("ref") or "").strip()
+            if ref and (len(ref) > 100 or ref.startswith("-") or any(ord(ch) < 32 for ch in ref)):
                 raise ValueError("Ref Git tidak valid.")
-            url = base + "/contents/" + quote(path, safe="/") + "?ref=" + quote(ref, safe="")
+            url = base + "/contents/" + quote(path, safe="/")
+            if ref:
+                url += "?ref=" + quote(ref, safe="")
     else:
         raise ValueError("Tool GitHub tidak dikenal.")
     async with session.get(url, headers=headers, timeout=timeout, allow_redirects=False) as response:
