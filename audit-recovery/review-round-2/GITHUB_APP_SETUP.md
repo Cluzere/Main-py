@@ -17,6 +17,8 @@ This is the active GitHub integration. It uses one Clouzer-owned GitHub App; use
 
 The Setup URL above is the public HTTPS route. The Wispbyte listener continues to use port 15497 behind the existing HTTPS host mapping; do not append :15497 to the public callback URL.
 
+**Important for existing installations:** enable **Redirect on update** in the GitHub App settings under **Post installation**. GitHub only redirects after an installation update when this option is enabled. When a user connects an App that is already installed, the installation page must complete an update (for example, save the repository selection) so GitHub invokes the Setup URL and returns the one-time `state`. Without this setting, the Discord-to-GitHub account mapping cannot be created by this setup-URL flow.
+
 ## Wispbyte environment
 
 Add `cryptography` to the host's `/home/container/requirements.txt` before enabling Connect. Set the following values in Wispbyte Environment (never in Git):
