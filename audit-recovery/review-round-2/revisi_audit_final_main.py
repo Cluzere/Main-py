@@ -1981,6 +1981,8 @@ class AIResponseView(discord.ui.View):
         source_images = list(state.get("source_images") or [])
         user_prompt_text = state.get("user_prompt_text") or ""
         allow_image_tool = bool(state.get("allow_image_tool", True))
+        # Lepas kontrol dari pesan lama sebelum membuat rangkaian jawaban baru.
+        # Jika edit respons interaksi gagal, jangan hanya defer: bersihkan pesan langsung.
         try:
             await interaction.response.edit_message(content="🔄 *Sedang menyusun ulang jawaban...*", view=None)
         except Exception:
@@ -1988,6 +1990,14 @@ class AIResponseView(discord.ui.View):
                 await interaction.response.defer()
             except Exception:
                 pass
+            if interaction.message is not None:
+                try:
+                    await interaction.message.edit(view=None)
+                except Exception as clear_exc:
+                    logging.exception("Gagal membersihkan tombol lama sebelum Regenerate")
+                    raise RuntimeError(
+                        "Tombol lama gagal dibersihkan; Regenerate dihentikan agar tidak membuat tombol ganda."
+                    ) from clear_exc
 
         scope_key = self.bot_instance.get_scope_key(
             interaction.guild, interaction.user.id, interaction.channel_id
@@ -2243,9 +2253,36 @@ class AIResponseView(discord.ui.View):
                 for old_id in list(state.get("chunk_message_ids") or []):
                     try:
                         old_message = await channel.fetch_message(int(old_id))
-                        await old_message.delete()
-                    except (discord.NotFound, discord.Forbidden):
+                    except discord.NotFound:
                         continue
+                    try:
+                        # Bersihkan komponen lebih dulu. Jika pesan tidak bisa dihapus,
+                        # setidaknya tombol lamanya tidak tertinggal di rangkaian baru.
+                        await old_message.edit(view=None)
+                    except discord.NotFound:
+                        continue
+                    except discord.Forbidden:
+                        # Kalau edit ditolak, hanya lanjut bila pesan berhasil dihapus.
+                        try:
+                            await old_message.delete()
+                        except discord.NotFound:
+                            continue
+                        except Exception as cleanup_exc:
+                            raise RuntimeError(
+                                f"Gagal membersihkan chunk lama {old_id}; Regenerate dihentikan."
+                            ) from cleanup_exc
+                        continue
+                    except Exception as cleanup_exc:
+                        raise RuntimeError(
+                            f"Gagal melepas tombol dari chunk lama {old_id}; Regenerate dihentikan."
+                        ) from cleanup_exc
+                    try:
+                        await old_message.delete()
+                    except discord.NotFound:
+                        continue
+                    except discord.Forbidden:
+                        # Tombol sudah dilepas, jadi pesan teks lama aman dibiarkan.
+                        logging.warning("Chunk lama %s tidak dapat dihapus; tombol sudah dibersihkan.", old_id)
                     except Exception:
                         logging.warning("Gagal menghapus chunk lama saat Regenerate: %s", old_id, exc_info=True)
                 new_chunk_ids = []
