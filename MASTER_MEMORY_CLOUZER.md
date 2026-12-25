@@ -437,6 +437,18 @@ Riwayat pengembangan lintas format (retry/refusal recovery, XLSX parser/schema, 
 - Tes offline PyMuPDF yang dilaporkan: simulasi merge dua PDF menjadi empat halaman; keempat halaman mendapat satu footer global dan tidak menyisakan penomoran lokal lama.
 - **Batas:** belum ada bukti CI exact-head, Wispbyte runtime, atau visual acceptance atas artefak pengguna setelah patch. Verifikasi kode/commit dan tes pada sesi penerima tetap diperlukan.
 
+
+
+## C6. Model identity and creator attribution correction — 25 December 2026
+
+- User screenshot showed that Discord replies still introduced the assistant as “OpenAI GPT 6.1 SOL” even though the candidate model default had already changed to `gpt-6.3-astra`.
+- Root cause: `BASE_SYSTEM_PROMPT` hard-coded the old model name in its opening identity and official-model line. The same stale label was also embedded in Discord thread titles.
+- Candidate entrypoint now identifies the assistant as Clouzer and uses `{XINGCHI_MODEL}` as the sole runtime model-ID source. Instructions prohibit naming a different/stale model; model-name answers must follow the active ID.
+- Creator attribution is explicit: Clouzer AI was created/developed by `clouzerd` (the owner's Discord username). OpenAI is distinguished as the underlying model creator/provider where applicable; Xingchi is the API provider/gateway, not the creator of Clouzer.
+- Thread titles now use `Clouzer AI | <username>` instead of a fixed GPT-6.1-SOL label.
+- Source commit `119dc548ae02ddb6fe465e8482bcc4e4fda911f7`; source blob `dd22772db60774fdc80b61b4157d910daf110402`.
+- Regression test file `audit-recovery/review-round-2/test_identity_prompt.py` added in commit `c35638ed6b68c70de2824654a3c8082dbd3a9244`.
+- Candidate branch only. No production `main.py`, production branch, Wispbyte environment, Startup Command, deployment, or restart changed.
 # D. KANDIDAT — PENGUJIAN / CI / WORKFLOW
 
 Bagian ini mencatat status tes, workflow, dan bukti verifikasi. Jangan menyimpulkan PASS hanya dari commit.
@@ -612,6 +624,14 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 - GitHub connector combined-status query for final helper commit returned no statuses; `fetch_commit_workflow_runs` returned an empty list and is documented to expose PR-triggered runs only. This does **not** prove the push workflows failed or did not run. Push-workflow run IDs, job logs, local Python execution, and terminal CI results are not available through the currently exposed connector actions. Exact-head CI is therefore **NOT VERIFIED**, not PASS.
 - No local test execution was performed. No new PDF was generated or inspected. Do not promote the previous PDF PARTIAL to PASS based on this source patch alone.
 
+
+
+## D4. Identity prompt regression and exact-head CI — 25 December 2026
+
+- Source commit `119dc548ae02ddb6fe465e8482bcc4e4fda911f7` triggered three workflows: runs `51758882593` (CLOUZER multi-format), `51758882710` (Audit recovery), and `51758882700` (Audit candidate syntax).
+- Regression-test commit `c35638ed6b68c70de2824654a3c8082dbd3a9244` triggered three additional runs: `51758895051`, `51758895174`, and `51758895076`.
+- At time of this note, the syntax workflow on source commit `51758882700` failed only at `pip-audit --strict` because Pillow `13.0.0` is flagged for `CVE-2026-137940`. This is an existing dependency/security issue, not a failure in the identity patch. The other five runs had not yet reached terminal status at the time of this note; final verdict must be updated after polling all runs.
+- No workflow was weakened or bypassed. Do not claim exact-head CI PASS until all relevant runs are terminal and successful.
 # E. KANDIDAT — HASIL YANG SUDAH TERBUKTI# E. KANDIDAT — HASIL YANG SUDAH TERBUKTI
 
 Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rinci tetap di Bagian G.
@@ -742,6 +762,13 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 5. Setelah PDF PASS, baru lanjutkan planning format berikutnya sesuai urutan historis di Master Memory (DOCX berikutnya). Jangan lakukan Wispbyte restart/live/load test tanpa izin dan kondisi aman.
 6. Jangan mengubah production `main.py`, branch `main`, PR #6, deployment, atau Startup Command.
 
+
+
+## F6. Dynamic model identity and creator attribution — follow-up
+
+- Candidate source now uses runtime `XINGCHI_MODEL` in the assistant identity prompt and attributes Clouzer's creation/development to `clouzerd`. See C6.
+- Regression test `test_identity_prompt.py` added. Confirm all workflows on both source and test commits reach terminal states; syntax/security workflow may remain blocked by the pre-existing Pillow CVE.
+- Wispbyte runtime is not changed or verified. User controls environment variables and restart; do not touch production or restart.
 # G. ARSIP KRONOLOGIS LENGKAP — RIWAYAT ASLI DIPERTAHANKAN
 
 Bagian berikut adalah salinan lengkap dokumen Master Memory sebelum restrukturisasi. Seluruh catatan, hasil tes, log, link, commit SHA, file ID, keputusan, dan konteks historis dipertahankan. Arsip ini sengaja tidak dipangkas agar tidak ada bukti yang hilang. Untuk aturan yang berlaku, gunakan Bagian A; untuk status ringkas terkini, gunakan Bagian C–F.
@@ -6454,3 +6481,11 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - Updated only candidate entrypoint declaration `XINGCHI_MODEL = os.getenv("XINGCHI_MODEL", ...)`, changing fallback from `gpt-6.1-sol` to `gpt-6.3-astra`; explicit environment override remains intact.
 - Candidate commit `d36aba8cf78584f863ac7b2c0db0b6bdfd692156`; source blob `ba0e19496a62c0ae03887bb2860fde669d73e7e7`.
 - No production, Startup Command, Wispbyte environment, restart, or deployment change. CI, provider live call, and active runtime model remain NOT VERIFIED.
+
+### 52.90 Dynamic model identity and Clouzer creator attribution — 25 December 2026
+
+- User-provided Discord screenshot showed stale self-identification as GPT 6.1 SOL after candidate default had been changed to `gpt-6.3-astra`.
+- Source inspection confirmed hard-coded `OpenAI GPT 6.1 SOL` text in `BASE_SYSTEM_PROMPT` and a fixed GPT-6.1-SOL thread title. Runtime request payload already referenced `XINGCHI_MODEL`.
+- Candidate patch replaces stale prompt identity with Clouzer identity and dynamic `{XINGCHI_MODEL}` model ID, distinguishes `clouzerd` as Clouzer's creator/developer from OpenAI (underlying model) and Xingchi (API provider), and changes thread title prefix to `Clouzer AI`.
+- Commits: source `119dc548ae02ddb6fe465e8482bcc4e4fda911f7`; regression test `c35638ed6b68c70de2824654a3c8082dbd3a9244`. Source blob `dd22772db60774fdc80b61b4157d910daf110402`.
+- CI runs and security finding are recorded in D4. No production/Wispbyte changes or restart.
