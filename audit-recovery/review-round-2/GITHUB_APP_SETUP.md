@@ -7,13 +7,13 @@ This is the active GitHub integration. It uses one Clouzer-owned GitHub App; use
 - **App name:** Clouzer Ai
 - **Homepage URL:** https://github.com/Cluzere/Main-py
 - **Setup URL:** https://clouzer-box.wispbyte.app/github/callback
-- **Webhook:** inactive; no webhook events are required for the current read-only flow.
+- **Webhook:** inactive; no webhook events are required for repository operations.
 - **User authorization during installation:** not required.
 - **Repository permissions:**
   - Metadata: Read-only (required)
-  - Contents: Read-only
+  - Contents: Read & write (required for branch and file commits)
 - **Subscribe to events:** none.
-- **Installation scope:** Any account, so each Discord user can install it on their own account or organization and select only the repositories Clouzer may read.
+- **Installation scope:** Any account, so each Discord user can install it on their own account or organization and select only the repositories Clouzer may access.
 
 The Setup URL above is the public HTTPS route. The Wispbyte listener continues to use port 15497 behind the existing HTTPS host mapping; do not append :15497 to the public callback URL.
 
@@ -40,7 +40,12 @@ Never commit the private key or paste it into Discord/chat. Installation access 
 5. The plugin panel derives Connected status from the installation mapping, not a manually editable UI flag.
 6. Disconnect removes only that Discord user's local mapping and cached token. To revoke the GitHub-side installation too, uninstall Clouzer from GitHub Settings → Applications → Installed GitHub Apps.
 
-Current model tools are read-only: list installed repositories, read repository metadata, list branches, and read text files. File reads are capped at 256 KB from GitHub and 20,000 characters returned to the model. No commits, file edits, branch creation, issue/PR writes, workflow dispatch, or admin actions are exposed.
+Available model tools:
+- Read: list installed repositories, read repository metadata, list branches, and read text files (256 KB maximum; 20,000 characters returned to the model).
+- Write: create a working branch, create a new file on that branch, and update an existing file on that branch using its latest blob SHA.
+- Not exposed: direct default-branch commits, branch deletion, issue/PR writes, workflow dispatch, repository settings, or admin actions.
+
+Every write operation requires one-time DM approval bound to the Discord user and exact tool arguments. Allow All never bypasses write confirmation. The model should create a working branch before file changes; it must read an existing file again to obtain its current blob SHA before updating. Installation tokens are scoped to Contents read for read operations and Contents write only for approved write operations.
 
 ## Operational checks
 
