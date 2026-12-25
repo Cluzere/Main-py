@@ -5287,16 +5287,25 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     if file_generation:
                         # Keep one SSE read pending while emitting a liveness heartbeat.
                         line_task = asyncio.create_task(read_bounded_sse_line(resp.content, sse_state))
-                        while not line_task.done():
-                            done, _pending = await asyncio.wait({line_task}, timeout=12.0)
-                            if not done:
-                                elapsed = max(0, int(asyncio.get_running_loop().time() - _diag_request_start))
-                                await edit_turn_status_message(
-                                    target_msg,
-                                    stage="file_model_wait_heartbeat",
-                                    content=f"📝 *Menunggu isi {str(file_format or 'file').upper()} dari model...* ({elapsed} dtk)",
-                                )
-                        line = await line_task
+                        try:
+                            while not line_task.done():
+                                done, _pending = await asyncio.wait({line_task}, timeout=12.0)
+                                if not done:
+                                    elapsed = max(0, int(asyncio.get_running_loop().time() - _diag_request_start))
+                                    await edit_turn_status_message(
+                                        target_msg,
+                                        stage="file_model_wait_heartbeat",
+                                        content=f"📝 *Menunggu isi {str(file_format or 'file').upper()} dari model...* ({elapsed} dtk)",
+                                    )
+                            line = await line_task
+                        except BaseException:
+                            if not line_task.done():
+                                line_task.cancel()
+                                try:
+                                    await line_task
+                                except asyncio.CancelledError:
+                                    pass
+                            raise
                     else:
                         line = await read_bounded_sse_line(resp.content, sse_state)
                     if not line:
