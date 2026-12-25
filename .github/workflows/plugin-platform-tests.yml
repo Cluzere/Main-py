@@ -6,6 +6,7 @@ on:
       - "audit-recovery/review-round-2/clouzer_plugin_platform.py"
       - "audit-recovery/review-round-2/clouzer_plugin_permissions.py"
       - "audit-recovery/review-round-2/clouzer_github_app.py"
+      - "audit-recovery/review-round-2/clouzer_github_extended.py"
       - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
       - "audit-recovery/review-round-2/clouzer_box_oauth.py"
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
@@ -23,6 +24,8 @@ on:
       - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
       - "audit-recovery/review-round-2/clouzer_github_app.py"
       - "audit-recovery/review-round-2/clouzer_box_oauth.py"
+      - "audit-recovery/review-round-2/clouzer_github_extended.py"
+      - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/tests/**"
 
 jobs:
