@@ -199,7 +199,8 @@ class PluginSettingsView(discord.ui.View):
         self.connect_button.disabled = self.selected != "github" or connected
         self.disconnect_button.disabled = self.selected != "github" or not connected
         self.enable_button.disabled = False
-        self.refresh_button.disabled = False\n        embed.set_footer(text="PANEL PRIVAT • Semua penulisan wajib disetujui • Status koneksi bisa diperbarui")
+        self.refresh_button.disabled = False
+        embed.set_footer(text="PANEL PRIVAT • Semua penulisan wajib disetujui • Status koneksi bisa diperbarui")
         return embed
 
     async def refresh(self, interaction: discord.Interaction):
