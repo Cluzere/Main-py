@@ -55,10 +55,11 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             "query": {"state": state, "installation_id": "9001", "setup_action": "install"},
             "app": {"http": FakeSession()},
         })()
-        with patch.object(app, "_mint_installation_token", new=AsyncMock(return_value="short-token")), patch.object(app, "_jwt", return_value="app-jwt"):
+        with patch.object(app, "_mint_installation_token", new=AsyncMock(return_value="short-token")) as mint_token, patch.object(app, "_jwt", return_value="app-jwt"):
             response = await app._github_callback(request)
         self.assertEqual(response.status, 200)
         self.assertFalse(response.text.startswith("Callback"))
+        mint_token.assert_not_awaited()
         self.assertEqual((await app.github_installation_info(12345))["installation_id"], 9001)
         self.assertNotIn(state, app.PENDING)
 
@@ -94,6 +95,43 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_github_tool_rejects_unknown_tool_before_network_access(self):
         with self.assertRaises(ValueError):
             await app.execute_github_tool(12345, "github_delete_repository", {}, None)
+
+
+
+    async def test_expired_state_is_rejected_and_consumed(self):
+        import time
+        state = "expired-state"
+        app.PENDING[state] = ("12345", time.monotonic() - 601)
+        request = type("Request", (), {
+            "query": {"state": state, "installation_id": "9001", "setup_action": "install"},
+            "app": {"http": object()},
+        })()
+        response = await app._github_callback(request)
+        self.assertEqual(response.status, 400)
+        self.assertNotIn(state, app.PENDING)
+
+    async def test_callback_rejects_invalid_installation_parameters(self):
+        for query in (
+            {"state": "x", "installation_id": "../1", "setup_action": "install"},
+            {"state": "x", "installation_id": "1", "setup_action": "delete"},
+            {"state": "", "installation_id": "1", "setup_action": "install"},
+        ):
+            request = type("Request", (), {"query": query, "app": {"http": object()}})()
+            response = await app._github_callback(request)
+            self.assertEqual(response.status, 400)
+
+    async def test_store_path_is_explicit_and_stable_when_configured(self):
+        configured = str(Path(self.temp.name) / "persistent" / "github-installations.json")
+        with patch.object(app, "_store_path", self.old_store), patch.dict(
+            "os.environ", {"GITHUB_APP_INSTALLATIONS_FILE": configured}
+        ):
+            self.assertEqual(app._store_path(), Path(configured).resolve())
+
+    async def test_corrupt_installation_store_fails_closed(self):
+        path = app._store_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"not-a-discord-id":{"installation_id":1}}', encoding="utf-8")
+        self.assertFalse(await app.github_is_connected(12345))
 
 
 if __name__ == "__main__":

@@ -1,47 +1,49 @@
 # Clouzer GitHub App setup
 
-This integration uses a single GitHub App owned by the Clouzer maintainer. End users do not create OAuth Apps, paste tokens, or handle API keys.
+This is the active GitHub integration. It uses one Clouzer-owned GitHub App; users do not create OAuth Apps, paste personal access tokens, or handle API keys.
 
-## GitHub App registration (one-time)
+## GitHub App registration
 
-Create a GitHub App in the maintainer's GitHub account or organization:
-
-- **GitHub App name:** Clouzer (or another available name)
-- **Homepage URL:** Clouzer's public bot/project page
-- **Setup URL:** `https://YOUR_PUBLIC_HOST/github/callback`
-- **Webhook:** not required for the initial read-only integration; leave inactive.
-- **User authorization during installation:** not required for the initial read-only repository tools.
+- **App name:** Clouzer Ai
+- **Homepage URL:** https://github.com/Cluzere/Main-py
+- **Setup URL:** https://clouzer-box.wispbyte.app/github/callback
+- **Webhook:** inactive; no webhook events are required for the current read-only flow.
+- **User authorization during installation:** not required.
 - **Repository permissions:**
-  - Metadata: Read-only (required by GitHub)
+  - Metadata: Read-only (required)
   - Contents: Read-only
-- **Subscribe to events:** none required for the initial read-only integration.
-- **Where can this GitHub App be installed?:** Any account, if the maintainer intends to let users connect personal or organization repositories.
+- **Subscribe to events:** none.
+- **Installation scope:** Any account, so each Discord user can install it on their own account or organization and select only the repositories Clouzer may read.
 
-The user clicks Connect in `/plugin`, selects a GitHub account or organization, selects the repositories, and installs the app. GitHub redirects to the Setup URL with a one-time state and installation ID. Clouzer binds that installation to the Discord user who initiated Connect.
+The Setup URL above is the public HTTPS route. The Wispbyte listener continues to use port 15497 behind the existing HTTPS host mapping; do not append :15497 to the public callback URL.
 
 ## Wispbyte environment
 
-Add `cryptography` to the host's `/home/container/requirements.txt` before enabling GitHub App Connect. The signing code uses this library to create short-lived App JWTs. Then set these variables in the hosting environment only after the App is registered:
+Add `cryptography` to the host's `/home/container/requirements.txt` before enabling Connect. Set the following values in Wispbyte Environment (never in Git):
 
-- `GITHUB_APP_ID`: numeric App ID (not the Client ID).
-- `GITHUB_APP_SLUG`: URL slug shown on the GitHub App page.
-- `GITHUB_APP_SETUP_URL`: exact HTTPS Setup URL ending in `/github/callback`.
-- `GITHUB_APP_PRIVATE_KEY`: PEM private key content, preserving newlines (or use the base64 alternative).
-- `GITHUB_APP_PRIVATE_KEY_BASE64`: optional base64-encoded PEM; use this instead of the multiline variable if the host handles newlines poorly.
-- `GITHUB_APP_INSTALLATIONS_FILE`: optional path for the local installation mapping JSON.
+- `GITHUB_APP_ID`: numeric App ID (not Client ID).
+- `GITHUB_APP_SLUG`: exact slug from the GitHub App page URL.
+- `GITHUB_APP_SETUP_URL`: `https://clouzer-box.wispbyte.app/github/callback`.
+- `GITHUB_APP_PRIVATE_KEY_BASE64`: base64-encoded contents of the downloaded PEM private key. This avoids newline handling issues. Keep it secret.
+- `GITHUB_APP_INSTALLATIONS_FILE`: `/home/container/github_app_installations.json` so mappings survive process restarts and do not depend on the working directory.
 
-Never put the private key in the repository, Discord messages, plugin manifests, or model prompts. Installation access tokens are minted on demand, cached in memory briefly, and never written to disk. The installation database contains Discord-user-to-installation mappings, not access tokens.
+Alternatively, use `GITHUB_APP_PRIVATE_KEY` with the PEM contents and preserved newlines instead of the base64 variable. Set only one private-key variable.
 
-## Initial capability boundary
+Never commit the private key or paste it into Discord/chat. Installation access tokens are minted on demand, cached in memory briefly, and never written to disk. The local JSON file stores only Discord-user-to-installation mappings.
 
-The initial GitHub tools are read-only:
-- list repositories available to the installation;
-- read repository metadata;
-- list branches;
-- read text files up to 256 KB.
+## User flow and safety boundary
 
-The App requests only Contents: Read and Metadata: Read. Write, issue creation, pull request creation, workflow dispatch, and administrative actions are intentionally not exposed. They require a separate explicit permission design and action-specific confirmation before implementation.
+1. A user opens `/plugin` and selects GitHub.
+2. Connect creates a random one-time state bound to that Discord user for up to 10 minutes.
+3. GitHub asks the user to choose an account/organization and repositories.
+4. GitHub redirects to the Setup URL. The callback consumes the state, verifies the installation with the App credentials, and binds it to the initiating Discord user.
+5. The plugin panel derives Connected status from the installation mapping, not a manually editable UI flag.
+6. Disconnect removes only that Discord user's local mapping and cached token. To revoke the GitHub-side installation too, uninstall Clouzer from GitHub Settings → Applications → Installed GitHub Apps.
 
-## Disconnect and revocation
+Current model tools are read-only: list installed repositories, read repository metadata, list branches, and read text files. File reads are capped at 256 KB from GitHub and 20,000 characters returned to the model. No commits, file edits, branch creation, issue/PR writes, workflow dispatch, or admin actions are exposed.
 
-Disconnect removes the local Discord-user-to-installation association and cached token. The user should also uninstall Clouzer from GitHub Settings → Applications → Installed GitHub Apps to revoke the installation at GitHub itself. A future webhook handler can detect provider-side uninstallation and clear stale mappings automatically.
+## Operational checks
+
+Before asking users to Connect, confirm all four required GitHub App settings are present, `cryptography` imports in the running Python environment, the callback route is reachable over HTTPS, and the installation mapping path is writable. The OAuth listener is started by the existing bot process; code and environment changes do not take effect in an already-running process until a controlled restart.
+
+Do not change the existing Wispbyte startup command as part of this setup.
