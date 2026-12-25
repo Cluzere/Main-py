@@ -88,7 +88,7 @@ XINGCHI_MODEL = os.getenv("XINGCHI_MODEL", "gpt-6.3-astra")
 CREATOR_DISCORD_ID = os.getenv("CREATOR_DISCORD_ID", "").strip()
 if not CREATOR_DISCORD_ID.isdigit():
     CREATOR_DISCORD_ID = ""
-DISCORD_PROFILE_CONTEXT_ENABLED = os.getenv("DISCORD_PROFILE_CONTEXT_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+DISCORD_PROFILE_CONTEXT_ENABLED = os.getenv("DISCORD_PROFILE_CONTEXT_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 try:
     DISCORD_PROFILE_CACHE_TTL = max(60.0, min(3600.0, float(os.getenv("DISCORD_PROFILE_CACHE_TTL", "900"))))
 except (TypeError, ValueError):
