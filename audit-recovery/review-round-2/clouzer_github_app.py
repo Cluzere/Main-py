@@ -172,7 +172,7 @@ async def _github_callback(request: web.Request) -> web.Response:
         token = await _mint_installation_token(int(installation_id), request.app["http"])
         async with request.app["http"].get(
             f"{API}/app/installations/{int(installation_id)}",
-            headers=_headers(token),
+            headers=_headers(_jwt()),
             timeout=aiohttp.ClientTimeout(total=15),
         ) as response:
             info = await response.json(content_type=None)
