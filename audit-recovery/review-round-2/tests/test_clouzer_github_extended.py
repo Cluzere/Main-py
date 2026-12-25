@@ -267,8 +267,10 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             "sha": "c" * 40,
         }
         session = FakeSession(FakeResponse(payload=payload))
-        with patch.object(app, "_installation_token", new=AsyncMock(return_value="token")):
-            with patch.object(app, "_headers", return_value={}):
+        with (
+            patch.object(app, "_installation_token", new=AsyncMock(return_value="token")),
+            patch.object(app, "_headers", return_value={}),
+        ):
             first = await app.execute_github_tool(
                 123, "github_read_file",
                 {"repository": "Cluzere/ChatGPT-Private-Memory", "path": "MASTER_MEMORY_CLASHER_AI.md", "ref": "main"},
