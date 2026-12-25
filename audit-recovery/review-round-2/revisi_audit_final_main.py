@@ -43,6 +43,7 @@ from clouzer_file_creation import (
     embed_pptx_visuals,
 )
 from clouzer_box_oauth import start_box_oauth_server, box_api_request
+from clouzer_plugin_settings import PluginSettingsView
 
 try:
     import py7zr
@@ -6612,6 +6613,12 @@ def get_permission_warning(guild: discord.Guild | None) -> str:
     if not bot.has_any_allowed_channel(guild):
         return "⚠️ **Setup Awal:** Bot belum diizinkan. Admin ketik `/channel` → **Izinkan Channel Ini**!"
     return "❌ Channel ini belum diizinkan. Atur lewat `/channel`."
+
+
+@bot.tree.command(name="plugin", description="Atur koneksi dan penggunaan plugin Clouzer")
+async def plugin_settings_cmd(interaction: discord.Interaction):
+    view = PluginSettingsView(interaction.user.id)
+    await interaction.response.send_message(embed=await view.render(), view=view, ephemeral=True)
 
 
 @bot.tree.command(name="box-test", description="Tes akses baca folder Box (Khusus Admin)")
