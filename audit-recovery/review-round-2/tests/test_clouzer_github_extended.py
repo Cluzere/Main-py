@@ -23,6 +23,18 @@ class FakeResponse:
         self.content = FakeContent(raw if raw is not None else json.dumps(payload or {}).encode())
 
 
+class PartialBodyResponse(FakeResponse):
+    """Simulate a streaming body where content.read(n) returns only an early chunk."""
+    def __init__(self, raw):
+        super().__init__(raw=raw)
+        self.full_raw = raw
+        self.content = FakeContent(raw[:8192])
+        self.read_called = False
+    async def read(self):
+        self.read_called = True
+        return self.full_raw
+
+
 class FakeContext:
     def __init__(self, response):
         self.response = response
@@ -278,6 +290,64 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result["logs"]), 25000)
         self.assertTrue(session.url.endswith("/actions/jobs/321/logs"))
 
+
+    async def test_github_read_file_consumes_complete_http_body_before_json_parse(self):
+        import base64
+        file_content = ("MASTER MEMORY CONTENT LINE\\n" * 3000).encode("utf-8")
+        contents_payload = {
+            "type": "file",
+            "encoding": "base64",
+            "content": base64.b64encode(file_content).decode("ascii"),
+            "sha": "d" * 40,
+        }
+        raw = json.dumps(contents_payload).encode("utf-8")
+        response = PartialBodyResponse(raw)
+        session = FakeSession(response)
+        with (
+            patch.object(app, "_installation_token", new=AsyncMock(return_value="token")),
+            patch.object(app, "_headers", return_value={}),
+        ):
+            result = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory",
+                 "path": "MASTER_MEMORY_PLUGIN.md", "ref": "main", "max_chars": 12000},
+                session,
+            )
+        self.assertTrue(response.read_called)
+        self.assertEqual(result["total_chars"], len(file_content.decode("utf-8")))
+        self.assertEqual(result["content"], file_content.decode("utf-8")[:12000])
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["next_offset"], 12000)
+
+    async def test_github_read_file_blob_fallback_consumes_complete_http_body(self):
+        import base64
+        file_content = ("BLOB MASTER MEMORY CONTENT\\n" * 3000).encode("utf-8")
+        file_response = FakeResponse(payload={
+            "type": "file", "encoding": "none", "content": "",
+            "sha": "e" * 40,
+        })
+        blob_payload = {
+            "encoding": "base64",
+            "content": base64.b64encode(file_content).decode("ascii"),
+        }
+        blob_response = PartialBodyResponse(json.dumps(blob_payload).encode("utf-8"))
+        class SequencedSession:
+            def __init__(self): self.responses = [file_response, blob_response]
+            def get(self, url, **kwargs): return FakeContext(self.responses.pop(0))
+        session = SequencedSession()
+        with (
+            patch.object(app, "_installation_token", new=AsyncMock(return_value="token")),
+            patch.object(app, "_headers", return_value={}),
+        ):
+            result = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory",
+                 "path": "MEMORY_MASTER.md", "ref": "main", "max_chars": 12000},
+                session,
+            )
+        self.assertTrue(blob_response.read_called)
+        self.assertEqual(result["total_chars"], len(file_content.decode("utf-8")))
+        self.assertEqual(result["content"], file_content.decode("utf-8")[:12000])
 
     async def test_large_master_memory_file_is_read_in_complete_chunks(self):
         import base64
