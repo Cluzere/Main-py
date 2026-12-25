@@ -68,6 +68,20 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ext.github_tool_permission("github_dispatch_workflow"), "write")
         self.assertEqual(ext.github_tool_permission("github_merge_pull_request"), "write")
 
+    def test_every_extended_operation_has_supported_permissions_and_complete_route_arguments(self):
+        supported = {"actions", "checks", "contents", "deployments", "issues",
+                     "pull_requests", "workflows", "administration", "statuses", "metadata"}
+        for name, spec in ext.OPS.items():
+            permissions, method, endpoint, required, optional, body_fields = spec
+            with self.subTest(tool=name):
+                self.assertTrue(set(permissions).issubset(supported))
+                self.assertTrue(set(permissions.values()).issubset({"read", "write"}))
+                accepted = set(required) | {item for item in optional if item}
+                self.assertTrue(set(body_fields).issubset(accepted))
+                placeholders = set(__import__("re").findall(r"\\{([a-z_]+)\\}", endpoint))
+                self.assertTrue(placeholders.issubset(accepted))
+                self.assertIn(method, {"GET", "POST", "PATCH", "PUT", "DELETE"})
+
     async def test_tree_tool_uses_repository_tree_api_and_returns_entries(self):
         session = FakeSession(FakeResponse(payload={
             "sha": "a" * 40,
