@@ -6070,6 +6070,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         call_id = github_call.get("call_id")
                         try:
                             progress_args = json.loads(github_call.get("arguments") or "{}")
+                            if not isinstance(progress_args, dict):
+                                progress_args = {}
                         except Exception:
                             progress_args = {}
                         await edit_turn_status_message(
@@ -6078,20 +6080,6 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             content=github_tool_progress_text(
                                 github_call.get("name"), progress_args, github_index, len(github_calls)
                             ),
-                        )
-                    for github_index, github_call in enumerate(github_calls, 1):
-                        call_id = github_call.get("call_id")
-                        tool_label = github_progress_labels.get(github_call.get("name"), "Menjalankan operasi GitHub")
-                        try:
-                            progress_args = json.loads(github_call.get("arguments") or "{}")
-                        except Exception:
-                            progress_args = {}
-                        progress_repo = str(progress_args.get("repository") or progress_args.get("repo") or "").strip()
-                        progress_detail = " · " + progress_repo if progress_repo else ""
-                        await edit_turn_status_message(
-                            status_msg,
-                            stage="github_tool_started",
-                            content=f"🐙 *{tool_label}*{progress_detail} ({github_index}/{len(github_calls)})...",
                         )
                         try:
                             github_args = json.loads(github_call.get("arguments") or "{}")
