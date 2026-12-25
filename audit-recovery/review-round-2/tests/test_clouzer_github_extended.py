@@ -120,5 +120,39 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mint.await_args.kwargs["extra_permissions"]["actions"], "write")
 
 
+    def test_workflow_argument_schemas_support_filenames_and_integer_timeout(self):
+        tools = {tool["name"]: tool for tool in ext.extended_github_tools()}
+        workflow_id = tools["github_dispatch_workflow"]["parameters"]["properties"]["workflow_id"]
+        timeout = tools["github_wait_for_workflow_run"]["parameters"]["properties"]["timeout_seconds"]
+        self.assertEqual(workflow_id["type"], "string")
+        self.assertEqual(timeout["type"], "integer")
+
+    async def test_installation_token_accepts_implicit_metadata_read_permission(self):
+        class TokenResponse:
+            status = 201
+            async def json(self, content_type=None):
+                return {
+                    "token": "scoped-token",
+                    "permissions": {"contents": "read", "metadata": "read", "actions": "write"},
+                }
+        class TokenContext:
+            async def __aenter__(self): return TokenResponse()
+            async def __aexit__(self, *args): return False
+        class TokenSession:
+            def __init__(self): self.request = None
+            def post(self, url, **kwargs):
+                self.request = (url, kwargs)
+                return TokenContext()
+        session = TokenSession()
+        with patch.object(app, "_jwt", return_value="app-jwt"):
+            token = await app._mint_installation_token(
+                99, session, contents_permission="read",
+                extra_permissions={"metadata": "read", "actions": "write"},
+            )
+        self.assertEqual(token, "scoped-token")
+        self.assertEqual(session.request[1]["json"]["permissions"]["metadata"], "read")
+        self.assertEqual(session.request[1]["json"]["permissions"]["actions"], "write")
+
+
 if __name__ == "__main__":
     unittest.main()
