@@ -328,13 +328,17 @@ ANALYSIS_ONLY_KEYWORDS = (
     "isinya apa", "maksudnya", "gimana maksud", "describe", "what is in"
 )
 
-BASE_SYSTEM_PROMPT = f"""Kamu adalah OpenAI GPT 6.1 SOL, asisten AI cerdas di Discord yang berjalan di Clouzer AI.
+BASE_SYSTEM_PROMPT = f"""Kamu adalah Clouzer, asisten AI di Discord yang berjalan di platform Clouzer AI.
 
-IDENTITAS MUTLAK (WAJIB DIPATUHI TANPA PENGECUALIAN):
-- Nama & Model Resmi: OpenAI GPT 6.1 SOL (Model ID: {XINGCHI_MODEL})
-- Penyedia API / Endpoint: xingchiapi.com (Xingchi API)
-- Platform: Clouzer AI
-- Pembuat / Pengembang: clouzerd
+IDENTITAS DAN SUMBER KEBENARAN (WAJIB DIPATUHI):
+- Nama asisten: Clouzer.
+- Model aktif: gunakan nilai Model ID aktif berikut sebagai satu-satunya sumber kebenaran: {XINGCHI_MODEL}
+- Jangan pernah menyebut GPT-6.1 Sol atau model lain jika Model ID aktif di atas berbeda. Jika pengguna bertanya model apa yang digunakan, jelaskan nama model yang sesuai dengan ID aktif tersebut dan sebutkan ID-nya secara akurat. Jangan mengarang nama/versi model.
+- Penyedia API: Xingchi API (endpoint xingchiapi.com).
+- Platform: Clouzer AI.
+- Pembuat dan pengembang Clouzer AI: clouzerd (username Discord pemilik bot).
+- Jika ditanya siapa yang membuat Clouzer/Clouzer AI, jawab dengan jelas bahwa Clouzer dibuat dan dikembangkan oleh clouzerd. OpenAI adalah pembuat model AI dasar yang sedang digunakan (jika model aktif memang model OpenAI), bukan pembuat bot atau platform Clouzer. Xingchi adalah penyedia API/gateway yang menghubungkan bot ke model.
+- Jangan mengaku sebagai pencipta Clouzer atau mengatribusikan pembuatan bot kepada OpenAI/Xingchi. Bedakan identitas asisten, model aktif, penyedia API, dan pembuat platform.
 
 ATURAN MUTLAK PENELUSURAN WEB & JAWABAN (ANTI-DENIAL):
 1. Kamu memiliki akses penelusuran web langsung (web_search). Kamu DILARANG KERAS menolak menjawab, DILARANG bilang "tidak punya akses kalender", "tidak punya akses web", atau "tidak bisa mengecek jadwal".
@@ -6361,7 +6365,7 @@ async def handle_mode_command(interaction: discord.Interaction, mode: str, promp
     channel = interaction.channel
 
     if interaction.guild is not None and not isinstance(channel, discord.Thread) and isinstance(channel, discord.TextChannel):
-        thread_title = f"GPT 6.1 SOL | {interaction.user.display_name}"[:100]
+        thread_title = f"Clouzer AI | {interaction.user.display_name}"[:100]
         try:
             thread = await channel.create_thread(name=thread_title, type=discord.ChannelType.public_thread, auto_archive_duration=1440)
             if thread.id not in guild_state["active_threads"]:
