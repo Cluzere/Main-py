@@ -1,0 +1,25 @@
+name: Clouzer Runtime Syntax
+
+on:
+  pull_request:
+    paths:
+      - "audit-recovery/review-round-2/revisi_audit_final_main.py"
+      - ".github/workflows/clouzer-runtime-syntax.yml"
+  push:
+    branches:
+      - "audit-recovery-gpt-2026-11-23"
+      - "fix/thread-scoped-modes-profile-vision-20261225"
+    paths:
+      - "audit-recovery/review-round-2/revisi_audit_final_main.py"
+      - ".github/workflows/clouzer-runtime-syntax.yml"
+
+jobs:
+  python-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile runtime
+        run: python -m py_compile audit-recovery/review-round-2/revisi_audit_final_main.py
