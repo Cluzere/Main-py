@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "audit-recovery/review-round-2/clouzer_plugin_platform.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_permissions.py"
       - "audit-recovery/review-round-2/clouzer_github_oauth.py"
       - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
       - "audit-recovery/review-round-2/clouzer_box_oauth.py"
@@ -14,6 +15,8 @@ on:
       - audit-recovery-gpt-2026-11-23
     paths:
       - "audit-recovery/review-round-2/clouzer_plugin_platform.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_permissions.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
       - "audit-recovery/review-round-2/tests/**"
 
 jobs:
@@ -25,4 +28,6 @@ jobs:
         with:
           python-version: "3.11"
       - name: Run plugin platform unit tests
-        run: python -m unittest discover -s audit-recovery/review-round-2/tests -p "test_clouzer_plugin_platform.py" -v
+        run: python -m unittest discover -s audit-recovery/review-round-2/tests -p "test_clouzer_plugin*.py" -v
+      - name: Compile plugin settings UI
+        run: python -m py_compile audit-recovery/review-round-2/clouzer_plugin_settings.py audit-recovery/review-round-2/clouzer_plugin_platform.py audit-recovery/review-round-2/clouzer_plugin_permissions.py
