@@ -360,7 +360,23 @@ async def verify_github_connection(discord_user_id: int) -> dict[str, Any]:
         return {"status": "not_connected", "connected": False}
     try:
         async with aiohttp.ClientSession() as session:
-            token = await _installation_token(discord_user_id, session, "read")
+            # Verify the complete capability profile exposed by the GitHub workspace,
+            # not merely Contents:read. Otherwise Discord can show "Connected" while
+            # Actions dispatch, workflow edits, PRs, or issue writes fail at runtime.
+            token = await _installation_token_with_permissions(
+                discord_user_id,
+                session,
+                {
+                    "contents": "write",
+                    "actions": "write",
+                    "workflows": "write",
+                    "issues": "write",
+                    "pull_requests": "write",
+                    "checks": "read",
+                    "statuses": "read",
+                    "administration": "read",
+                },
+            )
             async with session.get(
                 f"{API}/installation/repositories?per_page=1&page=1",
                 headers=_headers(token),
