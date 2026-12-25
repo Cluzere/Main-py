@@ -5031,6 +5031,21 @@ class ClouzerBot(commands.Bot):
             timeout = aiohttp.ClientTimeout(total=300, sock_read=180) if mode == "full" else aiohttp.ClientTimeout(total=180, sock_read=120)
 
         instructions, input_items = self.to_responses_input(messages)
+        if mode == "full" and not file_generation:
+            instructions = str(instructions or "") + """
+
+PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
+- Jangan langsung menebak atau mengunci kesimpulan dari kesan pertama. Pahami dulu apa yang sebenarnya ditanyakan dan tujuan pengguna.
+- Pecah persoalan kompleks menjadi bagian-bagian yang relevan sebelum menyusun jawaban.
+- Periksa asumsi dalam pertanyaan dan konteks percakapan. Bedakan fakta yang tersedia, inferensi, dan hal yang belum diketahui.
+- Pertimbangkan penjelasan alternatif atau sudut pandang yang masuk akal. Uji apakah kesimpulan awal tetap kuat setelah dibandingkan dengan alternatif tersebut.
+- Untuk hitungan, kode, diagnosis teknis, atau klaim faktual, lakukan pemeriksaan konsistensi dan verifikasi yang tersedia; jangan mengarang hasil pengujian atau sumber.
+- Jika informasi kurang, nyatakan batas kepastian dan minta klarifikasi hanya bila benar-benar diperlukan. Jangan mengisi kekosongan dengan asumsi yang disajikan sebagai fakta.
+- Jika memakai web atau alat, gunakan hasilnya sebagai bukti dan sesuaikan jawaban dengan hasil nyata; jangan berhenti pada jawaban pertama jika masih ada pertentangan penting yang perlu diperiksa.
+- Utamakan ketepatan dan kelengkapan daripada kecepatan. Jangan memaksakan jawaban instan hanya agar terlihat responsif.
+- Berikan kesimpulan setelah evaluasi, lalu jelaskan alasan utama, risiko/pengecualian, dan langkah konkret yang relevan.
+- Jangan tampilkan chain-of-thought atau monolog penalaran internal. Sajikan hasil analisis yang terstruktur, alasan yang bisa diperiksa, tingkat kepastian, dan kesimpulan akhir secara jelas.
+"""
         tools: list[dict] = [{"type": "web_search"}]
         if allow_image_tool:
             tools.append({
