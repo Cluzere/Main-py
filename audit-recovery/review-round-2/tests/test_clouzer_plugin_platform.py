@@ -108,6 +108,7 @@ class PluginPlatformTests(unittest.IsolatedAsyncioTestCase):
         await self.platform.register(1001, raw, personal=True)
         await self.platform.install(1001, "write-tool")
         await policy.set_plugin_mode(1001, "write-tool", "allow_all")
+        await policy.set_plugin_access_level(1001, "write-tool", "read_write")
         tool = (await self.platform.tools_for_user(1001))[0]
         resolved = await self.platform.resolve_tool_call(1001, tool["name"], '{"query":"status"}')
         self.assertTrue(resolved["requires_approval"])

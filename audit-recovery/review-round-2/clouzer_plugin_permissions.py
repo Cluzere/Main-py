@@ -1,4 +1,4 @@
-"""Per-Discord-user plugin permission preferences and fail-closed policy checks."""
+"""Per-Discord-user plugin access levels and fail-closed policy checks."""
 from __future__ import annotations
 
 import asyncio
@@ -12,8 +12,8 @@ POLICY_PATH = Path(os.getenv("PLUGIN_PERMISSION_FILE") or (Path(os.getenv("HOME"
 SETTINGS_PATH = Path(os.getenv("PLUGIN_SETTINGS_FILE") or (Path(os.getenv("HOME", str(Path.home()))) / "clouzer_plugin_settings.json"))
 MAX_POLICY_BYTES = 2 * 1024 * 1024
 MODES = {"ask_first", "allow_all", "manual"}
-PERMISSIONS = {"read", "write", "external_request"}
-DECISIONS = {"allow", "ask", "deny"}
+ACCESS_LEVELS = {"read_only", "read_write"}
+PERMISSIONS = {"read", "write"}
 _lock = asyncio.Lock()
 _state: dict[str, Any] | None = None
 
@@ -83,10 +83,21 @@ async def is_plugin_enabled(user_id: int, plugin_id: str) -> bool:
 
 
 def _default_plugin() -> dict[str, Any]:
-    return {
-        "mode": "ask_first",
-        "permissions": {"read": "ask", "write": "ask", "external_request": "ask"},
-    }
+    return {"mode": "ask_first", "access_level": "read_only"}
+
+
+def _normalize_plugin(current: dict[str, Any]) -> dict[str, Any]:
+    mode = current.get("mode", "ask_first")
+    if mode not in MODES:
+        mode = "ask_first"
+
+    # Preserve legacy write capability when it was allowed or confirmation-gated.
+    access_level = current.get("access_level")
+    if access_level not in ACCESS_LEVELS:
+        legacy = current.get("permissions", {})
+        legacy_write = legacy.get("write") if isinstance(legacy, dict) else None
+        access_level = "read_write" if legacy_write in {"allow", "ask"} else "read_only"
+    return {"mode": mode, "access_level": access_level}
 
 
 async def get_plugin_policy(user_id: int, plugin_id: str) -> dict[str, Any]:
@@ -99,24 +110,8 @@ async def get_plugin_policy(user_id: int, plugin_id: str) -> dict[str, Any]:
         current = plugins.setdefault(str(plugin_id), _default_plugin())
         if not isinstance(current, dict):
             raise PluginPolicyError("Konfigurasi permission plugin tidak valid.")
-        mode = current.get("mode", "ask_first")
-        if mode not in MODES:
-            mode = "ask_first"
-        permissions = current.get("permissions", {})
-        if not isinstance(permissions, dict):
-            permissions = {}
-        normalized = {
-            "mode": mode,
-            "permissions": {
-                name: (
-                    permissions.get(name, "ask")
-                    if isinstance(permissions.get(name, "ask"), str)
-                    and permissions.get(name, "ask") in DECISIONS
-                    else "ask"
-                )
-                for name in sorted(PERMISSIONS)
-            },
-        }
+        normalized = _normalize_plugin(current)
+        # Persist the compact schema so obsolete permission fields are removed on migration.
         plugins[str(plugin_id)] = normalized
         await asyncio.to_thread(_save)
         return json.loads(json.dumps(normalized))
@@ -124,33 +119,32 @@ async def get_plugin_policy(user_id: int, plugin_id: str) -> dict[str, Any]:
 
 async def set_plugin_mode(user_id: int, plugin_id: str, mode: str) -> dict[str, Any]:
     if mode not in MODES:
-        raise ValueError("Mode permission tidak dikenal.")
+        raise ValueError("Mode penggunaan tidak dikenal.")
     global _state
     async with _lock:
         if _state is None:
             _state = await asyncio.to_thread(_load)
         user = _state["users"].setdefault(str(int(user_id)), {})
         plugins = user.setdefault("plugins", {})
-        current = plugins.setdefault(str(plugin_id), _default_plugin())
+        current = _normalize_plugin(plugins.get(str(plugin_id), _default_plugin()))
         current["mode"] = mode
-        current.setdefault("permissions", _default_plugin()["permissions"])
+        plugins[str(plugin_id)] = current
         await asyncio.to_thread(_save)
         return json.loads(json.dumps(current))
 
 
-async def set_plugin_permission(user_id: int, plugin_id: str, permission: str, decision: str) -> dict[str, Any]:
-    if permission not in PERMISSIONS or decision not in DECISIONS:
-        raise ValueError("Permission atau keputusan tidak dikenal.")
+async def set_plugin_access_level(user_id: int, plugin_id: str, access_level: str) -> dict[str, Any]:
+    if access_level not in ACCESS_LEVELS:
+        raise ValueError("Tingkat akses plugin tidak dikenal.")
     global _state
     async with _lock:
         if _state is None:
             _state = await asyncio.to_thread(_load)
         user = _state["users"].setdefault(str(int(user_id)), {})
         plugins = user.setdefault("plugins", {})
-        current = plugins.setdefault(str(plugin_id), _default_plugin())
-        current.setdefault("mode", "ask_first")
-        current.setdefault("permissions", _default_plugin()["permissions"])
-        current["permissions"][permission] = decision
+        current = _normalize_plugin(plugins.get(str(plugin_id), _default_plugin()))
+        current["access_level"] = access_level
+        plugins[str(plugin_id)] = current
         await asyncio.to_thread(_save)
         return json.loads(json.dumps(current))
 
@@ -162,41 +156,29 @@ async def evaluate_plugin_call(
     *,
     requires_approval: bool,
 ) -> dict[str, Any]:
-    """Fail closed if provider scope or user policy does not authorize a call.
+    """Enforce access level first, then the separate invocation mode.
 
-    Ask First asks for every invocation. Allow All auto-allows only declared
-    read-only calls whose manifest does not require approval. Manual applies
-    per-permission allow/ask/deny choices. Writes and external requests always
-    retain a confirmation requirement as a global safety override.
+    Read-only blocks every write. Read/write grants write capability but never
+    bypasses the exact-action approval required for mutations. Ask First and
+    Manual ask before every invocation; Allow All auto-allows safe reads only.
     """
     required = set(declared_permissions)
     if not required or not required.issubset(PERMISSIONS):
         raise PluginPolicyError("Plugin tidak memiliki permission yang valid.")
     policy = await get_plugin_policy(user_id, plugin_id)
     mode = policy["mode"]
-    choices = policy["permissions"]
 
-    if mode == "ask_first":
-        return {"allowed": True, "requires_approval": True, "mode": mode, "permissions": sorted(required)}
+    if "write" in required and policy["access_level"] != "read_write":
+        raise PluginPolicyError("Akses plugin disetel ke Hanya membaca; tindakan perubahan ditolak.")
 
-    if mode == "manual":
-        decisions = {choices.get(name, "ask") for name in required}
-        if "deny" in decisions:
-            raise PluginPolicyError("Tindakan ditolak oleh pengaturan permission plugin.")
-        needs_user_approval = "ask" in decisions
-    else:
-        needs_user_approval = False
-
-    # Provider scopes are an upper bound; no user preference can expand them.
-    # Mutating/external operations always require a separate, exact-action approval.
-    if required.intersection({"write", "external_request"}):
-        needs_user_approval = True
-    if requires_approval:
+    needs_user_approval = mode in {"ask_first", "manual"}
+    if "write" in required or requires_approval:
         needs_user_approval = True
 
     return {
         "allowed": True,
         "requires_approval": needs_user_approval,
         "mode": mode,
+        "access_level": policy["access_level"],
         "permissions": sorted(required),
     }
