@@ -6078,19 +6078,19 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_total_calls = 0
                     github_round = 0
                     github_last_error = None
-                    github_user_request_text = "\\n".join(
+                    github_user_request_text = "\n".join(
                         str(message.get("content") or "")
                         for message in payload_messages
                         if isinstance(message, dict) and message.get("role") == "user"
                     )
                     github_read_intent = bool(re.search(
-                        r"\\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\\b|master[\\s_-]*memory",
+                        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\b|master[\s_-]*memory",
                         github_user_request_text, re.I,
                     ))
                     requested_file_basenames = {
-                        os.path.basename(match.group(0).strip("\\x60'\\\".,;:()[]{}")).casefold()
+                        os.path.basename(match.group(0)).casefold()
                         for match in re.finditer(
-                            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\\b",
+                            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
                             github_user_request_text, re.I,
                         )
                     }
@@ -6271,7 +6271,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 user.id, sorted(not_completed), len(github_read_completed_paths),
                             )
                             reply_text = (
-                                (reply_text + "\\n\\n") if reply_text else ""
+                                (reply_text + "\n\n") if reply_text else ""
                             ) + "⚠️ Pembacaan belum lengkap. File yang belum terverifikasi selesai: " + ", ".join(sorted(not_completed)) + "."
                     if not github_last_error and not pending_github_calls:
                         logging.info(
