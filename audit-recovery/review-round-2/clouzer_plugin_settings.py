@@ -115,8 +115,9 @@ class PluginSettingsView(discord.ui.View):
         embed = discord.Embed(title="Plugin Settings", description="Kelola koneksi dan izin penggunaan plugin Clouzer.", color=discord.Color.orange())
         for plugin_id in CATALOG:
             embed.add_field(name=CATALOG[plugin_id]["name"], value=_status_line(plugin_id, settings[plugin_id]), inline=False)
-        self.connect_button.disabled = bool(settings[self.selected].get("connected"))
-        self.disconnect_button.disabled = not bool(settings[self.selected].get("connected"))
+        connected = bool(settings[self.selected].get("connected"))
+        self.connect_button.disabled = self.selected != "github" or connected
+        self.disconnect_button.disabled = self.selected != "github" or not connected
         embed.set_footer(text="Status koneksi terpisah dari Enabled/Disabled. Pengaturan tersimpan per akun Discord.")
         return embed
 
