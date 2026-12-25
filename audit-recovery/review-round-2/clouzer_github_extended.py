@@ -45,6 +45,18 @@ OPS: dict[str, tuple] = {
     "github_list_pull_requests": ({"pull_requests":"read"}, "GET", "/pulls", ("repository",), ("state","head","base","per_page","page"), ()),
     "github_get_pull_request": ({"pull_requests":"read"}, "GET", "/pulls/{number}", ("repository","number"), (), ()),
     "github_get_pull_request_files": ({"pull_requests":"read"}, "GET", "/pulls/{number}/files", ("repository","number"), ("per_page","page"), ()),
+    "github_list_pull_request_reviews": ({"pull_requests":"read"}, "GET", "/pulls/{number}/reviews", ("repository","number"), ("per_page","page"), ()),
+    "github_list_pull_request_review_comments": ({"pull_requests":"read"}, "GET", "/pulls/{number}/comments", ("repository","number"), ("per_page","page"), ()),
+    "github_create_pull_request_review": ({"pull_requests":"write"}, "POST", "/pulls/{number}/reviews", ("repository","number","event"), ("body","commit_id"), ("event","body","commit_id")),
+    "github_request_pull_request_reviewers": ({"pull_requests":"write"}, "POST", "/pulls/{number}/requested_reviewers", ("repository","number","reviewers"), ("team_reviewers",), ("reviewers","team_reviewers")),
+    "github_list_issue_comments": ({"issues":"read"}, "GET", "/issues/{number}/comments", ("repository","number"), ("per_page","page"), ()),
+    "github_add_issue_labels": ({"issues":"write"}, "POST", "/issues/{number}/labels", ("repository","number","labels"), (), ("labels",)),
+    "github_list_repository_labels": ({"issues":"read"}, "GET", "/labels", ("repository",), ("per_page","page"), ()),
+    "github_list_check_runs": ({"checks":"read"}, "GET", "/commits/{ref}/check-runs", ("repository","ref"), ("per_page","page"), ()),
+    "github_get_combined_status": ({"statuses":"read"}, "GET", "/commits/{ref}/status", ("repository","ref"), (), ()),
+    "github_rerun_failed_workflow_run": ({"actions":"write"}, "POST", "/actions/runs/{run_id}/rerun-failed-jobs", ("repository","run_id"), (), ()),
+    "github_create_tag_ref": ({"contents":"write"}, "POST", "/git/refs", ("repository","tag","sha"), (), ("tag","sha")),
+    "github_delete_branch": ({"contents":"write"}, "DELETE", "/git/refs/heads/{branch}", ("repository","branch"), (), ()),
     "github_create_pull_request": ({"pull_requests":"write","contents":"read"}, "POST", "/pulls", ("repository","title","head","base"), ("body","draft","maintainer_can_modify"), ("title","head","base","body","draft","maintainer_can_modify")),
     "github_update_pull_request": ({"pull_requests":"write"}, "PATCH", "/pulls/{number}", ("repository","number"), ("title","body","state","base","maintainer_can_modify"), ("title","body","state","base","maintainer_can_modify")),
     "github_merge_pull_request": ({"pull_requests":"write","contents":"write"}, "PUT", "/pulls/{number}/merge", ("repository","number"), ("merge_method","commit_title","commit_message"), ("merge_method","commit_title","commit_message")),
@@ -74,7 +86,7 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
             props[key] = {"type":"integer","minimum":1}
         elif key in {"inputs"}:
             props[key] = {"type":"object","additionalProperties":{"type":"string"}}
-        elif key in {"labels","assignees"}:
+        elif key in {"labels","assignees","reviewers","team_reviewers"}:
             props[key] = {"type":"array","items":{"type":"string"}}
         else:
             max_len = 10000 if key in {"body","query","message"} else 500
