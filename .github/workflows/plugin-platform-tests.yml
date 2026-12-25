@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - "audit-recovery/review-round-2/clouzer_plugin_platform.py"
+      - "audit-recovery/review-round-2/clouzer_github_oauth.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
+      - "audit-recovery/review-round-2/clouzer_box_oauth.py"
       - "audit-recovery/review-round-2/tests/**"
       - ".github/workflows/plugin-platform-tests.yml"
   push:
