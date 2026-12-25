@@ -131,17 +131,22 @@ async def disconnect_github(discord_user_id: int) -> bool:
         encrypted = str(record.get("token") or "")
         token = _fernet().decrypt(encrypted.encode("ascii")).decode("utf-8") if encrypted else ""
         client_id, client_secret = _env("GITHUB_CLIENT_ID"), _env("GITHUB_CLIENT_SECRET")
-        if token and client_id and client_secret:
+        if token:
+            if not client_id or not client_secret:
+                raise RuntimeError("Konfigurasi Client ID/Secret diperlukan untuk mencabut akses GitHub.")
             timeout = aiohttp.ClientTimeout(total=15)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.delete(
-                    f"https://api.github.com/applications/{client_id}/grant",
-                    auth=aiohttp.BasicAuth(client_id, client_secret),
-                    json={"access_token": token},
-                    headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
-                ) as response:
-                    if response.status not in (204, 404):
-                        raise RuntimeError("GitHub belum mengonfirmasi pencabutan akses. Token lokal tetap dipertahankan.")
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    async with session.delete(
+                        f"https://api.github.com/applications/{client_id}/grant",
+                        auth=aiohttp.BasicAuth(client_id, client_secret),
+                        json={"access_token": token},
+                        headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+                    ) as response:
+                        if response.status not in (204, 404):
+                            raise RuntimeError("GitHub belum mengonfirmasi pencabutan akses. Token lokal tetap dipertahankan.")
+            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+                raise RuntimeError("Tidak dapat menghubungi GitHub untuk mencabut akses. Token lokal tetap dipertahankan.") from exc
         data.pop(str(int(discord_user_id)), None)
         await asyncio.to_thread(_save_store, data)
         return True
