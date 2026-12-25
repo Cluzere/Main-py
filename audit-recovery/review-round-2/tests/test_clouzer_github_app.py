@@ -110,7 +110,8 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_and_write_github_tools_are_exposed(self):
         tools = app.github_tools()
         names = {tool["name"] for tool in tools}
-        self.assertGreaterEqual(len(tools), 50)
+        self.assertEqual(len(tools), 59)
+        self.assertEqual(len(names), len(tools), "GitHub tool names must be unique")
         self.assertTrue({
             "github_list_repositories", "github_get_repository", "github_list_branches",
             "github_read_file", "github_create_branch", "github_create_file", "github_update_file",
