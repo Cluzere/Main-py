@@ -16,7 +16,7 @@ from clouzer_plugin_permissions import (
     set_plugin_permission,
 )
 
-STATE_PATH = Path(os.getenv("PLUGIN_SETTINGS_FILE", Path(__file__).with_name("plugin_settings.json")))
+STATE_PATH = Path(os.getenv("PLUGIN_SETTINGS_FILE") or (Path(os.getenv("HOME", str(Path.home()))) / "clouzer_plugin_settings.json"))
 MAX_STATE_BYTES = 2 * 1024 * 1024
 CATALOG = {
     "github": {"name": "GitHub", "description": "Repositori, commit, issue, dan pull request."},
