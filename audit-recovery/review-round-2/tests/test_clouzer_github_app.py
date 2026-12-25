@@ -110,11 +110,15 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_and_write_github_tools_are_exposed(self):
         tools = app.github_tools()
         names = {tool["name"] for tool in tools}
-        self.assertEqual(len(tools), 7)
-        self.assertEqual(names, {
+        self.assertGreaterEqual(len(tools), 50)
+        self.assertTrue({
             "github_list_repositories", "github_get_repository", "github_list_branches",
             "github_read_file", "github_create_branch", "github_create_file", "github_update_file",
-        })
+            "github_get_repository_tree", "github_list_directory", "github_dispatch_workflow",
+            "github_list_workflow_runs", "github_wait_for_workflow_run",
+            "github_get_workflow_job_logs", "github_download_workflow_artifact",
+            "github_create_pull_request", "github_create_issue", "github_merge_pull_request",
+        }.issubset(names))
         update_tool = next(tool for tool in tools if tool["name"] == "github_update_file")
         self.assertIn("sha", update_tool["parameters"]["required"])
         create_tool = next(tool for tool in tools if tool["name"] == "github_create_file")

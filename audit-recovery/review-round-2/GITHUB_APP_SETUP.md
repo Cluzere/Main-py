@@ -9,9 +9,16 @@ This is the active GitHub integration. It uses one Clouzer-owned GitHub App; use
 - **Setup URL:** https://clouzer-box.wispbyte.app/github/callback
 - **Webhook:** inactive; no webhook events are required for repository operations.
 - **User authorization during installation:** not required.
-- **Repository permissions:**
-  - Metadata: Read-only (required)
-  - Contents: Read & write (required for branch and file commits)
+- **Repository permissions required by the expanded GitHub workspace:**
+  - Metadata: Read-only
+  - Contents: Read & write
+  - Actions: Read & write (workflow dispatch, run inspection, cancellation/reruns, artifacts)
+  - Workflows: Read & write (create/update workflow YAML under .github/workflows)
+  - Issues: Read & write
+  - Pull requests: Read & write
+  - Checks: Read-only
+  - Commit statuses: Read-only
+  - Administration: Read-only (collaborator access inspection)
 - **Subscribe to events:** none.
 - **Installation scope:** Any account, so each Discord user can install it on their own account or organization and select only the repositories Clouzer may access.
 
@@ -43,12 +50,15 @@ Never commit the private key or paste it into Discord/chat. Installation access 
 5. The plugin panel derives Connected status from the installation mapping, not a manually editable UI flag.
 6. Disconnect removes only that Discord user's local mapping and cached token. To revoke the GitHub-side installation too, uninstall Clouzer from GitHub Settings → Applications → Installed GitHub Apps.
 
-Available model tools:
-- Read: list installed repositories, read repository metadata, list branches, and read text files (256 KB maximum; 20,000 characters returned to the model).
-- Write: create a working branch, create a new file on that branch, and update an existing file on that branch using its latest blob SHA.
-- Not exposed: direct default-branch commits, branch deletion, issue/PR writes, workflow dispatch, repository settings, or admin actions.
+Available model tools (59 total at this release):
+- Repository/code: installed repository listing, repository metadata, recursive Git tree, directory browsing, file read/create/update/delete, code search, branch/commit/issue/PR search, branches, commits, compare, tags, and releases.
+- GitHub Actions/CI: workflow discovery, workflow dispatch, run listing/details, bounded wait/polling, job listing, job logs, reruns, artifact listing, and temporary artifact download URLs. This supports APK builds when the target repository already has a compatible Android workflow (or Clouzer creates one with Workflows: write).
+- Pull requests/reviews: list/read PRs and changed files, create/update/merge PRs, inspect reviews/comments, submit reviews, and request reviewers.
+- Issues: search/list/read/create/update/comment, labels, and collaborator access inspection.
+- Checks: check runs, combined commit status, and API rate-limit inspection.
+- Not exposed: secrets, arbitrary API URLs, organization administration, changing repository security settings, or direct writes to the default branch through file operations.
 
-Every write operation requires one-time DM approval bound to the Discord user and exact tool arguments. Allow All never bypasses write confirmation. The model should create a working branch before file changes; it must read an existing file again to obtain its current blob SHA before updating. Installation tokens are scoped to Contents read for read operations and Contents write only for approved write operations.
+Every mutation requires one-time DM approval bound to the Discord user and exact tool arguments. Allow All never bypasses write confirmation. File edits must target a working branch and use the latest blob SHA. Installation tokens are minted per operation using the narrow permission profile required by that tool; workflow-file changes additionally require Workflows: write.
 
 ## Operational checks
 

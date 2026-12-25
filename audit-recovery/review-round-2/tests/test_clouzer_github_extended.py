@@ -1,0 +1,124 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import clouzer_github_app as app
+import clouzer_github_extended as ext
+
+
+class FakeContent:
+    def __init__(self, raw):
+        self.raw = raw
+    async def read(self, limit):
+        return self.raw
+
+
+class FakeResponse:
+    def __init__(self, status=200, payload=None, raw=None):
+        self.status = status
+        self.headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "TEST-REQ"}
+        self.content = FakeContent(raw if raw is not None else json.dumps(payload or {}).encode())
+
+
+class FakeContext:
+    def __init__(self, response):
+        self.response = response
+    async def __aenter__(self):
+        return self.response
+    async def __aexit__(self, *args):
+        return False
+
+
+class FakeSession:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+    def get(self, url, **kwargs):
+        self.calls.append(("GET", url, kwargs))
+        return FakeContext(self.response)
+    def post(self, url, **kwargs):
+        self.calls.append(("POST", url, kwargs))
+        return FakeContext(self.response)
+    def patch(self, url, **kwargs):
+        self.calls.append(("PATCH", url, kwargs))
+        return FakeContext(self.response)
+    def put(self, url, **kwargs):
+        self.calls.append(("PUT", url, kwargs))
+        return FakeContext(self.response)
+    def delete(self, url, **kwargs):
+        self.calls.append(("DELETE", url, kwargs))
+        return FakeContext(self.response)
+
+
+class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
+    def test_catalog_contains_repository_discovery_and_actions_ci_tools(self):
+        names = {tool["name"] for tool in ext.extended_github_tools()}
+        self.assertIn("github_get_repository_tree", names)
+        self.assertIn("github_list_directory", names)
+        self.assertIn("github_dispatch_workflow", names)
+        self.assertIn("github_list_workflow_runs", names)
+        self.assertIn("github_get_workflow_job_logs", names)
+        self.assertIn("github_list_workflow_artifacts", names)
+
+    def test_write_actions_are_separately_classified(self):
+        self.assertEqual(ext.github_tool_permission("github_get_repository_tree"), "read")
+        self.assertEqual(ext.github_tool_permission("github_dispatch_workflow"), "write")
+        self.assertEqual(ext.github_tool_permission("github_merge_pull_request"), "write")
+
+    async def test_tree_tool_uses_repository_tree_api_and_returns_entries(self):
+        session = FakeSession(FakeResponse(payload={
+            "sha": "a" * 40,
+            "truncated": False,
+            "tree": [{"path": "MASTER_MEMORY_PLUGIN.md", "type": "blob", "size": 1200, "sha": "b" * 40}]
+        }))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_get_repository_tree",
+                {"repository": "Cluzere/ChatGPT-Private-Memory", "ref": "main", "recursive": True},
+                session,
+            )
+        self.assertEqual(result["entries"][0]["path"], "MASTER_MEMORY_PLUGIN.md")
+        self.assertIn("/git/trees/main?recursive=1", session.calls[0][1])
+
+    async def test_root_directory_listing_does_not_require_guessed_path(self):
+        session = FakeSession(FakeResponse(payload=[
+            {"name": "README.md", "path": "README.md", "type": "file", "size": 30, "sha": "c" * 40}
+        ]))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_list_directory", {"repository": "owner/repo"}, session
+            )
+        self.assertEqual(result["entries"][0]["name"], "README.md")
+        self.assertTrue(session.calls[0][1].endswith("/contents"))
+
+    async def test_workflow_dispatch_posts_ref_and_inputs(self):
+        session = FakeSession(FakeResponse(status=204, raw=b""))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_dispatch_workflow",
+                {"repository": "owner/repo", "workflow_id": "android.yml", "ref": "main",
+                 "inputs": {"build_type": "release"}},
+                session,
+            )
+        method, url, kwargs = session.calls[0]
+        self.assertEqual(method, "POST")
+        self.assertTrue(url.endswith("/actions/workflows/android.yml/dispatches"))
+        self.assertEqual(kwargs["json"], {"ref": "main", "inputs": {"build_type": "release"}})
+        self.assertTrue(result["success"])
+
+    async def test_extended_token_requests_only_the_selected_permission_profile(self):
+        with patch.object(app, "github_installation_info", new=AsyncMock(return_value={"installation_id": 99})), \
+             patch.object(app, "_mint_installation_token", new=AsyncMock(return_value="profile-token")) as mint:
+            result = await app._installation_token_with_permissions(
+                123, object(), {"actions": "write", "contents": "read"}
+            )
+        self.assertEqual(result, "profile-token")
+        self.assertEqual(mint.await_args.kwargs["contents_permission"], "read")
+        self.assertEqual(mint.await_args.kwargs["extra_permissions"]["actions"], "write")
+
+
+if __name__ == "__main__":
+    unittest.main()
