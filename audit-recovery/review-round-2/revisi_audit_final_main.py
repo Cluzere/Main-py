@@ -1624,6 +1624,7 @@ class ViewStateStore:
                 "response_text": str(entry.get("response_text") or "")[:200_000],
                 "chunk_message_ids": [int(x) for x in (entry.get("chunk_message_ids") or []) if str(x).isdigit()][:100],
                 "channel_id": int(entry.get("channel_id") or 0),
+                "first_message_id": int(entry.get("first_message_id") or 0),
                 "ts": entry["ts"],
             }
         return {"version": 1, "entries": entries}
@@ -1695,6 +1696,7 @@ class ViewStateStore:
                     "response_text": str(raw.get("response_text") or "")[:200_000],
                     "chunk_message_ids": [int(x) for x in (raw.get("chunk_message_ids") or []) if str(x).isdigit()][:100],
                     "channel_id": int(raw.get("channel_id") or 0),
+                    "first_message_id": int(raw.get("first_message_id") or 0),
                     "compacted": True,
                     "ts": float(ts),
                 }))
