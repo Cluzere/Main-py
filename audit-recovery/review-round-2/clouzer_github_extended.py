@@ -123,7 +123,13 @@ def _safe_segment(value: Any, label: str) -> str:
     raw=str(value).strip()
     if len(raw)>500 or any(ord(ch)<32 for ch in raw) or raw in {".",".."}:
         raise ValueError(f"{label} tidak valid.")
-    return quote(raw,safe="/-" if label=="path" else "-._")
+    # Git refs and repository paths legitimately contain slashes (feature/foo).
+    # Preserve those separators while rejecting traversal and empty path segments.
+    if label in {"path", "branch", "ref", "base", "head", "tag"}:
+        if any(part in {"", ".", ".."} for part in raw.split("/")):
+            raise ValueError(f"{label} tidak valid.")
+        return quote(raw, safe="/-._")
+    return quote(raw, safe="-._")
 
 async def execute_extended_github_tool(discord_user_id: int, name: str, args: dict[str,Any], session: aiohttp.ClientSession) -> dict[str,Any]:
     spec=OPS[name]
