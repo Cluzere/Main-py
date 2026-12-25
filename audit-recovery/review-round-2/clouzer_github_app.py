@@ -169,7 +169,8 @@ async def _github_callback(request: web.Request) -> web.Response:
         return web.Response(text="Sesi Connect GitHub tidak valid atau kedaluwarsa. Ulangi dari Discord.", status=400)
     user_id = pending[0]
     try:
-        token = await _mint_installation_token(int(installation_id), request.app["http"])
+        # The App-authenticated installation lookup below verifies the installation.
+        # Do not mint an unused installation token during the browser callback.
         async with request.app["http"].get(
             f"{API}/app/installations/{int(installation_id)}",
             headers=_headers(_jwt()),
