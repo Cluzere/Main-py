@@ -682,7 +682,7 @@ async def execute_github_tool(
     async with request_method(url, headers={**headers, **({"Content-Type": "application/json"} if payload is not None else {})},
                               json=payload, timeout=timeout, allow_redirects=False) as response:
         response_limit = (MAX_FILE_BYTES * 2) if tool_name == "github_read_file" else MAX_RESPONSE_BYTES
-        raw = await response.content.read(response_limit + 1)
+        raw = await response.read()
         if len(raw) > response_limit:
             raise RuntimeError("Respons GitHub melewati batas ukuran yang didukung API.")
         expected = {200} if method == "GET" or tool_name == "github_update_file" else {201}
@@ -741,7 +741,7 @@ async def execute_github_tool(
                 raise RuntimeError("GitHub tidak memberikan blob SHA untuk membaca file besar.")
             async with session.get(base + "/git/blobs/" + blob_sha, headers=headers,
                                    timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as blob_response:
-                blob_raw = await blob_response.content.read(MAX_FILE_BYTES * 2 + 1)
+                blob_raw = await blob_response.read()
                 if len(blob_raw) > MAX_FILE_BYTES * 2:
                     raise RuntimeError("Blob GitHub terlalu besar untuk diproses dalam satu sesi.")
                 if blob_response.status != 200:
