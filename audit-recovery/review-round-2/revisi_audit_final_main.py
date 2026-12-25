@@ -5862,7 +5862,11 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     + github_turn_status + ". "
                                     "Jika status connected_tools_loaded, gunakan tool GitHub yang tersedia untuk "
                                     "membaca atau mengelola repository sesuai izin; jangan meminta username atau "
-                                    "link repo sebagai pengganti pemanggilan tool. "
+                                    "link repo sebagai pengganti pemanggilan tool. Saat diminta menemukan file, "
+                                    "WAJIB mulai dari github_get_repository_tree atau github_list_directory; "
+                                    "jangan menebak nama/path file dan jangan meminta screenshot direktori. "
+                                    "Untuk workflow/build/CI, cari workflow yang tersedia, dispatch hanya workflow "
+                                    "yang sesuai, lalu pantau run, jobs, logs, dan artifacts sampai hasil terverifikasi. "
                                     "Jika discord_user_not_connected, jelaskan bahwa akun GitHub belum terhubung "
                                     "ke akun Discord yang sedang meminta; arahkan pengguna ke /plugin > GitHub > "
                                     "Hubungkan GitHub, lalu Perbarui status. Jangan mengklaim seluruh integrasi "
@@ -6011,8 +6015,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 raise ValueError("Argumen GitHub harus berupa objek.")
                             if not await is_plugin_enabled(user.id, "github"):
                                 raise PluginPolicyError("Plugin GitHub sedang dinonaktifkan.")
+                            from clouzer_github_extended import github_tool_permission, is_extended_github_tool
                             write_tools = {"github_create_branch", "github_create_file", "github_update_file"}
-                            permission = "write" if github_call["name"] in write_tools else "read"
+                            permission = (github_tool_permission(github_call["name"]) if is_extended_github_tool(github_call["name"])
+                                          else ("write" if github_call["name"] in write_tools else "read"))
                             decision = await evaluate_plugin_call(
                                 user.id, "github", [permission], requires_approval=False
                             )
