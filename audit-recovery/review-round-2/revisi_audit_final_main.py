@@ -5396,6 +5396,15 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 content="⚠️ *Penelusuran web gagal. CLOUZER sedang mencoba menyelesaikan respons...*",
                             )
 
+                    elif etype == "response.output_item.added":
+                        item = event.get("item", {})
+                        if item.get("type") == "function_call" and str(item.get("name") or "").startswith("github_"):
+                            await edit_turn_status_message(
+                                target_msg,
+                                stage="github_tool_call_started",
+                                content=github_tool_progress_text(item.get("name"), {}, 1, 1),
+                            )
+
                     elif etype == "response.output_text.delta":
                         delta = event.get("delta", "")
                         if delta and _diag_timing is not None and "first_text_seconds" not in _diag_timing:
