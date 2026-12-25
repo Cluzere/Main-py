@@ -44,6 +44,8 @@ from clouzer_file_creation import (
 )
 from clouzer_box_oauth import start_box_oauth_server, box_api_request
 from clouzer_plugin_settings import PluginSettingsView
+from clouzer_github_app import execute_github_tool, github_is_connected, github_tools, request_github_approval
+from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call
 
 try:
     import py7zr
@@ -2018,6 +2020,64 @@ class AIResponseView(discord.ui.View):
                 )
 
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
+                github_tool_names = {tool["name"] for tool in github_tools()}
+                github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
+                if github_calls:
+                    github_outputs = []
+                    for github_call in github_calls:
+                        call_id = github_call.get("call_id")
+                        try:
+                            github_args = json.loads(github_call.get("arguments") or "{}")
+                            if not isinstance(github_args, dict):
+                                raise ValueError("Argumen GitHub harus berupa objek.")
+                            decision = await evaluate_plugin_call(
+                                user.id, "github", ["read"], requires_approval=False
+                            )
+                            if decision["requires_approval"]:
+                                approved = await request_github_approval(
+                                    user, github_call["name"], github_args
+                                )
+                                if not approved:
+                                    raise PluginPolicyError(
+                                        "Pengguna tidak menyetujui tindakan ini atau permintaan izin kedaluwarsa. "
+                                        "Tidak ada data GitHub yang dibaca."
+                                    )
+                            result = await execute_github_tool(
+                                user.id, github_call["name"], github_args, self.http_session
+                            )
+                            result_text = json.dumps({"success": True, "data": result}, ensure_ascii=False)
+                        except Exception as plugin_exc:
+                            logging.warning(
+                                "[PLUGIN] GitHub tool rejected user_id=%s tool=%s reason=%s",
+                                user.id, github_call.get("name"), type(plugin_exc).__name__,
+                            )
+                            result_text = json.dumps({
+                                "success": False,
+                                "reason": str(plugin_exc)[:500],
+                            }, ensure_ascii=False)
+                        if call_id:
+                            github_outputs.extend([
+                                github_call,
+                                {"type": "function_call_output", "call_id": call_id, "output": result_text[:30000]},
+                            ])
+                    try:
+                        plugin_follow_text, _ = await self.run_responses_ai(
+                            payload_messages,
+                            status_msg,
+                            mode=mode,
+                            allow_tools=False,
+                            allow_image_tool=False,
+                            extra_input=github_outputs,
+                        )
+                        if plugin_follow_text:
+                            reply_text = plugin_follow_text
+                    except Exception as plugin_follow_exc:
+                        logging.exception("[PLUGIN] GitHub continuation failed user_id=%s", user.id)
+                        reply_text = (
+                            (reply_text + "\n\n") if reply_text else ""
+                        ) + "⚠️ Data GitHub sudah diproses, tetapi model gagal menyusun ringkasan hasil."
+                    function_calls = [fc for fc in function_calls if fc not in github_calls]
+
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
                 if unsupported_calls:
                     rejected_items = build_failure_tool_continuation(
@@ -5000,6 +5060,7 @@ class ClouzerBot(commands.Bot):
         allow_image_tool: bool = True,
         extra_input: list[dict] | None = None,
         file_generation: bool = False,
+        additional_tools: list[dict] | None = None,
     ) -> tuple[str, list[dict]]:
         """GWM admission precedes quota consumption and provider concurrency."""
         _diag_loop = asyncio.get_running_loop()
@@ -5024,7 +5085,7 @@ class ClouzerBot(commands.Bot):
                         }
         if extra_input:
             prompt_chars += sum(len(str(item)) for item in extra_input)
-        heavy_ai = bool(file_generation or prompt_chars >= 12000 or has_image_payload or has_file_payload or extra_input)
+        heavy_ai = bool(file_generation or prompt_chars >= 12000 or has_image_payload or has_file_payload or extra_input or additional_tools)
         _diag_gwm_start = _diag_loop.time()
         async with self.workload_manager.slot("ai", heavy=heavy_ai):
             _diag_gwm_admitted = _diag_loop.time()
@@ -5055,6 +5116,7 @@ class ClouzerBot(commands.Bot):
                         text, calls = await self._run_responses_ai_impl(
                             messages, target_msg, mode,
                             allow_tools=allow_tools, allow_image_tool=allow_image_tool, extra_input=extra_input,
+                            additional_tools=additional_tools,
                             _diag_timing=attempt_diag,
                             file_generation=file_generation,
                         )
@@ -5111,6 +5173,7 @@ class ClouzerBot(commands.Bot):
         extra_input: list[dict] | None = None,
         _diag_timing: dict | None = None,
         file_generation: bool = False,
+        additional_tools: list[dict] | None = None,
     ) -> tuple[str, list[dict]]:
         url = f"{XINGCHI_BASE_URL}/responses"
         headers = {
@@ -5176,6 +5239,19 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     "required": ["prompt", "use_attached_image", "aspect_ratio"],
                 },
             })
+
+        if additional_tools:
+            if len(additional_tools) > 20:
+                raise RuntimeError("Jumlah plugin tools melewati batas keamanan.")
+            existing_names = {str(item.get("name")) for item in tools if isinstance(item, dict)}
+            for extra_tool in additional_tools:
+                if not isinstance(extra_tool, dict) or extra_tool.get("type") != "function":
+                    raise RuntimeError("Definisi plugin tool tidak valid.")
+                tool_name = str(extra_tool.get("name") or "")
+                if not tool_name or tool_name in existing_names:
+                    raise RuntimeError("Nama plugin tool kosong atau duplikat.")
+                existing_names.add(tool_name)
+                tools.append(extra_tool)
 
         if extra_input:
             for item in extra_input:
@@ -5817,6 +5893,13 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         )
                         function_calls = []
                     else:
+                        turn_plugin_tools = []
+                        if not requested_file_format and not allow_img_tool:
+                            try:
+                                if await github_is_connected(user.id):
+                                    turn_plugin_tools = github_tools()
+                            except Exception:
+                                logging.exception("[PLUGIN] GitHub availability check failed user_id=%s", user.id)
                         reply_text, function_calls = await self.run_responses_ai(
                             payload_messages,
                             status_msg,
@@ -5824,6 +5907,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             allow_tools=not bool(requested_file_format),
                             allow_image_tool=allow_img_tool,
                             file_generation=bool(requested_file_format),
+                            additional_tools=turn_plugin_tools,
                         )
                     if requested_file_format == "pdf" and reply_text:
                         _pdf_min_match = re.search(
