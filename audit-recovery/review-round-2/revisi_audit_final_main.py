@@ -238,19 +238,29 @@ class _SimpleHTMLTextExtractor(HTMLParser):
 
 
 def normalize_cf_json_str(raw: str) -> str:
-    s = (raw or "").strip()
-    if not s:
+    """Accept plain JSON and legacy env values with repeated quote escaping."""
+    candidate = (raw or "").strip()
+    if not candidate:
         return ""
-    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
-        s = s[1:-1].strip()
-    if '\\"' in s and not s.startswith("["):
-        s = s.replace('\\"', '"')
-    elif '\\"' in s and s.startswith("["):
+    # Some hosting panels preserve the outer quotes and/or multiple layers
+    # of backslash escaping. Peel those layers without changing the JSON data.
+    for _ in range(12):
+        if len(candidate) >= 2 and candidate[0] == candidate[-1] and candidate[0] in {"'", '"'}:
+            candidate = candidate[1:-1].strip()
         try:
-            json.loads(s)
-        except Exception:
-            s = s.replace('\\"', '"')
-    return s
+            parsed = json.loads(candidate)
+            if isinstance(parsed, str):
+                candidate = parsed.strip()
+                continue
+            if isinstance(parsed, list):
+                return json.dumps(parsed, separators=(",", ":"))
+        except (TypeError, ValueError):
+            pass
+        unescaped = candidate.replace('\\\\', '\\').replace('\\"', '"')
+        if unescaped == candidate:
+            break
+        candidate = unescaped
+    return candidate
 
 
 def load_cf_accounts() -> list[dict[str, str]]:
@@ -259,9 +269,11 @@ def load_cf_accounts() -> list[dict[str, str]]:
         return []
     try:
         parsed = json.loads(raw_json)
-    except Exception:
+    except (TypeError, ValueError):
+        logging.warning("CF_ACCOUNTS_JSON tidak valid setelah normalisasi; fitur gambar/audio dibatasi.")
         return []
     if not isinstance(parsed, list):
+        logging.warning("CF_ACCOUNTS_JSON harus berupa array JSON; fitur gambar/audio dibatasi.")
         return []
 
     accounts: list[dict[str, str]] = []
