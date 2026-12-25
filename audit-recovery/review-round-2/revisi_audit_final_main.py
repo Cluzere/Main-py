@@ -2006,7 +2006,6 @@ class AIResponseView(discord.ui.View):
                     allow_image_tool=allow_image_tool,
                 )
 
-                _turn_diag["first_responses_call_seconds"] = _turn_loop.time() - _main_response_started
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
                 if unsupported_calls:
