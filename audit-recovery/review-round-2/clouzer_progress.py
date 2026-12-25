@@ -45,7 +45,7 @@ def file_generation_timeout_values(
             "total": min(120.0, total),
             "connect": 15.0,
             "sock_connect": 15.0,
-            "sock_read": min(45.0, sock_read),
+            "sock_read": min(60.0, sock_read),
         }
     return {
         "total": total,
