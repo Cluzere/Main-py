@@ -27,6 +27,7 @@ on:
       - "audit-recovery/review-round-2/clouzer_github_extended.py"
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/tests/**"
+      - "audit-recovery/review-round-2/wispbyte.env.example"
       - ".github/workflows/plugin-platform-tests.yml"
 
 jobs:
