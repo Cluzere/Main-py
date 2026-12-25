@@ -78,7 +78,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(set(permissions.values()).issubset({"read", "write"}))
                 accepted = set(required) | {item for item in optional if item}
                 self.assertTrue(set(body_fields).issubset(accepted))
-                placeholders = set(__import__("re").findall(r"\\{([a-z_]+)\\}", endpoint))
+                placeholders = set(__import__("re").findall(r"\{([a-z_]+)\}", endpoint))
                 self.assertTrue(placeholders.issubset(accepted))
                 self.assertIn(method, {"GET", "POST", "PATCH", "PUT", "DELETE"})
 
