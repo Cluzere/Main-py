@@ -587,7 +587,12 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 
 - Candidate commit `d36aba8cf78584f863ac7b2c0db0b6bdfd692156`; source blob `ba0e19496a62c0ae03887bb2860fde669d73e7e7`.
 - Static source update changed exactly one default declaration from `gpt-6.1-sol` to `gpt-6.3-astra`.
-- No Python test, exact-head GitHub Actions result, Xingchi Responses live request, or Wispbyte startup/runtime log has been verified for this commit. Status beyond static source change: NOT VERIFIED.
+- GitHub Actions push runs on exact code SHA `d36aba8cf78584f863ac7b2c0db0b6bdfd692156`:
+  - Audit candidate syntax check, run `51757490385`: **FAIL** at `pip-audit --strict`, which reported `pillow 13.0.0`, `CVE-2026-137940`; compile and dependency consistency steps passed before the security gate stopped subsequent steps. This is an existing dependency/security finding, not evidence that the model-default edit caused a Python failure.
+  - CLOUZER multi-format file audit, run `51757490417`: **IN_PROGRESS** at last check, complete candidate regression suite running.
+  - Audit recovery candidate, run `51757490543`: **IN_PROGRESS** at last check, focused regression tests running.
+- Exact-head CI overall is not PASS; two workflows were still running and one required workflow failed on the Pillow vulnerability gate. Do not weaken/skip the audit. Resolve or explicitly disposition the dependency vulnerability in a separate authorized change if needed.
+- No Xingchi Responses live request or Wispbyte startup/runtime log has been verified for this commit.
 - User-provided `/v1/models` output lists `gpt-6.3-astra`; this establishes the model ID was returned by that endpoint in the user's test, not that the Responses API request or bot runtime has succeeded.
 
 ## D7. Xingchi OpenCode 2.3.0 SSE header patch — verification status (21 December 2026)
