@@ -271,15 +271,24 @@ class PluginConnectButton(discord.ui.Button):
                 ephemeral=True,
             )
             return
+        # Cegah panel lama memulai instalasi ulang setelah callback sukses.
+        if await github_is_connected(self.parent_view.owner_id):
+            await interaction.response.edit_message(
+                content="", embed=await self.parent_view.render(), view=self.parent_view
+            )
+            await interaction.followup.send(
+                "✅ GitHub sudah terhubung. Tidak perlu instalasi ulang.", ephemeral=True
+            )
+            return
         try:
             url = await create_github_install_url(self.parent_view.owner_id)
         except RuntimeError as exc:
             await interaction.response.send_message(f"GitHub belum siap: {exc}", ephemeral=True)
             return
         link_view = discord.ui.View(timeout=300)
-        link_view.add_item(discord.ui.Button(label="Install Clouzer on GitHub", style=discord.ButtonStyle.link, url=url))
+        link_view.add_item(discord.ui.Button(label="Buka GitHub untuk menghubungkan", style=discord.ButtonStyle.link, url=url))
         await interaction.response.send_message(
-            "Pilih akun/organisasi dan repository yang boleh diakses Clouzer. Clouzer dapat membaca dan menyiapkan perubahan sesuai permission App; setiap penulisan tetap meminta persetujuan eksplisit.",
+            "🔗 **Lanjutkan koneksi GitHub**\nPilih akun/organisasi dan repository yang boleh diakses. Setelah instalasi diverifikasi, kembali ke Discord lalu tekan **Perbarui status**.",
             view=link_view,
             ephemeral=True,
         )
