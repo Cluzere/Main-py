@@ -2331,6 +2331,7 @@ class ClouzerBot(commands.Bot):
         self.memory_data = self.load_memory()
         self.discord_profile_cache: dict[int, tuple[float, str, list[str]]] = {}
         self.profile_analysis_tasks: dict[int, asyncio.Task] = {}
+        self.profile_analysis_locks: dict[int, asyncio.Lock] = {}
 
     async def get_discord_profile_context(self, user: discord.User | discord.Member) -> tuple[str, list[str]]:
         """Return bounded public Discord profile metadata and profile image URLs.
@@ -2382,30 +2383,44 @@ class ClouzerBot(commands.Bot):
         return context, image_urls
 
     async def schedule_profile_analysis(self, user: discord.User | discord.Member, image_urls: list[str]):
-        """Analyze a Discord avatar/banner once in the background, without a public status message."""
+        """Queue one silent profile-image analysis per user, with restart-safe pending recovery."""
         user_id = int(getattr(user, "id", 0) or 0)
         valid_images = [u for u in (image_urls or []) if isinstance(u, str) and u.startswith("https://")][:2]
         if not user_id or not valid_images:
             return
-        profiles = self.memory_data.setdefault("user_profiles", {})
-        entry = profiles.get(str(user_id))
-        if isinstance(entry, dict):
-            if entry.get("analysis") or entry.get("status") == "pending":
+
+        lock = self.profile_analysis_locks.setdefault(user_id, asyncio.Lock())
+        async with lock:
+            task = self.profile_analysis_tasks.get(user_id)
+            if task and not task.done():
                 return
-            retry_after = entry.get("retry_after")
-            if isinstance(retry_after, (int, float)) and retry_after > time.time():
+
+            profiles = self.memory_data.setdefault("user_profiles", {})
+            entry = profiles.get(str(user_id))
+            if isinstance(entry, dict):
+                if entry.get("analysis"):
+                    return
+                retry_after = entry.get("retry_after")
+                if isinstance(retry_after, (int, float)) and retry_after > time.time():
+                    return
+                # "pending" yang tertinggal di memory.json setelah restart tidak boleh
+                # mengunci analisis selamanya; tanpa task aktif, status itu dipulihkan.
+
+            previous_entry = dict(entry) if isinstance(entry, dict) else None
+            profiles[str(user_id)] = {"status": "pending", "updated_at": int(time.time())}
+            try:
+                await self.save_memory()
+            except Exception:
+                logging.exception("[PROFILE-ANALYSIS] unable to persist pending state user_id=%s", user_id)
+                if previous_entry is None:
+                    profiles.pop(str(user_id), None)
+                else:
+                    profiles[str(user_id)] = previous_entry
                 return
-        task = self.profile_analysis_tasks.get(user_id)
-        if task and not task.done():
-            return
-        profiles[str(user_id)] = {"status": "pending", "updated_at": int(time.time())}
-        try:
-            await self.save_memory()
-        except Exception:
-            logging.exception("[PROFILE-ANALYSIS] unable to persist pending state user_id=%s", user_id)
-            profiles.pop(str(user_id), None)
-            return
-        self.profile_analysis_tasks[user_id] = asyncio.create_task(self._analyze_profile_once(user_id, valid_images))
+
+            self.profile_analysis_tasks[user_id] = asyncio.create_task(
+                self._analyze_profile_once(user_id, valid_images)
+            )
 
     async def _analyze_profile_once(self, user_id: int, image_urls: list[str]):
         try:
