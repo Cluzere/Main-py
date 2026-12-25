@@ -1,9 +1,8 @@
-import asyncio
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clouzer_github_app as app
@@ -30,7 +29,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_install_url_binds_random_one_time_state_to_discord_user(self):
         with patch.dict("os.environ", {
             "GITHUB_APP_SLUG": "clouzer",
-            "GITHUB_APP_CALLBACK_URL": "https://bot.example.com/github/callback",
+            "GITHUB_APP_SETUP_URL": "https://bot.example.com/github/callback",
         }), patch.object(app, "_private_key", return_value=object()):
             url = await app.create_github_install_url(12345)
         self.assertTrue(url.startswith("https://github.com/apps/clouzer/installations/new?state="))
@@ -56,7 +55,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             "query": {"state": state, "installation_id": "9001", "setup_action": "install"},
             "app": {"http": FakeSession()},
         })()
-        with patch.object(app, "_mint_installation_token", return_value=asyncio.sleep(0, result="short-token")):
+        with patch.object(app, "_mint_installation_token", new=AsyncMock(return_value="short-token")):
             response = await app._github_callback(request)
         self.assertEqual(response.status, 200)
         self.assertFalse(response.text.startswith("Callback"))
