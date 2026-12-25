@@ -2269,8 +2269,11 @@ class AIResponseView(discord.ui.View):
             if not msg_content and interaction.message.embeds:
                 msg_content = interaction.message.embeds[0].description or "(Embed Gambar)"
             safe_content = scrub_secrets(scrub_base64_text(msg_content or ""))
-            await interaction.user.send(f"📥 **Salinan Teks Bot:**\n\n{safe_content}"[:1990])
-            await reply_ephemeral(interaction, "✅ Berhasil dikirim ke DM lu!")
+            dm_text = f"📥 **Salinan Teks Bot:**\n\n{safe_content}"
+            dm_chunks = split_discord_chunks(dm_text, limit=DISCORD_MSG_CHUNK_LIMIT)
+            for dm_chunk in dm_chunks:
+                await interaction.user.send(dm_chunk)
+            await reply_ephemeral(interaction, f"✅ Seluruh jawaban ({len(dm_chunks)} bagian) berhasil dikirim ke DM lu!")
         except Exception:
             await reply_ephemeral(interaction, "⚠️ Gagal kirim DM. Pastikan DM Discord lu tidak dikunci!")
 
