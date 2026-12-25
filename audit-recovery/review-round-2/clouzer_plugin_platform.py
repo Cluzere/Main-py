@@ -17,6 +17,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call
+
 PLUGIN_STATE_FILE = Path(os.getenv("PLUGIN_STATE_FILE", "plugin_platform.json"))
 MAX_STATE_BYTES = 8 * 1024 * 1024
 MAX_PLUGINS_PER_USER = 50
@@ -345,12 +347,22 @@ class PluginPlatform:
                 expected = f"p_{namespace}_{definition['name']}"[:64]
                 if expected == tool_name:
                     validate_arguments(definition["parameters"], parsed)
+                    try:
+                        policy = await evaluate_plugin_call(
+                            user_id,
+                            plugin["id"],
+                            list(plugin.get("permissions", [])),
+                            requires_approval=bool(definition.get("requires_approval", True)),
+                        )
+                    except PluginPolicyError as exc:
+                        raise PluginPermissionError(str(exc)) from exc
                     return {
                         "plugin_id": plugin["id"],
                         "plugin_owner_id": plugin["owner_id"],
                         "tool": copy.deepcopy(definition),
                         "arguments": parsed,
-                        "requires_approval": definition["requires_approval"],
-                        "permissions": list(plugin["permissions"]),
+                        "requires_approval": policy["requires_approval"],
+                        "permission_mode": policy["mode"],
+                        "permissions": policy["permissions"],
                     }
         raise PluginNotFoundError("Tool tidak ditemukan pada instalasi pengguna ini.")
