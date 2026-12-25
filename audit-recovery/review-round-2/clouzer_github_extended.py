@@ -195,8 +195,15 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     for key in optional:
         if not key or key in body_fields or key not in args or args[key] is None: continue
         value=args[key]
-        if isinstance(value,bool): value="1" if value else "0"
-        if isinstance(value,(str,int)): query[key]=str(value)
+        if isinstance(value,bool):
+            value="1" if value else "0"
+        elif isinstance(value, list):
+            # GitHub REST accepts comma-separated values for labels/assignees.
+            if any(not isinstance(item, (str, int)) or isinstance(item, bool) for item in value):
+                raise ValueError(f"Nilai {key} harus berupa daftar teks/angka.")
+            value=",".join(str(item) for item in value)
+        if isinstance(value,(str,int)):
+            query[key]=str(value)
     if name=="github_list_commits" and args.get("branch"):
         query["sha"]=str(args["branch"])
         query.pop("branch",None)
