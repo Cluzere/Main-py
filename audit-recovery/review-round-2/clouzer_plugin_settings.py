@@ -291,7 +291,7 @@ class PluginConnectButton(discord.ui.Button):
         link_view = discord.ui.View(timeout=300)
         link_view.add_item(discord.ui.Button(label="Buka GitHub untuk menghubungkan", style=discord.ButtonStyle.link, url=url))
         await interaction.response.send_message(
-            "🔗 **Hubungkan akun GitHub**\nKalau Clouzer Ai sudah terpasang di GitHub, tidak perlu uninstall. Lanjutkan halaman GitHub untuk mengonfirmasi instalasi yang sudah ada. Setelah kembali ke Discord, tekan **Perbarui status**.",
+            "🔗 **Hubungkan akun GitHub**\nSelesaikan halaman GitHub sampai tombol **Save/Update** ditekan. Karena App mungkin sudah terpasang, pemilik Clouzer Ai perlu mengaktifkan **Redirect on update** di GitHub App Settings → Post installation agar GitHub mengirim callback ke Clouzer. Tanpa redirect itu, Discord tidak menerima konfirmasi dan status tetap Disconnected. Setelah halaman sukses, kembali ke Discord lalu tekan **Perbarui status**.",
             view=link_view,
             ephemeral=True,
         )
