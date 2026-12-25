@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 POLICY_PATH = Path(os.getenv("PLUGIN_PERMISSION_FILE", Path(__file__).with_name("plugin_permissions.json")))
+SETTINGS_PATH = Path(os.getenv("PLUGIN_SETTINGS_FILE", Path(__file__).with_name("plugin_settings.json")))
 MAX_POLICY_BYTES = 2 * 1024 * 1024
 MODES = {"ask_first", "allow_all", "manual"}
 PERMISSIONS = {"read", "write", "external_request"}
@@ -55,6 +56,30 @@ def _save() -> None:
                 os.unlink(temporary)
         except OSError:
             pass
+
+
+def _is_plugin_enabled_sync(user_id: int, plugin_id: str) -> bool:
+    if not SETTINGS_PATH.exists():
+        return True
+    try:
+        if SETTINGS_PATH.stat().st_size > MAX_POLICY_BYTES:
+            return False
+        with SETTINGS_PATH.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("users"), dict):
+            return False
+        user = data["users"].get(str(int(user_id)), {})
+        plugins = user.get("plugins", {}) if isinstance(user, dict) else {}
+        setting = plugins.get(str(plugin_id), {}) if isinstance(plugins, dict) else {}
+        enabled = setting.get("enabled", True) if isinstance(setting, dict) else False
+        return enabled is True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+async def is_plugin_enabled(user_id: int, plugin_id: str) -> bool:
+    """Read the existing per-user Enable/Disable setting; malformed state fails closed."""
+    return await asyncio.to_thread(_is_plugin_enabled_sync, user_id, plugin_id)
 
 
 def _default_plugin() -> dict[str, Any]:
