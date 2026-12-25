@@ -342,5 +342,39 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["request_id"], "REQ-401")
 
 
+    async def test_workflow_file_update_requests_workflows_permission_with_leading_slash(self):
+        import json
+        class FakeContent:
+            def __init__(self, payload): self.raw = json.dumps(payload).encode()
+            async def read(self, limit): return self.raw
+        class FakeResponse:
+            def __init__(self, status, payload):
+                self.status = status
+                self.headers = {"Content-Type": "application/json"}
+                self.content = FakeContent(payload)
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, *args, **kwargs):
+                return FakeContext(FakeResponse(200, {"default_branch": "main"}))
+            def put(self, *args, **kwargs):
+                return FakeContext(FakeResponse(200, {
+                    "commit": {"sha": "b" * 40},
+                    "content": {"sha": "c" * 40, "html_url": "https://github.com/owner/repo/blob/work/.github/workflows/ci.yml"},
+                }))
+        with patch.object(app, "_installation_token_with_permissions", new=AsyncMock(return_value="token")) as mint:
+            await app.execute_github_tool(
+                12345, "github_update_file",
+                {"repository": "owner/repo", "path": "/.github/workflows/ci.yml",
+                 "content": "name: CI", "message": "Update workflow",
+                 "branch": "work", "sha": "a" * 40},
+                FakeSession(),
+            )
+        self.assertEqual(mint.await_args.args[2]["contents"], "write")
+        self.assertEqual(mint.await_args.args[2]["workflows"], "write")
+
+
 if __name__ == "__main__":
     unittest.main()
