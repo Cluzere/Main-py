@@ -77,13 +77,27 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await app.github_installation_info(456))["installation_id"], 2)
         self.assertIsNone(await app.github_installation_info(123))
 
-    async def test_only_read_only_github_tools_are_exposed(self):
+    async def test_read_and_write_github_tools_are_exposed(self):
         tools = app.github_tools()
-        self.assertEqual(len(tools), 4)
-        self.assertEqual({tool["name"] for tool in tools}, {
-            "github_list_repositories", "github_get_repository", "github_list_branches", "github_read_file"
+        names = {tool["name"] for tool in tools}
+        self.assertEqual(len(tools), 7)
+        self.assertEqual(names, {
+            "github_list_repositories", "github_get_repository", "github_list_branches",
+            "github_read_file", "github_create_branch", "github_create_file", "github_update_file",
         })
-        self.assertFalse(any("write" in tool["name"] for tool in tools))
+        update_tool = next(tool for tool in tools if tool["name"] == "github_update_file")
+        self.assertIn("sha", update_tool["parameters"]["required"])
+        create_tool = next(tool for tool in tools if tool["name"] == "github_create_file")
+        self.assertIn("branch", create_tool["parameters"]["required"])
+
+    async def test_write_tool_rejects_missing_sha_before_network_access(self):
+        with self.assertRaises(ValueError):
+            await app.execute_github_tool(
+                12345, "github_update_file",
+                {"repository": "owner/repo", "path": "README.md", "content": "new",
+                 "message": "update", "branch": "work"},
+                None,
+            )
 
 
     async def test_github_tool_rejects_unknown_arguments_before_network_access(self):
