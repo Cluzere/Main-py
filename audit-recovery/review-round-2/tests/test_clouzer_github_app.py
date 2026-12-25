@@ -59,6 +59,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             response = await app._github_callback(request)
         self.assertEqual(response.status, 200)
         self.assertFalse(response.text.startswith("Callback"))
+        app._mint_installation_token.assert_not_awaited()
         self.assertEqual((await app.github_installation_info(12345))["installation_id"], 9001)
         self.assertNotIn(state, app.PENDING)
 
