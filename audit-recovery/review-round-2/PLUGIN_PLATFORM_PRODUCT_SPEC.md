@@ -67,10 +67,9 @@ capabilities Clouzer already owns.
 ## Plugin modes and settings
 
 Per-user settings:
-- Automatic: allow explicitly granted read operations; require approval for writes,
-  sends, sharing, purchases, destructive operations, and external side effects.
-- Ask First: ask before every plugin invocation.
-- Manual: invoke a plugin only when the user explicitly requests it.
+- Ask First: request user approval before every plugin invocation (default).
+- Allow All: automatically allow eligible, explicitly granted read-only operations. Provider scopes remain the upper bound; writes, external requests, destructive operations, and tools marked as approval-required still need exact-action confirmation.
+- Manual: apply per-plugin decisions for read, write, and external-request permissions (Allow / Ask / Deny).
 
 Global safety overrides always take precedence over these preferences.
 No mode may bypass provider scopes, per-tool permissions, or required approvals.
