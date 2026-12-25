@@ -5837,7 +5837,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     else:
                         turn_plugin_tools = []
                         github_turn_status = "not_checked"
-                        if not requested_file_format and not allow_img_tool:
+                        if not requested_file_format:
                             try:
                                 github_connected = await github_is_connected(user.id)
                                 github_enabled = await is_plugin_enabled(user.id, "github")
