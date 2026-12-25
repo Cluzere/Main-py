@@ -41,14 +41,15 @@ def _private_key():
         from cryptography.hazmat.primitives import serialization
     except ImportError as exc:
         raise RuntimeError("Dependency cryptography belum terpasang.") from exc
-    raw = _env("GITHUB_APP_PRIVATE_KEY")
-    if not raw:
-        raw_b64 = _env("GITHUB_APP_PRIVATE_KEY_BASE64")
-        if raw_b64:
-            try:
-                raw = base64.b64decode(raw_b64, validate=True).decode("utf-8")
-            except Exception as exc:
-                raise RuntimeError("GITHUB_APP_PRIVATE_KEY_BASE64 tidak valid.") from exc
+    raw_b64 = _env("GITHUB_APP_PRIVATE_KEY_BASE64")
+    raw = ""
+    if raw_b64:
+        try:
+            raw = base64.b64decode(raw_b64, validate=True).decode("utf-8")
+        except Exception as exc:
+            raise RuntimeError("GITHUB_APP_PRIVATE_KEY_BASE64 tidak valid.") from exc
+    else:
+        raw = _env("GITHUB_APP_PRIVATE_KEY")
     raw = raw.replace("\\n", "\n")
     if not raw:
         raise RuntimeError("GITHUB_APP_PRIVATE_KEY atau GITHUB_APP_PRIVATE_KEY_BASE64 belum diatur.")
@@ -148,12 +149,19 @@ async def github_installation_info(discord_user_id: int) -> dict[str, Any] | Non
     return dict(value) if isinstance(value, dict) else None
 
 
+def _clear_user_token_cache(discord_user_id: int) -> None:
+    prefix = str(int(discord_user_id))
+    for key in list(_TOKEN_CACHE):
+        if key == prefix or key.startswith(prefix + ":"):
+            _TOKEN_CACHE.pop(key, None)
+
+
 async def disconnect_github(discord_user_id: int) -> bool:
     async with STORE_LOCK:
         data = await asyncio.to_thread(_load_store)
         removed = data.pop(str(int(discord_user_id)), None) is not None
         await asyncio.to_thread(_save_store, data)
-        _TOKEN_CACHE.pop(str(int(discord_user_id)), None)
+        _clear_user_token_cache(discord_user_id)
         return removed
 
 
@@ -193,7 +201,7 @@ async def _github_callback(request: web.Request) -> web.Response:
             data = await asyncio.to_thread(_load_store)
             data[user_id] = record
             await asyncio.to_thread(_save_store, data)
-        _TOKEN_CACHE.pop(user_id, None)
+        _clear_user_token_cache(int(user_id))
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError, RuntimeError):
         log.exception("GitHub App installation callback failed.")
         return web.Response(text="Clouzer gagal memverifikasi instalasi GitHub. Coba ulangi dari Discord.", status=502)
@@ -467,7 +475,7 @@ async def execute_github_tool(
         if not isinstance(data, dict) or data.get("type") != "file" or data.get("encoding") != "base64":
             raise RuntimeError("Path tidak menunjuk ke file teks biasa.")
         try:
-            content = base64.b64decode(str(data.get("content") or "").replace("\\n", ""), validate=True)
+            content = base64.b64decode(str(data.get("content") or "").replace("\n", ""), validate=True)
         except Exception as exc:
             raise RuntimeError("Konten file GitHub tidak valid.") from exc
         if len(content) > MAX_FILE_BYTES:
