@@ -1680,6 +1680,9 @@ class ViewStateStore:
                     "source_images": [],
                     "had_images": had_images,
                     "media_dropped": had_images,
+                    "response_text": str(raw.get("response_text") or "")[:200_000],
+                    "chunk_message_ids": [int(x) for x in (raw.get("chunk_message_ids") or []) if str(x).isdigit()][:100],
+                    "channel_id": int(raw.get("channel_id") or 0),
                     "compacted": True,
                     "ts": float(ts),
                 }))
