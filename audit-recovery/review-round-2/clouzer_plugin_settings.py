@@ -9,7 +9,7 @@ from pathlib import Path
 
 import discord
 
-from clouzer_github_app import create_github_install_url, disconnect_github, github_is_connected
+from clouzer_github_app import create_github_install_url, disconnect_github, github_installation_info, github_is_connected
 from clouzer_plugin_permissions import (
     get_plugin_policy,
     set_plugin_mode,
@@ -145,30 +145,48 @@ class PluginSettingsView(discord.ui.View):
         settings = await _user_settings(self.owner_id)
         selected = settings[self.selected]
         policy = selected["policy"]
-        embed = discord.Embed(
-            title="Plugin Settings",
-            description="Pengaturan koneksi, penggunaan, dan izin setiap plugin hanya berlaku untuk akun Discord kamu.",
-            color=discord.Color.orange(),
-        )
-        for plugin_id in CATALOG:
-            embed.add_field(name=CATALOG[plugin_id]["name"], value=_status_line(plugin_id, settings[plugin_id]), inline=False)
+        connected = bool(selected.get("connected"))
+        enabled = bool(selected.get("enabled", True))
+        mode = MODE_LABELS.get(policy.get("mode"), "Ask First")
         permission = self.permission_category
         decision = policy["permissions"].get(permission, "ask")
-        embed.add_field(
-            name=f"Detail · {CATALOG[self.selected]['name']}",
-            value=(
-                f"**Mode:** {MODE_LABELS[policy['mode']]}\n"
-                f"**{PERMISSION_LABELS[permission]}:** {DECISION_LABELS[decision]}\n"
-                "Ask First meminta persetujuan setiap pemanggilan. Allow All mengizinkan operasi yang aman "
-                "dalam cakupan provider. Perubahan data dan tindakan eksternal tetap meminta konfirmasi. "
-                "Manual memakai aturan per kategori."
-            ),
-            inline=False,
+        color = discord.Color.green() if connected and enabled else (
+            discord.Color.red() if not enabled else discord.Color.blurple()
         )
+        embed = discord.Embed(
+            title=f"PLUGINS  /  {CATALOG[self.selected]['name']}",
+            description=(
+                f"{CATALOG[self.selected]['description']}\n\n"
+                f"**Connection**  {'🟢 Connected' if connected else '🔴 Disconnected'}"
+                f"     **Usage**  {'🟢 Enabled' if enabled else '🔴 Disabled'}"
+            ),
+            color=color,
+        )
+        if self.selected == "github":
+            info = await github_installation_info(self.owner_id) if connected else None
+            account = (info or {}).get("account_login") or "Belum terhubung"
+            embed.add_field(name="GITHUB ACCOUNT",
+                            value=f"`{account}`\nRepository mengikuti pilihan saat instalasi GitHub App.",
+                            inline=False)
+            embed.add_field(name="ACCESS POLICY",
+                            value=(f"**Mode:** {mode}\n"
+                                   f"**Read:** {DECISION_LABELS[policy['permissions'].get('read', 'ask')]}\n"
+                                   f"**Write:** {DECISION_LABELS[policy['permissions'].get('write', 'ask')]}\n"
+                                   "**Safety:** setiap perubahan file/branch tetap meminta konfirmasi."),
+                            inline=False)
+            embed.add_field(name="CARA KERJA",
+                            value=("Baca repository sesuai mode izin. Untuk mengedit, Clouzer membuat branch kerja, "
+                                   "lalu meminta persetujuan sebelum membuat commit. Update file memakai SHA terbaru."),
+                            inline=False)
+        else:
+            embed.add_field(name="ACCESS POLICY",
+                            value=(f"**Mode:** {mode}\n**{PERMISSION_LABELS[permission]}:** {DECISION_LABELS[decision]}\n"
+                                   "Operasi yang mengubah data atau mengirim permintaan eksternal tetap perlu konfirmasi."),
+                            inline=False)
         self.mode_select.options = [
-            discord.SelectOption(label="Ask First", value="ask_first", description="Minta izin setiap pemanggilan", default=policy["mode"] == "ask_first"),
-            discord.SelectOption(label="Allow All", value="allow_all", description="Otomatis untuk operasi aman dalam cakupan provider", default=policy["mode"] == "allow_all"),
-            discord.SelectOption(label="Manual", value="manual", description="Atur izin tiap kategori sendiri", default=policy["mode"] == "manual"),
+            discord.SelectOption(label="Ask First", value="ask_first", description="Minta izin sebelum setiap pemanggilan", default=policy["mode"] == "ask_first"),
+            discord.SelectOption(label="Allow All", value="allow_all", description="Otomatis untuk operasi baca yang aman", default=policy["mode"] == "allow_all"),
+            discord.SelectOption(label="Manual", value="manual", description="Atur keputusan tiap kategori", default=policy["mode"] == "manual"),
         ]
         self.permission_category_select.options = [
             discord.SelectOption(label=label, value=key, default=key == permission)
@@ -178,12 +196,12 @@ class PluginSettingsView(discord.ui.View):
             discord.SelectOption(label=label, value=key, default=key == decision)
             for key, label in DECISION_LABELS.items()
         ]
-        self.enable_button.label = "Disable plugin" if selected.get("enabled", True) else "Enable plugin"
-        connected = bool(selected.get("connected"))
+        self.enable_button.label = "Disable" if enabled else "Enable"
+        self.enable_button.style = discord.ButtonStyle.danger if enabled else discord.ButtonStyle.success
         self.connect_button.disabled = self.selected != "github" or connected
         self.disconnect_button.disabled = self.selected != "github" or not connected
         self.enable_button.disabled = False
-        embed.set_footer(text="Status Connected/Disconnected terpisah dari Enabled/Disabled. Permission disimpan per Discord User ID.")
+        embed.set_footer(text="Pengaturan privat per akun Discord • Write selalu perlu konfirmasi • Panel kedaluwarsa dalam 15 menit")
         return embed
 
     async def refresh(self, interaction: discord.Interaction):
@@ -275,7 +293,7 @@ class PluginConnectButton(discord.ui.Button):
         link_view = discord.ui.View(timeout=300)
         link_view.add_item(discord.ui.Button(label="Install Clouzer on GitHub", style=discord.ButtonStyle.link, url=url))
         await interaction.response.send_message(
-            "Pilih akun atau organisasi GitHub, lalu pilih repository yang boleh diakses Clouzer. Akses dibatasi ke permission read-only.",
+            "Pilih akun/organisasi dan repository yang boleh diakses Clouzer. Clouzer dapat membaca dan menyiapkan perubahan sesuai permission App; setiap penulisan tetap meminta persetujuan eksplisit.",
             view=link_view,
             ephemeral=True,
         )
