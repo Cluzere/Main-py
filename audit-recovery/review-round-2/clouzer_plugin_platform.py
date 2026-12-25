@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import os
 import re
@@ -245,6 +246,14 @@ class PluginPlatform:
                 raise PluginPermissionError("ID plugin sudah dimiliki developer lain.")
             if existing and existing.get("review_status") == "approved" and not personal:
                 normalized["review_status"] = "pending"
+            if not existing:
+                owned = sum(1 for item in self._state["plugins"].values() if int(item.get("owner_id", -1)) == int(owner_id))
+                if owned >= MAX_PLUGINS_PER_USER:
+                    raise PluginPlatformError(f"Batas {MAX_PLUGINS_PER_USER} plugin per developer tercapai.")
+            if normalized["visibility"] == "public" and not existing:
+                public_count = sum(1 for item in self._state["plugins"].values() if item.get("visibility") == "public")
+                if public_count >= MAX_PUBLIC_PLUGINS:
+                    raise PluginPlatformError("Kapasitas katalog publik penuh.")
             self._state["plugins"][key] = normalized
             await asyncio.to_thread(self._save_sync)
             return copy.deepcopy(normalized)
@@ -313,13 +322,13 @@ class PluginPlatform:
         for plugin in plugins:
             for definition in plugin["tools"]:
                 # Namespaced names prevent collisions between unrelated publishers.
-                name = f"p_{plugin['id'][:12]}_{definition['name']}"[:64]
+                namespace = hashlib.sha256(plugin["id"].encode("utf-8")).hexdigest()[:10]
+                name = f"p_{namespace}_{definition['name']}"[:64]
                 tools.append({
                     "type": "function",
                     "name": name,
                     "description": f"[Plugin {plugin['name']}] {definition['description']}"[:1000],
                     "parameters": copy.deepcopy(definition["parameters"]),
-                    "strict": True,
                 })
         return tools
 
@@ -332,7 +341,8 @@ class PluginPlatform:
             raise PluginValidationError("Argumen tool harus berupa objek JSON.")
         for plugin in await self.list_installed(user_id):
             for definition in plugin["tools"]:
-                expected = f"p_{plugin['id'][:12]}_{definition['name']}"[:64]
+                namespace = hashlib.sha256(plugin["id"].encode("utf-8")).hexdigest()[:10]
+                expected = f"p_{namespace}_{definition['name']}"[:64]
                 if expected == tool_name:
                     validate_arguments(definition["parameters"], parsed)
                     return {
