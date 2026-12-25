@@ -5008,6 +5008,7 @@ class ClouzerBot(commands.Bot):
         file_generation: bool = False,
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
+        tool_choice: str | dict | None = None,
     ) -> tuple[str, list[dict]]:
         """GWM admission precedes quota consumption and provider concurrency."""
         _diag_loop = asyncio.get_running_loop()
@@ -5071,6 +5072,7 @@ class ClouzerBot(commands.Bot):
                             messages, target_msg, mode,
                             allow_tools=allow_tools, allow_image_tool=allow_image_tool, extra_input=extra_input,
                             additional_tools=additional_tools,
+                            tool_choice=tool_choice,
                             _diag_timing=attempt_diag,
                             file_generation=file_generation,
                             file_format=file_format,
@@ -5130,6 +5132,7 @@ class ClouzerBot(commands.Bot):
         file_generation: bool = False,
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
+        tool_choice: str | dict | None = None,
     ) -> tuple[str, list[dict]]:
         url = f"{XINGCHI_BASE_URL}/responses"
         headers = {
@@ -5250,7 +5253,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             "instructions": instructions,
             "input": input_items,
             "tools": tools if allow_tools else [],
-            "tool_choice": "auto" if allow_tools else "none",
+            "tool_choice": (tool_choice if tool_choice is not None else "auto") if allow_tools else "none",
             "reasoning": {"effort": effort},
             "max_output_tokens": max_tokens,
             "stream": True,
