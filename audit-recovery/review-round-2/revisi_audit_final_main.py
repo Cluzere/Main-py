@@ -45,7 +45,7 @@ from clouzer_file_creation import (
 from clouzer_box_oauth import start_box_oauth_server, box_api_request
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools, request_github_approval
-from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call
+from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call, is_plugin_enabled
 
 try:
     import py7zr
@@ -5838,7 +5838,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         turn_plugin_tools = []
                         if not requested_file_format and not allow_img_tool:
                             try:
-                                if await github_is_connected(user.id):
+                                if await github_is_connected(user.id) and await is_plugin_enabled(user.id, "github"):
                                     turn_plugin_tools = github_tools()
                             except Exception:
                                 logging.exception("[PLUGIN] GitHub availability check failed user_id=%s", user.id)
@@ -5979,6 +5979,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             github_args = json.loads(github_call.get("arguments") or "{}")
                             if not isinstance(github_args, dict):
                                 raise ValueError("Argumen GitHub harus berupa objek.")
+                            if not await is_plugin_enabled(user.id, "github"):
+                                raise PluginPolicyError("Plugin GitHub sedang dinonaktifkan.")
                             decision = await evaluate_plugin_call(
                                 user.id, "github", ["read"], requires_approval=False
                             )
