@@ -21,6 +21,8 @@ class FakeResponse:
         self.status = status
         self.headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "TEST-REQ"}
         self.content = FakeContent(raw if raw is not None else json.dumps(payload or {}).encode())
+    async def read(self):
+        return self.content.raw
 
 
 class PartialBodyResponse(FakeResponse):
