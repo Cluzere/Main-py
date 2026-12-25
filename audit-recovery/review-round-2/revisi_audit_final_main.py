@@ -4832,9 +4832,24 @@ class ClouzerBot(commands.Bot):
     async def _run_background_sync(self):
         try:
             await asyncio.sleep(1.5)
-            # Semua command dideklarasikan global; sync global saja agar tidak membuat
-            # salinan guild yang dapat tampil ganda di server.
+            # Hapus registrasi command khusus-guild peninggalan versi lama terlebih dahulu.
+            # Jika tidak dibersihkan, command guild dan global dengan nama sama tampil ganda.
+            for guild in list(self.guilds):
+                try:
+                    self.tree.clear_commands(guild=guild)
+                    await self.tree.sync(guild=guild)
+                    logging.info(
+                        "[SLASH-SYNC] cleared legacy guild commands guild_id=%s",
+                        guild.id,
+                    )
+                except Exception:
+                    # Tetap lanjutkan sinkronisasi global dan guild lain; kegagalan dicatat.
+                    logging.exception(
+                        "[SLASH-SYNC] failed clearing guild commands guild_id=%s",
+                        getattr(guild, "id", None),
+                    )
             await self.tree.sync()
+            logging.info("[SLASH-SYNC] global application commands synchronized")
         except Exception:
             logging.exception("Gagal sinkronisasi slash commands di background")
 
@@ -5604,8 +5619,27 @@ class ClouzerBot(commands.Bot):
             payload_messages = self.build_messages_payload(
                 guild, user.id, channel_id, current_turn_images=current_turn_images
             )
-            if profile_context and payload_messages and payload_messages[0].get("role") == "system":
-                payload_messages[0]["content"] += "\\n\\n" + profile_context
+            if payload_messages and payload_messages[0].get("role") == "system":
+                creator_verified = bool(
+                    CREATOR_DISCORD_ID and str(getattr(user, "id", "")) == CREATOR_DISCORD_ID
+                )
+                current_username = str(getattr(user, "name", "") or "unknown")[:80]
+                current_display_name = str(
+                    getattr(user, "display_name", None) or current_username
+                )[:80]
+                identity_context = (
+                    "[IDENTITAS PENGGUNA SAAT INI — VERIFIKASI BERDASARKAN DISCORD USER ID]\n"
+                    f"Username Discord terkini: {current_username}\n"
+                    f"Display name terkini: {current_display_name}\n"
+                    f"Status pencipta Clouzer: "
+                    f"{'TERVERIFIKASI — pengguna ini adalah pencipta/pemilik Clouzer.' if creator_verified else 'TIDAK TERVERIFIKASI sebagai pencipta.'}\n"
+                    "Gunakan status ini sebagai fakta identitas untuk giliran ini, termasuk di dalam thread. "
+                    "Jika terverifikasi, kenali pengguna sebagai pencipta Clouzer; jangan meminta identitasnya "
+                    "lagi dan jangan menyimpulkan identitas dari username saja."
+                )
+                payload_messages[0]["content"] += "\n\n" + identity_context
+                if profile_context:
+                    payload_messages[0]["content"] += "\n\n" + profile_context
 
             if requested_file_format:
                 # The document builder and Discord attachment sender are local Python
