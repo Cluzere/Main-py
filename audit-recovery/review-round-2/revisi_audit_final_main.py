@@ -5183,8 +5183,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             })
 
         if additional_tools:
-            if len(additional_tools) > 64:
-                raise RuntimeError("Jumlah plugin tools melewati batas keamanan (maksimal 64).")
+            if len(additional_tools) > 300:
+                raise RuntimeError("Jumlah plugin tools melewati batas keamanan (maksimal 300).")
             existing_names = {str(item.get("name")) for item in tools if isinstance(item, dict)}
             for extra_tool in additional_tools:
                 if not isinstance(extra_tool, dict) or extra_tool.get("type") != "function":
