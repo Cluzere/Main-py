@@ -651,7 +651,7 @@ async def execute_github_tool(
             raise ValueError("Clouzer hanya boleh menulis ke branch kerja, bukan default branch repository.")
         content, message = arguments.get("content"), arguments.get("message")
         if not isinstance(content, str) or not content or len(content.encode("utf-8")) > MAX_FILE_BYTES:
-            raise ValueError("Isi file wajib berupa teks UTF-8 maksimal 256 KB.")
+            raise ValueError("Isi file wajib berupa teks UTF-8 maksimal 20 MB.")
         if not isinstance(message, str) or not message.strip() or len(message) > 200 or any(ord(ch) < 32 for ch in message):
             raise ValueError("Pesan commit wajib diisi dan maksimal 200 karakter.")
         payload = {"message": message.strip(), "content": base64.b64encode(content.encode("utf-8")).decode("ascii"), "branch": branch}
