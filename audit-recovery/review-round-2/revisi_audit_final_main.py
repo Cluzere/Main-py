@@ -5266,9 +5266,9 @@ class ClouzerBot(commands.Bot):
         scope_key = self.get_scope_key(guild, user.id, channel_id)
         local_vision_images = merge_image_sources(image_data_urls)
         http_img_urls = [] if local_vision_images else merge_image_sources(llm_image_urls)
-        profile_context, profile_image_urls = await self.get_discord_profile_context(user)
-        if not local_vision_images:
-            http_img_urls = merge_image_sources(http_img_urls + profile_image_urls)
+        # Profil Discord hanya memberi konteks teks (username/display name/creator).
+        # Avatar/banner bukan lampiran pengguna dan tidak boleh otomatis dikirim ke vision.
+        profile_context, _profile_image_urls = await self.get_discord_profile_context(user)
         current_turn_images = select_vision_images(local_vision_images, http_img_urls)
 
         requested_file_format = detect_requested_file_format(clean_content)
@@ -5386,7 +5386,10 @@ class ClouzerBot(commands.Bot):
                 has_file_or_pdf=bool(additional_file_text),
                 has_image=bool(current_turn_images),
             ) and not requested_file_format
-            mode = guild_state["thread_modes"].get(str(target_channel.id), "fast")
+            # Mode adalah properti thread/channel, bukan milik user yang kebetulan
+            # menjalankan slash command. Semua anggota thread mengikuti mode yang sama.
+            mode_state = self.get_guild_state(guild, None, channel_id)
+            mode = mode_state["thread_modes"].get(str(channel_id), "fast")
             history_msgs = guild_state["messages"]
             turn_user_message: dict | None = None
 
@@ -6427,44 +6430,85 @@ async def handle_mode_command(interaction: discord.Interaction, mode: str, promp
         await interaction.response.send_message(get_permission_warning(interaction.guild), ephemeral=True)
         return
 
-    if prompt and prompt.strip():  # hanya yang benar-benar memanggil AI yang kena rate limit
+    clean_prompt = scrub_secrets(prompt).strip() if prompt and prompt.strip() else ""
+    if clean_prompt:
         allowed, wait = bot.rate_limiter.acquire("chat", interaction.user.id)
         if not allowed:
             await interaction.response.send_message(rate_limit_text(wait), ephemeral=True)
             return
-        prompt = scrub_secrets(prompt)  # echo prompt ke channel juga tidak boleh membawa secret
 
     await interaction.response.defer(thinking=True)
     mode_badge = "🧠 **[Full Thinking]**" if mode == "full" else "⚡ **[Fast Mode]**"
-    ch_id = getattr(interaction.channel, "id", 0)
-    guild_state = bot.get_guild_state(interaction.guild, interaction.user.id, ch_id)
     channel = interaction.channel
 
+    # Perintah dari channel teks membuat satu thread khusus. Mode disimpan pada
+    # scope thread bersama (user_id=0), sehingga semua pesan di thread mewarisi mode.
     if interaction.guild is not None and not isinstance(channel, discord.Thread) and isinstance(channel, discord.TextChannel):
         thread_title = f"Clouzer AI | {interaction.user.display_name}"[:100]
         try:
-            thread = await channel.create_thread(name=thread_title, type=discord.ChannelType.public_thread, auto_archive_duration=1440)
-            if thread.id not in guild_state["active_threads"]:
-                guild_state["active_threads"].append(thread.id)
-            bot.get_guild_state(interaction.guild, interaction.user.id, thread.id)["thread_modes"][str(thread.id)] = mode
-            await bot.save_memory()
-
-            await interaction.followup.send(f"{mode_badge} Thread baru dibuat: {thread.mention}")
-            if prompt and prompt.strip():
-                await thread.send(f"{mode_badge} **{interaction.user.display_name}:** {prompt.strip()}")
-                await bot.process_ai_turn(target_channel=thread, guild=interaction.guild, user=interaction.user, clean_content=prompt.strip(), image_data_urls=[])
+            thread = await channel.create_thread(
+                name=thread_title,
+                type=discord.ChannelType.public_thread,
+                auto_archive_duration=1440,
+            )
+        except Exception as exc:
+            logging.exception("[THREAD-MODE] gagal membuat thread mode=%s channel_id=%s", mode, channel.id)
+            await interaction.followup.send(
+                f"❌ Thread {mode.upper()} gagal dibuat ({type(exc).__name__}). Tidak ada mode yang diubah.",
+                ephemeral=True,
+            )
             return
+
+        parent_state = bot.get_guild_state(interaction.guild, interaction.user.id, channel.id)
+        if thread.id not in parent_state["active_threads"]:
+            parent_state["active_threads"].append(thread.id)
+        bot.get_guild_state(interaction.guild, None, thread.id)["thread_modes"][str(thread.id)] = mode
+        try:
+            await bot.save_memory()
         except Exception:
-            pass
+            logging.exception("[THREAD-MODE] gagal menyimpan mode thread_id=%s", thread.id)
+            await interaction.followup.send(
+                f"⚠️ Thread {thread.mention} sudah dibuat, tetapi mode belum berhasil disimpan. Coba jalankan perintah lagi di dalam thread.",
+                ephemeral=True,
+            )
+            return
 
-    guild_state["thread_modes"][str(channel.id)] = mode
-    await bot.save_memory()
+        await interaction.followup.send(f"{mode_badge} Thread dibuat: {thread.mention}. Lanjutkan chat di dalam thread tersebut.")
+        if clean_prompt:
+            await thread.send(f"{mode_badge} **{interaction.user.display_name}:** {clean_prompt}")
+            await bot.process_ai_turn(
+                target_channel=thread, guild=interaction.guild, user=interaction.user,
+                clean_content=clean_prompt, image_data_urls=[],
+            )
+        else:
+            await thread.send(
+                f"{mode_badge} **Mode {mode.upper()} aktif untuk seluruh percakapan di thread ini.**\n"
+                "Kirim pesan langsung di thread ini untuk mulai ngobrol. Tidak perlu menjalankan slash command lagi."
+            )
+        return
 
-    if prompt and prompt.strip():
-        await interaction.followup.send(f"{mode_badge} **{interaction.user.display_name}:** {prompt.strip()}")
-        await bot.process_ai_turn(target_channel=channel, guild=interaction.guild, user=interaction.user, clean_content=prompt.strip(), image_data_urls=[])
+    # Jika command dijalankan di thread, ubah mode thread itu; jika di channel
+    # (mis. DM), ubah mode scope tersebut. Tidak membuat thread bersarang.
+    mode_state = bot.get_guild_state(interaction.guild, None, channel.id)
+    mode_state["thread_modes"][str(channel.id)] = mode
+    try:
+        await bot.save_memory()
+    except Exception:
+        logging.exception("[THREAD-MODE] gagal menyimpan mode=%s channel_id=%s", mode, channel.id)
+        await interaction.followup.send("❌ Mode tidak diubah karena penyimpanan gagal.", ephemeral=True)
+        return
+
+    if clean_prompt:
+        await interaction.followup.send(f"{mode_badge} **{interaction.user.display_name}:** {clean_prompt}")
+        await bot.process_ai_turn(
+            target_channel=channel, guild=interaction.guild, user=interaction.user,
+            clean_content=clean_prompt, image_data_urls=[],
+        )
     else:
-        await interaction.followup.send(f"{mode_badge} Mode diubah ke **{mode.upper()}**.")
+        await interaction.followup.send(
+            f"{mode_badge} Mode **{mode.upper()}** aktif untuk percakapan di thread/channel ini. "
+            "Pesan berikutnya otomatis mengikuti mode tersebut."
+        )
 
 
 @bot.tree.command(name="fast", description="Chat dengan mode cepat (/fast)")
