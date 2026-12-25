@@ -30,7 +30,7 @@ _SCRIPT_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_MODULE_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_MODULE_DIR)
 from clouzer_workload import WorkloadManager, WorkloadQueueFull
-from clouzer_progress import SIMPLE_TEXT_FORMATS, file_generation_timeout_values, github_tool_progress_text
+from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
 from clouzer_file_creation import (
     detect_requested_file_format,
     create_document_file,
@@ -5033,7 +5033,7 @@ class ClouzerBot(commands.Bot):
         if extra_input:
             prompt_chars += sum(len(str(item)) for item in extra_input)
         lightweight_file_request = bool(
-            file_generation and str(file_format or "").lower().lstrip(".") in SIMPLE_TEXT_FORMATS
+            file_generation and is_lightweight_file_format(file_format)
         )
         heavy_ai = bool(
             (file_generation and not lightweight_file_request)
@@ -6231,7 +6231,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             # Keep CPU-heavy rendering and deep validation off Discord's gateway loop.
                             async with self.workload_manager.slot(
                                 "attachment",
-                                heavy=requested_file_format not in SIMPLE_TEXT_FORMATS,
+                                heavy=not is_lightweight_file_format(requested_file_format),
                             ):
                                 generated_bytes, generated_name, generated_mime = await asyncio.to_thread(
                                     create_document_file,
@@ -6388,7 +6388,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             # Keep the retry path off Discord's gateway loop as well.
                             async with self.workload_manager.slot(
                                 "attachment",
-                                heavy=requested_file_format not in SIMPLE_TEXT_FORMATS,
+                                heavy=not is_lightweight_file_format(requested_file_format),
                             ):
                                 generated_bytes, generated_name, generated_mime = await asyncio.to_thread(
                                     create_document_file,
