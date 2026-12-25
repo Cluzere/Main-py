@@ -3,6 +3,11 @@ from __future__ import annotations
 
 SIMPLE_TEXT_FORMATS = frozenset({"txt", "md", "csv", "json", "yaml", "xml", "html", "rtf"})
 
+def is_lightweight_file_format(format_name: str | None) -> bool:
+    """Whether a file format is cheap enough to bypass exclusive heavy-work slots."""
+    return str(format_name or "").lower().lstrip(".") in SIMPLE_TEXT_FORMATS
+
+
 _GITHUB_PROGRESS_LABELS = {
     "github_get_repository_tree": "Membaca struktur repository",
     "github_list_directory": "Membuka direktori repository",
