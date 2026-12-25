@@ -5836,12 +5836,42 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         function_calls = []
                     else:
                         turn_plugin_tools = []
+                        github_turn_status = "not_checked"
                         if not requested_file_format and not allow_img_tool:
                             try:
-                                if await github_is_connected(user.id) and await is_plugin_enabled(user.id, "github"):
+                                github_connected = await github_is_connected(user.id)
+                                github_enabled = await is_plugin_enabled(user.id, "github")
+                                if github_connected and github_enabled:
                                     turn_plugin_tools = github_tools()
+                                    github_turn_status = "connected_tools_loaded" if turn_plugin_tools else "connected_but_tool_catalog_empty"
+                                elif not github_connected:
+                                    github_turn_status = "discord_user_not_connected"
+                                else:
+                                    github_turn_status = "plugin_disabled"
+                                logging.info(
+                                    "[PLUGIN] GitHub turn status user_id=%s status=%s tool_count=%d",
+                                    user.id, github_turn_status, len(turn_plugin_tools),
+                                )
                             except Exception:
+                                github_turn_status = "status_check_error"
                                 logging.exception("[PLUGIN] GitHub availability check failed user_id=%s", user.id)
+                            payload_messages.append({
+                                "role": "system",
+                                "content": (
+                                    "STATUS INTEGRASI GITHUB UNTUK GILIRAN INI (SUMBER KEBENARAN): "
+                                    + github_turn_status + ". "
+                                    "Jika status connected_tools_loaded, gunakan tool GitHub yang tersedia untuk "
+                                    "membaca atau mengelola repository sesuai izin; jangan meminta username atau "
+                                    "link repo sebagai pengganti pemanggilan tool. "
+                                    "Jika discord_user_not_connected, jelaskan bahwa akun GitHub belum terhubung "
+                                    "ke akun Discord yang sedang meminta; arahkan pengguna ke /plugin > GitHub > "
+                                    "Hubungkan GitHub, lalu Perbarui status. Jangan mengklaim seluruh integrasi "
+                                    "GitHub Clouzer tidak tersedia. "
+                                    "Jika plugin_disabled, arahkan pengguna mengaktifkan plugin GitHub melalui /plugin. "
+                                    "Jika status_check_error atau connected_but_tool_catalog_empty, nyatakan status "
+                                    "integrasi gagal diverifikasi dan jangan mengarang akses atau hasil."
+                                ),
+                            })
                         reply_text, function_calls = await self.run_responses_ai(
                             payload_messages,
                             status_msg,
