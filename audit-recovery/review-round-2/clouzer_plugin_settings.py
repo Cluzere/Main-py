@@ -13,6 +13,12 @@ from pathlib import Path
 
 import discord
 
+from clouzer_github_oauth import (
+    create_github_authorization_url,
+    disconnect_github,
+    github_is_connected,
+)
+
 STATE_PATH = Path(os.getenv("PLUGIN_SETTINGS_FILE", Path(__file__).with_name("plugin_settings.json")))
 MAX_STATE_BYTES = 2 * 1024 * 1024
 CATALOG = {
@@ -66,7 +72,10 @@ async def _user_settings(user_id: int):
         for plugin_id in CATALOG:
             plugins.setdefault(plugin_id, {"enabled": True, "connected": False})
         await asyncio.to_thread(_save)
-        return json.loads(json.dumps(plugins))
+        snapshot = json.loads(json.dumps(plugins))
+    # GitHub connection is derived from the encrypted credential store, never a UI flag.
+    snapshot["github"]["connected"] = await github_is_connected(user_id)
+    return snapshot
 
 
 async def _set_enabled(user_id: int, plugin_id: str, enabled: bool):
@@ -106,6 +115,8 @@ class PluginSettingsView(discord.ui.View):
         embed = discord.Embed(title="Plugin Settings", description="Kelola koneksi dan izin penggunaan plugin Clouzer.", color=discord.Color.orange())
         for plugin_id in CATALOG:
             embed.add_field(name=CATALOG[plugin_id]["name"], value=_status_line(plugin_id, settings[plugin_id]), inline=False)
+        self.connect_button.disabled = bool(settings[self.selected].get("connected"))
+        self.disconnect_button.disabled = not bool(settings[self.selected].get("connected"))
         embed.set_footer(text="Status koneksi terpisah dari Enabled/Disabled. Pengaturan tersimpan per akun Discord.")
         return embed
 
@@ -142,7 +153,25 @@ class PluginConnectButton(discord.ui.Button):
         super().__init__(label="Connect", style=discord.ButtonStyle.success, row=1, disabled=True)
 
     async def callback(self, interaction: discord.Interaction):
-        await interaction.response.send_message("Alur OAuth untuk provider ini belum tersedia. Status koneksi tidak diubah.", ephemeral=True)
+        plugin_id = self.parent_view.selected
+        if plugin_id != "github":
+            await interaction.response.send_message(
+                "Connect untuk provider ini belum tersedia. Status tidak akan dibuat Connected sebelum OAuth provider aktif.",
+                ephemeral=True,
+            )
+            return
+        try:
+            url = await create_github_authorization_url(self.parent_view.owner_id)
+        except RuntimeError as exc:
+            await interaction.response.send_message(f"GitHub belum siap: {exc}", ephemeral=True)
+            return
+        link_view = discord.ui.View(timeout=300)
+        link_view.add_item(discord.ui.Button(label="Authorize GitHub", style=discord.ButtonStyle.link, url=url))
+        await interaction.response.send_message(
+            "Buka GitHub untuk memberi izin ke Clouzer. Jangan bagikan link otorisasi ini ke orang lain.",
+            view=link_view,
+            ephemeral=True,
+        )
 
 
 class PluginDisconnectButton(discord.ui.Button):
@@ -151,14 +180,25 @@ class PluginDisconnectButton(discord.ui.Button):
         super().__init__(label="Disconnect", style=discord.ButtonStyle.danger, row=1, disabled=True)
 
     async def callback(self, interaction: discord.Interaction):
-        await interaction.response.send_message("Tidak ada koneksi OAuth aktif yang dapat diputus dari panel ini.", ephemeral=True)
+        plugin_id = self.parent_view.selected
+        if plugin_id == "github":
+            await disconnect_github(self.parent_view.owner_id)
+            await self.parent_view.refresh(interaction)
+            return
+        await interaction.response.send_message(
+            "Disconnect untuk provider ini belum tersedia karena OAuth belum diaktifkan.",
+            ephemeral=True,
+        )
 
 
 # Attach controls after class definitions to keep the panel compact and provider-neutral.
 _original_init = PluginSettingsView.__init__
 def _view_init(self, owner_id: int, selected: str = "github"):
     _original_init(self, owner_id, selected)
-    self.add_item(PluginEnableButton(self))
-    self.add_item(PluginConnectButton(self))
-    self.add_item(PluginDisconnectButton(self))
+    self.enable_button = PluginEnableButton(self)
+    self.connect_button = PluginConnectButton(self)
+    self.disconnect_button = PluginDisconnectButton(self)
+    self.add_item(self.enable_button)
+    self.add_item(self.connect_button)
+    self.add_item(self.disconnect_button)
 PluginSettingsView.__init__ = _view_init
