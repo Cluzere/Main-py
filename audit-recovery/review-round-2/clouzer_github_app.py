@@ -320,24 +320,36 @@ def _require_github_shape(data: Any, expected: type, response: Any, operation: s
 
 
 async def _mint_installation_token(
-    installation_id: int, session: aiohttp.ClientSession, contents_permission: str = "read"
+    installation_id: int, session: aiohttp.ClientSession, contents_permission: str = "read",
+    extra_permissions: dict[str, str] | None = None,
 ) -> str:
     if contents_permission not in {"read", "write"}:
         raise ValueError("Permission Contents GitHub tidak valid.")
+    requested = {"contents": contents_permission, "metadata": "read"}
+    allowed_permissions = {"actions", "checks", "contents", "deployments", "issues", "pull_requests",
+                           "workflows", "administration", "statuses"}
+    for key, value in (extra_permissions or {}).items():
+        if key not in allowed_permissions or value not in {"read", "write"}:
+            raise ValueError("Profil permission GitHub tidak valid.")
+        requested[key] = value
     jwt = _jwt()
     async with session.post(
         f"{API}/app/installations/{int(installation_id)}/access_tokens",
         headers={**_headers(jwt), "Content-Type": "application/json"},
-        json={"permissions": {"contents": contents_permission, "metadata": "read"}},
+        json={"permissions": requested},
         timeout=aiohttp.ClientTimeout(total=15),
     ) as response:
         data = await response.json(content_type=None)
-        permissions = data.get("permissions") if isinstance(data, dict) else {}
-        granted = permissions.get("contents") if isinstance(permissions, dict) else None
+        granted = data.get("permissions") if isinstance(data, dict) else {}
         if response.status != 201 or not isinstance(data, dict) or not data.get("token"):
-            raise RuntimeError("GitHub gagal menerbitkan token. Periksa permission App dan instalasi repository.")
-        if granted not in {"read", "write"} or (contents_permission == "write" and granted != "write"):
-            raise RuntimeError("GitHub App belum memberikan Contents: Read & write pada instalasi ini.")
+            raise RuntimeError(
+                "GitHub gagal menerbitkan token. Pastikan GitHub App memiliki permission "
+                + ", ".join(f"{k}: {v}" for k, v in requested.items()) + " dan instalasi sudah diperbarui."
+            )
+        missing = [f"{k}: {v}" for k, v in requested.items()
+                   if not isinstance(granted, dict) or granted.get(k) not in ({"read", "write"} if v == "read" else {"write"})]
+        if missing:
+            raise RuntimeError("GitHub App belum memberikan permission instalasi: " + ", ".join(missing))
         return str(data["token"])
 
 
@@ -407,6 +419,26 @@ async def _installation_token(
 
 
 
+async def _installation_token_with_permissions(
+    discord_user_id: int, session: aiohttp.ClientSession, permissions: dict[str, str]
+) -> str:
+    profile = {"contents": "read", "metadata": "read", **permissions}
+    key = str(int(discord_user_id)) + ":profile:" + json.dumps(profile, sort_keys=True, separators=(",", ":"))
+    cached = _TOKEN_CACHE.get(key)
+    if cached and cached[1] > time.monotonic() + 60:
+        return cached[0]
+    info = await github_installation_info(discord_user_id)
+    if not info:
+        raise RuntimeError("GitHub belum terhubung untuk akun Discord ini.")
+    token = await _mint_installation_token(
+        int(info["installation_id"]), session,
+        contents_permission=profile.pop("contents"),
+        extra_permissions=profile,
+    )
+    _TOKEN_CACHE[key] = (token, time.monotonic() + 50 * 60)
+    return token
+
+
 class GitHubApprovalView(discord.ui.View):
     """One-shot, Discord-user-bound confirmation for a specific read operation."""
 
@@ -473,7 +505,7 @@ async def request_github_approval(
     return bool(view.approved)
 
 
-def github_tools() -> list[dict[str, Any]]:
+def _base_github_tools() -> list[dict[str, Any]]:
     def text_arg(description: str, maximum: int = 500) -> dict[str, Any]:
         return {"type": "string", "minLength": 1, "maxLength": maximum, "description": description}
     return [
@@ -501,9 +533,17 @@ def github_tools() -> list[dict[str, Any]]:
     ]
 
 
+def github_tools() -> list[dict[str, Any]]:
+    from clouzer_github_extended import extended_github_tools
+    return _base_github_tools() + extended_github_tools()
+
+
 async def execute_github_tool(
     discord_user_id: int, tool_name: str, arguments: dict[str, Any], session: aiohttp.ClientSession
 ) -> dict[str, Any]:
+    from clouzer_github_extended import is_extended_github_tool, execute_extended_github_tool
+    if is_extended_github_tool(tool_name):
+        return await execute_extended_github_tool(discord_user_id, tool_name, arguments, session)
     read_args = {
         "github_list_repositories": {"page"}, "github_get_repository": {"repository"},
         "github_list_branches": {"repository"}, "github_read_file": {"repository", "path", "ref"},
