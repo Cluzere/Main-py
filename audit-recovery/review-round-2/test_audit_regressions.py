@@ -162,7 +162,7 @@ class MemoryLoadRegressionTests(unittest.TestCase):
             handle.write(raw)
 
     def test_missing_file_starts_empty(self):
-        self.assertEqual(self.harness.load_memory(), {"guilds": {}})
+        self.assertEqual(self.harness.load_memory(), {"guilds": {}, "user_profiles": {}})
 
     def test_valid_current_format_loads(self):
         self.write(b'{"guilds":{"guild_1":{"messages":[]}}}')

@@ -24,7 +24,7 @@ class ClouzerIdentityPromptTests(unittest.TestCase):
         self.assertNotIn("clouzerd (username Discord pemilik bot)", PROMPT)
 
     def test_discord_profile_context_uses_current_names_and_profile_media(self):
-        self.assertIn('CREATOR_DISCORD_ID = os.getenv("CREATOR_DISCORD_ID"', SOURCE)
+        self.assertIn('CREATOR_DISCORD_ID = (os.getenv("CREATOR_DISCORD_ID") or', SOURCE)
         self.assertIn("async def get_discord_profile_context", SOURCE)
         self.assertIn("Username terkini:", SOURCE)
         self.assertIn("display_avatar", SOURCE)
