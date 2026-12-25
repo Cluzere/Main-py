@@ -90,12 +90,12 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         create_tool = next(tool for tool in tools if tool["name"] == "github_create_file")
         self.assertIn("branch", create_tool["parameters"]["required"])
 
-    async def test_write_tool_rejects_missing_sha_before_network_access(self):
+    async def test_write_tool_rejects_unknown_arguments_before_network_access(self):
         with self.assertRaises(ValueError):
             await app.execute_github_tool(
                 12345, "github_update_file",
                 {"repository": "owner/repo", "path": "README.md", "content": "new",
-                 "message": "update", "branch": "work"},
+                 "message": "update", "branch": "work", "sha": "a" * 40, "force": True},
                 None,
             )
 
