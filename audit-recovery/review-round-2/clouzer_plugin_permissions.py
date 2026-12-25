@@ -8,8 +8,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-POLICY_PATH = Path(os.getenv("PLUGIN_PERMISSION_FILE", Path(__file__).with_name("plugin_permissions.json")))
-SETTINGS_PATH = Path(os.getenv("PLUGIN_SETTINGS_FILE", Path(__file__).with_name("plugin_settings.json")))
+POLICY_PATH = Path(os.getenv("PLUGIN_PERMISSION_FILE") or (Path(os.getenv("HOME", str(Path.home()))) / "clouzer_plugin_permissions.json"))
+SETTINGS_PATH = Path(os.getenv("PLUGIN_SETTINGS_FILE") or (Path(os.getenv("HOME", str(Path.home()))) / "clouzer_plugin_settings.json"))
 MAX_POLICY_BYTES = 2 * 1024 * 1024
 MODES = {"ask_first", "allow_all", "manual"}
 PERMISSIONS = {"read", "write", "external_request"}
