@@ -1,0 +1,46 @@
+name: Plugin Platform Tests
+
+on:
+  pull_request:
+    paths:
+      - "audit-recovery/review-round-2/clouzer_plugin_platform.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_permissions.py"
+      - "audit-recovery/review-round-2/clouzer_github_app.py"
+      - "audit-recovery/review-round-2/clouzer_github_extended.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
+      - "audit-recovery/review-round-2/clouzer_box_oauth.py"
+      - "audit-recovery/review-round-2/revisi_audit_final_main.py"
+      - "audit-recovery/review-round-2/tests/**"
+      - "audit-recovery/review-round-2/GITHUB_APP_SETUP.md"
+      - "audit-recovery/review-round-2/GITHUB_OAUTH_SETUP.md"
+      - "audit-recovery/review-round-2/wispbyte.env.example"
+      - ".github/workflows/plugin-platform-tests.yml"
+  push:
+    branches:
+      - audit-recovery-gpt-2026-11-23
+    paths:
+      - "audit-recovery/review-round-2/clouzer_plugin_platform.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_permissions.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
+      - "audit-recovery/review-round-2/clouzer_github_app.py"
+      - "audit-recovery/review-round-2/clouzer_box_oauth.py"
+      - "audit-recovery/review-round-2/clouzer_github_extended.py"
+      - "audit-recovery/review-round-2/revisi_audit_final_main.py"
+      - "audit-recovery/review-round-2/tests/**"
+      - "audit-recovery/review-round-2/wispbyte.env.example"
+      - ".github/workflows/plugin-platform-tests.yml"
+
+jobs:
+  plugin-platform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: python -m pip install aiohttp cryptography discord.py
+      - name: Run plugin platform unit tests
+        run: python -m unittest discover -s audit-recovery/review-round-2/tests -p "test_clouzer_*.py" -v
+      - name: Compile plugin settings UI
+        run: python -m py_compile audit-recovery/review-round-2/clouzer_plugin_settings.py audit-recovery/review-round-2/clouzer_plugin_platform.py audit-recovery/review-round-2/clouzer_plugin_permissions.py audit-recovery/review-round-2/clouzer_github_app.py audit-recovery/review-round-2/clouzer_github_extended.py audit-recovery/review-round-2/clouzer_box_oauth.py audit-recovery/review-round-2/revisi_audit_final_main.py

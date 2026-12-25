@@ -1,0 +1,381 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import clouzer_github_app as app
+
+
+class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.old_store = app._store_path
+        self.old_pending = dict(app.PENDING)
+        self.old_cache = dict(app._TOKEN_CACHE)
+        app._store_path = lambda: Path(self.temp.name) / "installations.json"
+        app.PENDING.clear()
+        app._TOKEN_CACHE.clear()
+
+    async def asyncTearDown(self):
+        app._store_path = self.old_store
+        app.PENDING.clear()
+        app.PENDING.update(self.old_pending)
+        app._TOKEN_CACHE.clear()
+        app._TOKEN_CACHE.update(self.old_cache)
+        self.temp.cleanup()
+
+    async def test_install_url_binds_random_one_time_state_to_discord_user(self):
+        with patch.dict("os.environ", {
+            "GITHUB_APP_SLUG": "clouzer",
+            "GITHUB_APP_SETUP_URL": "https://bot.example.com/github/callback",
+        }), patch.object(app, "_private_key", return_value=object()):
+            url = await app.create_github_install_url(12345)
+        self.assertTrue(url.startswith("https://github.com/apps/clouzer/installations/new?state="))
+        state = url.split("state=", 1)[1]
+        self.assertIn(state, app.PENDING)
+        self.assertEqual(app.PENDING[state][0], "12345")
+
+    async def test_install_callback_consumes_state_and_binds_installation(self):
+        state = "one-time-state"
+        app.PENDING[state] = ("12345", __import__("time").monotonic())
+        class FakeResponse:
+            status = 200
+            async def json(self, content_type=None):
+                return {"account": {"id": 777, "login": "owner", "type": "User"}}
+        class FakeSession:
+            def get(self, *args, **kwargs):
+                return FakeContext(FakeResponse())
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+        request = type("Request", (), {
+            "query": {"state": state, "installation_id": "9001", "setup_action": "install"},
+            "app": {"http": FakeSession()},
+        })()
+        with patch.object(app, "_mint_installation_token", new=AsyncMock(return_value="short-token")) as mint_token, patch.object(app, "_jwt", return_value="app-jwt"):
+            response = await app._github_callback(request)
+        self.assertEqual(response.status, 200)
+        self.assertFalse(response.text.startswith("Callback"))
+        mint_token.assert_not_awaited()
+        self.assertEqual((await app.github_installation_info(12345))["installation_id"], 9001)
+        self.assertNotIn(state, app.PENDING)
+
+    async def test_persisted_connect_state_survives_process_restart(self):
+        import time
+        with patch.dict("os.environ", {
+            "GITHUB_APP_SLUG": "clouzer-ai",
+            "GITHUB_APP_SETUP_URL": "https://bot.example.com/github/callback",
+        }), patch.object(app, "_private_key", return_value=object()):
+            url = await app.create_github_install_url(12345)
+        state = url.split("state=", 1)[1]
+        app.PENDING.clear()  # Simulate a Wispbyte process restart before GitHub redirects.
+
+        class FakeResponse:
+            status = 200
+            async def json(self, content_type=None):
+                return {"account": {"id": 777, "login": "Cluzere", "type": "User"}}
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, *args, **kwargs): return FakeContext(FakeResponse())
+        request = type("Request", (), {
+            "query": {"state": state, "installation_id": "9001", "setup_action": "update"},
+            "app": {"http": FakeSession()},
+        })()
+        with patch.object(app, "_jwt", return_value="app-jwt"):
+            response = await app._github_callback(request)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await app.github_installation_info(12345))["account_login"], "Cluzere")
+        self.assertNotIn(state, app._load_pending_store())
+
+    async def test_expired_or_unknown_state_is_rejected(self):
+        request = type("Request", (), {
+            "query": {"state": "missing", "installation_id": "9001", "setup_action": "install"},
+            "app": {"http": object()},
+        })()
+        response = await app._github_callback(request)
+        self.assertEqual(response.status, 400)
+
+    async def test_disconnect_removes_only_selected_discord_user_mapping(self):
+        app._save_store({"123": {"installation_id": 1}, "456": {"installation_id": 2}})
+        self.assertTrue(await app.disconnect_github(123))
+        self.assertEqual((await app.github_installation_info(456))["installation_id"], 2)
+        self.assertIsNone(await app.github_installation_info(123))
+
+    async def test_read_and_write_github_tools_are_exposed(self):
+        tools = app.github_tools()
+        names = {tool["name"] for tool in tools}
+        self.assertEqual(len(tools), 59)
+        self.assertEqual(len(names), len(tools), "GitHub tool names must be unique")
+        self.assertTrue({
+            "github_list_repositories", "github_get_repository", "github_list_branches",
+            "github_read_file", "github_create_branch", "github_create_file", "github_update_file",
+            "github_get_repository_tree", "github_list_directory", "github_dispatch_workflow",
+            "github_list_workflow_runs", "github_wait_for_workflow_run",
+            "github_get_workflow_job_logs", "github_download_workflow_artifact",
+            "github_create_pull_request", "github_create_issue", "github_merge_pull_request",
+        }.issubset(names))
+        update_tool = next(tool for tool in tools if tool["name"] == "github_update_file")
+        self.assertIn("sha", update_tool["parameters"]["required"])
+        create_tool = next(tool for tool in tools if tool["name"] == "github_create_file")
+        self.assertIn("branch", create_tool["parameters"]["required"])
+
+    async def test_write_tool_rejects_unknown_arguments_before_network_access(self):
+        with self.assertRaises(ValueError):
+            await app.execute_github_tool(
+                12345, "github_update_file",
+                {"repository": "owner/repo", "path": "README.md", "content": "new",
+                 "message": "update", "branch": "work", "sha": "a" * 40, "force": True},
+                None,
+            )
+
+
+    async def test_github_tool_rejects_unknown_arguments_before_network_access(self):
+        with self.assertRaises(ValueError):
+            await app.execute_github_tool(
+                12345, "github_list_repositories", {"page": 1, "delete_all": True}, None
+            )
+
+    async def test_github_tool_rejects_unknown_tool_before_network_access(self):
+        with self.assertRaises(ValueError):
+            await app.execute_github_tool(12345, "github_delete_repository", {}, None)
+
+
+
+    async def test_expired_state_is_rejected_and_consumed(self):
+        import time
+        state = "expired-state"
+        app.PENDING[state] = ("12345", time.monotonic() - 601)
+        request = type("Request", (), {
+            "query": {"state": state, "installation_id": "9001", "setup_action": "install"},
+            "app": {"http": object()},
+        })()
+        response = await app._github_callback(request)
+        self.assertEqual(response.status, 400)
+        self.assertNotIn(state, app.PENDING)
+
+    async def test_callback_rejects_invalid_installation_parameters(self):
+        for query in (
+            {"state": "x", "installation_id": "../1", "setup_action": "install"},
+            {"state": "x", "installation_id": "1", "setup_action": "delete"},
+            {"state": "", "installation_id": "1", "setup_action": "install"},
+        ):
+            request = type("Request", (), {"query": query, "app": {"http": object()}})()
+            response = await app._github_callback(request)
+            self.assertEqual(response.status, 400)
+
+    async def test_store_path_is_explicit_and_stable_when_configured(self):
+        configured = str(Path(self.temp.name) / "persistent" / "github-installations.json")
+        with patch.object(app, "_store_path", self.old_store), patch.dict(
+            "os.environ", {"GITHUB_APP_INSTALLATIONS_FILE": configured}
+        ):
+            self.assertEqual(app._store_path(), Path(configured).resolve())
+
+    async def test_corrupt_installation_store_fails_closed(self):
+        path = app._store_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"not-a-discord-id":{"installation_id":1}}', encoding="utf-8")
+        self.assertFalse(await app.github_is_connected(12345))
+
+
+    async def test_update_file_accepts_github_http_200_and_returns_updated(self):
+        class FakeContent:
+            def __init__(self, raw): self.raw = raw
+            async def read(self, limit):
+                return self.raw
+
+        class FakeResponse:
+            def __init__(self, status, payload):
+                self.status = status
+                self.content = FakeContent(__import__("json").dumps(payload).encode("utf-8"))
+
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def __init__(self):
+                self.put_args = None
+            def get(self, *args, **kwargs):
+                return FakeContext(FakeResponse(200, {"default_branch": "main"}))
+            def put(self, url, **kwargs):
+                self.put_args = (url, kwargs)
+                return FakeContext(FakeResponse(200, {
+                    "commit": {"sha": "b" * 40},
+                    "content": {"sha": "c" * 40, "html_url": "https://github.com/owner/repo/blob/work/README.md"},
+                }))
+
+        session = FakeSession()
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+            result = await app.execute_github_tool(
+                12345, "github_update_file",
+                {"repository": "owner/repo", "path": "README.md", "content": "edited",
+                 "message": "Update README", "branch": "work", "sha": "a" * 40},
+                session,
+            )
+        self.assertEqual(result["operation"], "updated")
+        self.assertEqual(result["commit_sha"], "b" * 40)
+        self.assertEqual(result["content_sha"], "c" * 40)
+        self.assertEqual(session.put_args[1]["json"]["branch"], "work")
+        self.assertEqual(session.put_args[1]["json"]["sha"], "a" * 40)
+
+
+    async def test_list_repositories_does_not_require_repository_name(self):
+        class FakeContent:
+            def __init__(self, raw): self.raw = raw
+            async def read(self, limit): return self.raw
+
+        class FakeResponse:
+            def __init__(self, status, payload):
+                self.status = status
+                self.content = FakeContent(__import__("json").dumps(payload).encode("utf-8"))
+
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def __init__(self): self.requested = None
+            def get(self, url, **kwargs):
+                self.requested = (url, kwargs)
+                return FakeContext(FakeResponse(200, {
+                    "repositories": [
+                        {"full_name": "Cluzere/Main-py", "private": True, "default_branch": "main"}
+                    ]
+                }))
+
+        session = FakeSession()
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+            result = await app.execute_github_tool(12345, "github_list_repositories", {"page": 1}, session)
+
+        self.assertEqual(session.requested[0], app.API + "/installation/repositories?per_page=100&page=1")
+        self.assertEqual(result["repositories"][0]["full_name"], "Cluzere/Main-py")
+
+
+    async def test_non_json_github_response_reports_safe_diagnostics(self):
+        class Response:
+            status = 200
+            headers = {"Content-Type": "text/html; charset=utf-8", "X-GitHub-Request-Id": "ABC123"}
+        with self.assertRaisesRegex(RuntimeError, "content-type=text/html"):
+            app._parse_github_json(b"<html>proxy error</html>", Response(), "github_list_repositories")
+        with self.assertRaisesRegex(RuntimeError, "request_id=ABC123"):
+            app._parse_github_json(b"<html>proxy error</html>", Response(), "github_list_repositories")
+
+    async def test_repository_list_rejects_unexpected_response_schema(self):
+        class FakeContent:
+            async def read(self, limit):
+                return b'{"items":[]}'
+        class FakeResponse:
+            status = 200
+            headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "REQ-SCHEMA"}
+            content = FakeContent()
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, *args, **kwargs): return FakeContext()
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+            with self.assertRaisesRegex(RuntimeError, "request_id=REQ-SCHEMA"):
+                await app.execute_github_tool(12345, "github_list_repositories", {"page": 1}, FakeSession())
+
+    async def test_verify_connection_checks_live_installation_repository_endpoint(self):
+        import json
+        class FakeContent:
+            async def read(self, limit):
+                return json.dumps({"total_count": 3, "repositories": [{"full_name": "owner/repo"}]}).encode()
+        class FakeResponse:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            content = FakeContent()
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, url, **kwargs):
+                self.url = url
+                return FakeContext()
+        session = FakeSession()
+        class SessionFactory:
+            def __init__(self): return None
+            async def __aenter__(self): return session
+            async def __aexit__(self, *args): return False
+        with patch.object(app, "github_installation_info", new=AsyncMock(return_value={
+            "installation_id": 9001, "account_login": "owner"
+        })), patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")), patch.object(
+            app.aiohttp, "ClientSession", return_value=SessionFactory()
+        ):
+            result = await app.verify_github_connection(12345)
+        self.assertTrue(result["connected"])
+        self.assertEqual(result["account_login"], "owner")
+        self.assertEqual(result["repository_count"], 3)
+        self.assertEqual(session.url, app.API + "/installation/repositories?per_page=1&page=1")
+
+    async def test_verify_connection_reports_revoked_or_unavailable_installation(self):
+        class FakeContent:
+            async def read(self, limit): return b'{"message":"Bad credentials"}'
+        class FakeResponse:
+            status = 401
+            headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "REQ-401"}
+            content = FakeContent()
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, *args, **kwargs): return FakeContext()
+        class SessionFactory:
+            async def __aenter__(self): return FakeSession()
+            async def __aexit__(self, *args): return False
+        with patch.object(app, "github_installation_info", new=AsyncMock(return_value={
+            "installation_id": 9001, "account_login": "owner"
+        })), patch.object(app, "_installation_token", new=AsyncMock(return_value="stale-token")), patch.object(
+            app.aiohttp, "ClientSession", return_value=SessionFactory()
+        ):
+            result = await app.verify_github_connection(12345)
+        self.assertFalse(result["connected"])
+        self.assertEqual(result["status"], "verification_failed")
+        self.assertEqual(result["request_id"], "REQ-401")
+
+
+    async def test_workflow_file_update_requests_workflows_permission_with_leading_slash(self):
+        import json
+        class FakeContent:
+            def __init__(self, payload): self.raw = json.dumps(payload).encode()
+            async def read(self, limit): return self.raw
+        class FakeResponse:
+            def __init__(self, status, payload):
+                self.status = status
+                self.headers = {"Content-Type": "application/json"}
+                self.content = FakeContent(payload)
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+        class FakeSession:
+            def get(self, *args, **kwargs):
+                return FakeContext(FakeResponse(200, {"default_branch": "main"}))
+            def put(self, *args, **kwargs):
+                return FakeContext(FakeResponse(200, {
+                    "commit": {"sha": "b" * 40},
+                    "content": {"sha": "c" * 40, "html_url": "https://github.com/owner/repo/blob/work/.github/workflows/ci.yml"},
+                }))
+        with patch.object(app, "_installation_token_with_permissions", new=AsyncMock(return_value="token")) as mint:
+            await app.execute_github_tool(
+                12345, "github_update_file",
+                {"repository": "owner/repo", "path": "/.github/workflows/ci.yml",
+                 "content": "name: CI", "message": "Update workflow",
+                 "branch": "work", "sha": "a" * 40},
+                FakeSession(),
+            )
+        self.assertEqual(mint.await_args.args[2]["contents"], "write")
+        self.assertEqual(mint.await_args.args[2]["workflows"], "write")
+
+
+if __name__ == "__main__":
+    unittest.main()

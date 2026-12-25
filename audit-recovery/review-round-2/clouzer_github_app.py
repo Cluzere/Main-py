@@ -1,0 +1,757 @@
+"""GitHub App installation integration for Clouzer.
+
+Uses one Clouzer-owned GitHub App. Installation IDs are mapped to Discord user IDs;
+short-lived installation tokens are minted on demand and never persisted.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import logging
+import os
+import re
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import aiohttp
+import discord
+from aiohttp import web
+
+log = logging.getLogger("clouzer.github_app")
+API = "https://api.github.com"
+PENDING: dict[str, tuple[str, float]] = {}
+PENDING_LOCK = asyncio.Lock()
+STORE_LOCK = asyncio.Lock()
+_TOKEN_CACHE: dict[str, tuple[str, float]] = {}
+_REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+MAX_FILE_BYTES = 256 * 1024
+MAX_RESPONSE_BYTES = 1024 * 1024
+
+
+def _env(name: str) -> str:
+    return (os.getenv(name) or "").strip()
+
+
+def _private_key():
+    try:
+        from cryptography.hazmat.primitives import serialization
+    except ImportError as exc:
+        raise RuntimeError("Dependency cryptography belum terpasang.") from exc
+    raw_b64 = _env("GITHUB_APP_PRIVATE_KEY_BASE64")
+    raw = ""
+    if raw_b64:
+        try:
+            raw = base64.b64decode(raw_b64, validate=True).decode("utf-8")
+        except Exception as exc:
+            raise RuntimeError("GITHUB_APP_PRIVATE_KEY_BASE64 tidak valid.") from exc
+    else:
+        raw = _env("GITHUB_APP_PRIVATE_KEY")
+    raw = raw.replace("\\n", "\n")
+    if not raw:
+        raise RuntimeError("GITHUB_APP_PRIVATE_KEY atau GITHUB_APP_PRIVATE_KEY_BASE64 belum diatur.")
+    try:
+        return serialization.load_pem_private_key(raw.encode("utf-8"), password=None)
+    except Exception as exc:
+        raise RuntimeError("Private key GitHub App tidak valid.") from exc
+
+
+def _jwt() -> str:
+    try:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+    except ImportError as exc:
+        raise RuntimeError("Dependency cryptography belum terpasang.") from exc
+    app_id = _env("GITHUB_APP_ID")
+    if not app_id.isdigit():
+        raise RuntimeError("GITHUB_APP_ID belum diatur atau tidak valid.")
+    now = int(time.time())
+    header = {"alg": "RS256", "typ": "JWT"}
+    payload = {"iat": now - 30, "exp": now + 8 * 60, "iss": app_id}
+    encode = lambda value: base64.urlsafe_b64encode(
+        json.dumps(value, separators=(",", ":")).encode("utf-8")
+    ).rstrip(b"=").decode("ascii")
+    unsigned = encode(header) + "." + encode(payload)
+    signature = _private_key().sign(unsigned.encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+    return unsigned + "." + base64.urlsafe_b64encode(signature).rstrip(b"=").decode("ascii")
+
+
+def _store_path() -> Path:
+    return Path(_env("GITHUB_APP_INSTALLATIONS_FILE") or "github_app_installations.json").expanduser().resolve()
+
+
+def _pending_path() -> Path:
+    configured = _env("GITHUB_APP_PENDING_FILE")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return _store_path().with_name("github_app_pending.json")
+
+
+def _load_pending_store() -> dict[str, dict[str, Any]]:
+    path = _pending_path()
+    if not path.exists():
+        return {}
+    if path.stat().st_size > 512 * 1024:
+        raise RuntimeError("Database sesi Connect GitHub melewati batas ukuran.")
+    with path.open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise RuntimeError("Database sesi Connect GitHub rusak.")
+    valid = {}
+    for state, record in data.items():
+        if (isinstance(state, str) and isinstance(record, dict)
+                and str(record.get("discord_user_id", "")).isdigit()
+                and isinstance(record.get("created_at"), (int, float))):
+            valid[state] = record
+    return valid
+
+
+def _save_pending_store(data: dict[str, dict[str, Any]]) -> None:
+    path = _pending_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    finally:
+        try:
+            if os.path.exists(temp):
+                os.unlink(temp)
+        except OSError:
+            pass
+
+
+def _load_store() -> dict[str, Any]:
+    path = _store_path()
+    if not path.exists():
+        return {}
+    if path.stat().st_size > 2 * 1024 * 1024:
+        raise RuntimeError("Database instalasi GitHub App melewati batas ukuran.")
+    with path.open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict) or any(not str(k).isdigit() or not isinstance(v, dict) for k, v in data.items()):
+        raise RuntimeError("Database instalasi GitHub App rusak; akses ditolak.")
+    return data
+
+
+def _save_store(data: dict[str, Any]) -> None:
+    path = _store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    finally:
+        try:
+            if os.path.exists(temp):
+                os.unlink(temp)
+        except OSError:
+            pass
+
+
+async def create_github_install_url(discord_user_id: int) -> str:
+    slug = _env("GITHUB_APP_SLUG")
+    callback = _env("GITHUB_APP_SETUP_URL")
+    if not slug or not re.fullmatch(r"[A-Za-z0-9-]{1,39}", slug):
+        raise RuntimeError("GITHUB_APP_SLUG belum dikonfigurasi.")
+    if not callback.startswith("https://") or not callback.endswith("/github/callback"):
+        raise RuntimeError("GITHUB_APP_SETUP_URL harus HTTPS dan berakhir /github/callback.")
+    _private_key()  # Fail before redirect if App credentials are not ready.
+    state = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
+    async with PENDING_LOCK:
+        now_mono = time.monotonic()
+        for key, (_, created) in list(PENDING.items()):
+            if now_mono - created > 600:
+                PENDING.pop(key, None)
+        pending_store = await asyncio.to_thread(_load_pending_store)
+        now_wall = time.time()
+        pending_store = {
+            key: value for key, value in pending_store.items()
+            if now_wall - float(value.get("created_at", 0)) <= 600
+        }
+        if len(pending_store) >= 500:
+            raise RuntimeError("Terlalu banyak sesi Connect GitHub yang aktif.")
+        pending_store[state] = {
+            "discord_user_id": str(int(discord_user_id)),
+            "created_at": now_wall,
+        }
+        await asyncio.to_thread(_save_pending_store, pending_store)
+        PENDING[state] = (str(int(discord_user_id)), now_mono)
+    return f"https://github.com/apps/{slug}/installations/new?state={quote(state)}"
+
+
+async def github_is_connected(discord_user_id: int) -> bool:
+    try:
+        return str(int(discord_user_id)) in _load_store()
+    except Exception:
+        log.exception("Unable to read GitHub App installation state.")
+        return False
+
+
+async def github_installation_info(discord_user_id: int) -> dict[str, Any] | None:
+    data = await asyncio.to_thread(_load_store)
+    value = data.get(str(int(discord_user_id)))
+    return dict(value) if isinstance(value, dict) else None
+
+
+def _clear_user_token_cache(discord_user_id: int) -> None:
+    prefix = str(int(discord_user_id))
+    for key in list(_TOKEN_CACHE):
+        if key == prefix or key.startswith(prefix + ":"):
+            _TOKEN_CACHE.pop(key, None)
+
+
+async def disconnect_github(discord_user_id: int) -> bool:
+    async with STORE_LOCK:
+        data = await asyncio.to_thread(_load_store)
+        removed = data.pop(str(int(discord_user_id)), None) is not None
+        await asyncio.to_thread(_save_store, data)
+        _clear_user_token_cache(discord_user_id)
+        return removed
+
+
+async def _github_callback(request: web.Request) -> web.Response:
+    state = request.query.get("state", "")
+    installation_id = request.query.get("installation_id", "")
+    setup_action = request.query.get("setup_action", "")
+    if not state or not installation_id.isdigit() or len(installation_id) > 20 or setup_action not in {"install", "update"}:
+        return web.Response(text="Callback instalasi GitHub tidak lengkap.", status=400)
+    async with PENDING_LOCK:
+        pending_store = await asyncio.to_thread(_load_pending_store)
+        persisted = pending_store.pop(state, None)
+        if persisted is not None:
+            await asyncio.to_thread(_save_pending_store, pending_store)
+            created_at = float(persisted.get("created_at", 0))
+            pending_user_id = str(persisted.get("discord_user_id", ""))
+            pending = (pending_user_id, time.monotonic()) if time.time() - created_at <= 600 and pending_user_id.isdigit() else None
+        else:
+            # Backward compatibility for an in-flight session created before this release.
+            pending = PENDING.pop(state, None)
+            if pending and time.monotonic() - pending[1] > 600:
+                pending = None
+    if not pending:
+        return web.Response(text="Sesi Connect GitHub tidak valid atau kedaluwarsa. Buka /plugin, tekan Hubungkan GitHub, lalu selesaikan halaman GitHub.", status=400)
+    PENDING.pop(state, None)
+    user_id = pending[0]
+    try:
+        # The App-authenticated installation lookup below verifies the installation.
+        # Do not mint an unused installation token during the browser callback.
+        async with request.app["http"].get(
+            f"{API}/app/installations/{int(installation_id)}",
+            headers=_headers(_jwt()),
+            timeout=aiohttp.ClientTimeout(total=15),
+        ) as response:
+            info = await response.json(content_type=None)
+            if response.status != 200 or not isinstance(info, dict):
+                return web.Response(text="Instalasi GitHub tidak dapat diverifikasi.", status=502)
+        account = info.get("account") or {}
+        record = {
+            "installation_id": int(installation_id),
+            "account_id": int(account.get("id") or 0),
+            "account_login": str(account.get("login") or "")[:100],
+            "account_type": str(account.get("type") or "")[:30],
+            "connected_at": int(time.time()),
+        }
+        if not record["account_id"] or not record["account_login"]:
+            return web.Response(text="Identitas pemilik instalasi GitHub tidak valid.", status=502)
+        async with STORE_LOCK:
+            data = await asyncio.to_thread(_load_store)
+            data[user_id] = record
+            await asyncio.to_thread(_save_store, data)
+        _clear_user_token_cache(int(user_id))
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError, RuntimeError):
+        log.exception("GitHub App installation callback failed.")
+        return web.Response(text="Clouzer gagal memverifikasi instalasi GitHub. Coba ulangi dari Discord.", status=502)
+    return web.Response(
+        text="GitHub berhasil terhubung ke Clouzer. Kamu bisa kembali ke Discord.",
+        content_type="text/plain",
+    )
+
+
+def _headers(token: str) -> dict[str, str]:
+    return {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "Clouzer-Discord-Bot",
+    }
+
+
+def _github_request_id(response: Any) -> str:
+    headers = getattr(response, "headers", {}) or {}
+    return str(headers.get("X-GitHub-Request-Id") or headers.get("x-github-request-id") or "unavailable")[:80]
+
+
+def _parse_github_json(raw: bytes, response: Any, operation: str) -> Any:
+    content_type = str((getattr(response, "headers", {}) or {}).get("Content-Type", "unknown"))[:100]
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise RuntimeError(
+            f"GitHub mengirim respons non-JSON untuk {operation} "
+            f"(HTTP {getattr(response, 'status', 'unknown')}; "
+            f"content-type={content_type}; request_id={_github_request_id(response)}; "
+            f"bytes={len(raw)})."
+        ) from exc
+
+
+def _require_github_shape(data: Any, expected: type, response: Any, operation: str) -> Any:
+    if not isinstance(data, expected):
+        actual = type(data).__name__
+        raise RuntimeError(
+            f"Struktur respons GitHub tidak sesuai untuk {operation} "
+            f"(expected={expected.__name__}; actual={actual}; "
+            f"HTTP={getattr(response, 'status', 'unknown')}; "
+            f"request_id={_github_request_id(response)})."
+        )
+    return data
+
+
+async def _mint_installation_token(
+    installation_id: int, session: aiohttp.ClientSession, contents_permission: str = "read",
+    extra_permissions: dict[str, str] | None = None,
+) -> str:
+    if contents_permission not in {"read", "write"}:
+        raise ValueError("Permission Contents GitHub tidak valid.")
+    requested = {"contents": contents_permission, "metadata": "read"}
+    allowed_permissions = {"actions", "checks", "contents", "deployments", "issues", "pull_requests",
+                           "workflows", "administration", "statuses", "metadata"}
+    for key, value in (extra_permissions or {}).items():
+        if key not in allowed_permissions or value not in {"read", "write"}:
+            raise ValueError("Profil permission GitHub tidak valid.")
+        requested[key] = value
+    jwt = _jwt()
+    async with session.post(
+        f"{API}/app/installations/{int(installation_id)}/access_tokens",
+        headers={**_headers(jwt), "Content-Type": "application/json"},
+        json={"permissions": requested},
+        timeout=aiohttp.ClientTimeout(total=15),
+    ) as response:
+        data = await response.json(content_type=None)
+        granted = data.get("permissions") if isinstance(data, dict) else {}
+        if response.status != 201 or not isinstance(data, dict) or not data.get("token"):
+            raise RuntimeError(
+                "GitHub gagal menerbitkan token. Pastikan GitHub App memiliki permission "
+                + ", ".join(f"{k}: {v}" for k, v in requested.items()) + " dan instalasi sudah diperbarui."
+            )
+        missing = [f"{k}: {v}" for k, v in requested.items()
+                   if not isinstance(granted, dict) or granted.get(k) not in ({"read", "write"} if v == "read" else {"write"})]
+        if missing:
+            raise RuntimeError("GitHub App belum memberikan permission instalasi: " + ", ".join(missing))
+        return str(data["token"])
+
+
+async def verify_github_connection(discord_user_id: int) -> dict[str, Any]:
+    """Verify the mapped installation with a fresh installation-scoped API request."""
+    info = await github_installation_info(discord_user_id)
+    if not info:
+        return {"status": "not_connected", "connected": False}
+    try:
+        async with aiohttp.ClientSession() as session:
+            token = await _installation_token(discord_user_id, session, "read")
+            async with session.get(
+                f"{API}/installation/repositories?per_page=1&page=1",
+                headers=_headers(token),
+                timeout=aiohttp.ClientTimeout(total=15),
+                allow_redirects=False,
+            ) as response:
+                raw = await response.content.read(64 * 1024 + 1)
+                if len(raw) > 64 * 1024:
+                    raise RuntimeError("Respons verifikasi GitHub melewati batas ukuran.")
+                if response.status != 200:
+                    _clear_user_token_cache(discord_user_id)
+                    return {
+                        "status": "verification_failed",
+                        "connected": False,
+                        "reason": f"GitHub API HTTP {response.status}",
+                        "request_id": _github_request_id(response),
+                    }
+                data = _parse_github_json(raw, response, "verifikasi koneksi")
+                _require_github_shape(data, dict, response, "verifikasi koneksi")
+                repositories = data.get("repositories")
+                if not isinstance(repositories, list):
+                    raise RuntimeError(
+                        "Struktur verifikasi GitHub tidak sesuai "
+                        f"(request_id={_github_request_id(response)})."
+                    )
+        return {
+            "status": "connected",
+            "connected": True,
+            "account_login": str(info.get("account_login") or ""),
+            "repository_count": data.get("total_count") if isinstance(data.get("total_count"), int) else None,
+        }
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, RuntimeError) as exc:
+        return {
+            "status": "verification_failed",
+            "connected": False,
+            "reason": str(exc)[:240],
+        }
+
+
+async def _installation_token(
+    discord_user_id: int, session: aiohttp.ClientSession, contents_permission: str = "read"
+) -> str:
+    user_key = str(int(discord_user_id))
+    cache_key = user_key + ":" + contents_permission
+    cached = _TOKEN_CACHE.get(cache_key)
+    if cached and cached[1] > time.monotonic() + 60:
+        return cached[0]
+    info = await github_installation_info(discord_user_id)
+    if not info:
+        raise RuntimeError("GitHub belum terhubung untuk akun Discord ini.")
+    token = await _mint_installation_token(
+        int(info["installation_id"]), session, contents_permission=contents_permission
+    )
+    _TOKEN_CACHE[cache_key] = (token, time.monotonic() + 50 * 60)
+    return token
+
+
+
+async def _installation_token_with_permissions(
+    discord_user_id: int, session: aiohttp.ClientSession, permissions: dict[str, str]
+) -> str:
+    profile = {"contents": "read", "metadata": "read", **permissions}
+    key = str(int(discord_user_id)) + ":profile:" + json.dumps(profile, sort_keys=True, separators=(",", ":"))
+    cached = _TOKEN_CACHE.get(key)
+    if cached and cached[1] > time.monotonic() + 60:
+        return cached[0]
+    info = await github_installation_info(discord_user_id)
+    if not info:
+        raise RuntimeError("GitHub belum terhubung untuk akun Discord ini.")
+    token = await _mint_installation_token(
+        int(info["installation_id"]), session,
+        contents_permission=profile.pop("contents"),
+        extra_permissions=profile,
+    )
+    _TOKEN_CACHE[key] = (token, time.monotonic() + 50 * 60)
+    return token
+
+
+class GitHubApprovalView(discord.ui.View):
+    """One-shot, Discord-user-bound confirmation for a specific read operation."""
+
+    def __init__(self, owner_id: int):
+        super().__init__(timeout=90)
+        self.owner_id = int(owner_id)
+        self.approved = False
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if int(interaction.user.id) != self.owner_id:
+            await interaction.response.send_message("Persetujuan ini bukan milik akun Discord kamu.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Izinkan sekali", style=discord.ButtonStyle.success)
+    async def approve(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.approved = True
+        self.stop()
+        await interaction.response.edit_message(content="Izin diberikan untuk tindakan ini saja.", embed=None, view=None)
+
+    @discord.ui.button(label="Tolak", style=discord.ButtonStyle.danger)
+    async def deny(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.approved = False
+        self.stop()
+        await interaction.response.edit_message(content="Permintaan akses ditolak.", embed=None, view=None)
+
+
+async def request_github_approval(
+    user: discord.abc.User,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> bool:
+    """Ask the owning Discord user in DM; fail closed if DM delivery or response fails."""
+    view = GitHubApprovalView(int(user.id))
+    preview = dict(arguments)
+    if isinstance(preview.get("content"), str):
+        body = preview["content"]
+        preview["content"] = (
+            body[:700] + ("…" if len(body) > 700 else "")
+            + f" [total={len(body)} chars; sha256={hashlib.sha256(body.encode('utf-8')).hexdigest()}]"
+        )
+    safe_args = json.dumps(preview, ensure_ascii=False, indent=2)
+    if len(safe_args) > 1400:
+        safe_args = safe_args[:1390] + "…"
+    embed = discord.Embed(
+        title="Clouzer meminta izin GitHub",
+        description=(
+            f"**Aksi:** `{tool_name}`\n"
+            f"**Argumen:**\n```json\n{safe_args}\n```\n"
+            "Izin ini hanya berlaku untuk tindakan dan argumen yang ditampilkan. Permintaan kedaluwarsa dalam 90 detik; perubahan tidak berjalan tanpa persetujuan."
+        ),
+        color=discord.Color.orange(),
+    )
+    try:
+        message = await user.send(embed=embed, view=view)
+    except (discord.Forbidden, discord.HTTPException):
+        return False
+    timed_out = await view.wait()
+    if timed_out:
+        try:
+            await message.edit(content="Permintaan izin kedaluwarsa. Tidak ada akses GitHub yang dilakukan.", embed=None, view=None)
+        except discord.HTTPException:
+            pass
+    return bool(view.approved)
+
+
+def _base_github_tools() -> list[dict[str, Any]]:
+    def text_arg(description: str, maximum: int = 500) -> dict[str, Any]:
+        return {"type": "string", "minLength": 1, "maxLength": maximum, "description": description}
+    return [
+        {"type": "function", "name": "github_list_repositories",
+         "description": "List repository yang dipilih untuk instalasi GitHub App Clouzer.",
+         "parameters": {"type": "object", "properties": {"page": {"type": "integer", "minimum": 1, "maximum": 10}}, "required": []}},
+        {"type": "function", "name": "github_get_repository",
+         "description": "Baca metadata repository yang diizinkan.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201)}, "required": ["repository"]}},
+        {"type": "function", "name": "github_list_branches",
+         "description": "List branch pada repository yang diizinkan.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201)}, "required": ["repository"]}},
+        {"type": "function", "name": "github_read_file",
+         "description": "Baca file teks. Mengembalikan blob SHA untuk update yang aman.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100)}, "required": ["repository", "path"]}},
+        {"type": "function", "name": "github_create_branch",
+         "description": "Buat branch kerja dari base_branch. Jangan menulis langsung ke branch produksi.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "branch": text_arg("Nama branch baru.", 200), "base_branch": text_arg("Branch sumber.", 100)}, "required": ["repository", "branch", "base_branch"]}},
+        {"type": "function", "name": "github_create_file",
+         "description": "Buat file baru pada branch kerja yang sudah ada. Perlu persetujuan sebelum commit.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file baru.", 500), "content": text_arg("Isi lengkap UTF-8.", 262144), "message": text_arg("Pesan commit.", 200), "branch": text_arg("Branch kerja target.", 200)}, "required": ["repository", "path", "content", "message", "branch"]}},
+        {"type": "function", "name": "github_update_file",
+         "description": "Perbarui file pada branch kerja memakai blob SHA terbaru dari github_read_file. Perlu persetujuan sebelum commit.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "content": text_arg("Isi lengkap UTF-8.", 262144), "message": text_arg("Pesan commit.", 200), "branch": text_arg("Branch kerja target.", 200), "sha": {"type": "string", "minLength": 40, "maxLength": 40, "description": "Blob SHA terbaru."}}, "required": ["repository", "path", "content", "message", "branch", "sha"]}},
+    ]
+
+
+def github_tools() -> list[dict[str, Any]]:
+    from clouzer_github_extended import extended_github_tools
+    return _base_github_tools() + extended_github_tools()
+
+
+async def execute_github_tool(
+    discord_user_id: int, tool_name: str, arguments: dict[str, Any], session: aiohttp.ClientSession
+) -> dict[str, Any]:
+    from clouzer_github_extended import is_extended_github_tool, execute_extended_github_tool
+    if is_extended_github_tool(tool_name):
+        return await execute_extended_github_tool(discord_user_id, tool_name, arguments, session)
+    read_args = {
+        "github_list_repositories": {"page"}, "github_get_repository": {"repository"},
+        "github_list_branches": {"repository"}, "github_read_file": {"repository", "path", "ref"},
+    }
+    write_args = {
+        "github_create_branch": {"repository", "branch", "base_branch"},
+        "github_create_file": {"repository", "path", "content", "message", "branch"},
+        "github_update_file": {"repository", "path", "content", "message", "branch", "sha"},
+    }
+    allowed = {**read_args, **write_args}
+    if tool_name not in allowed:
+        raise ValueError("Tool GitHub tidak dikenal.")
+    if not isinstance(arguments, dict) or set(arguments) - allowed[tool_name]:
+        raise ValueError("Argumen GitHub memuat field yang tidak diizinkan.")
+    is_write = tool_name in write_args
+    target_path = arguments.get("path") if isinstance(arguments, dict) else None
+    normalized_target_path = target_path.strip("/") if isinstance(target_path, str) else ""
+    if is_write and normalized_target_path.startswith(".github/workflows/"):
+        token = await _installation_token_with_permissions(
+            discord_user_id, session, {"contents": "write", "workflows": "write"}
+        )
+    else:
+        token = await _installation_token(discord_user_id, session, "write" if is_write else "read")
+    headers = _headers(token)
+    timeout = aiohttp.ClientTimeout(total=25)
+
+    def repo_base(value: Any) -> str:
+        if not isinstance(value, str) or not _REPO_NAME.fullmatch(value) or ".." in value or value.startswith("."):
+            raise ValueError("Nama repository tidak valid.")
+        owner, repo = value.split("/", 1)
+        return f"{API}/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
+
+    def clean_path(value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Path file harus berupa teks.")
+        path = value.strip("/")
+        if not path or len(path) > 500 or any(part in {"", ".", ".."} for part in path.split("/")):
+            raise ValueError("Path file tidak valid.")
+        if any(ord(ch) < 32 for ch in path):
+            raise ValueError("Path file memuat karakter kontrol.")
+        return path
+
+    def clean_branch(value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Nama branch harus berupa teks.")
+        branch = value.strip()
+        forbidden = " ~^:?*[\\\\"
+        if (not branch or len(branch) > 200 or branch.startswith(("-", "/")) or branch.endswith(("/", "."))
+                or "//" in branch or ".." in branch or "@{" in branch
+                or any(ch in branch for ch in forbidden) or any(ord(ch) < 32 for ch in branch)):
+            raise ValueError("Nama branch tidak valid.")
+        return branch
+
+    # Listing installation repositories is account-scoped and does not take a repository.
+    # Validate owner/repository only for operations that address one specific repository.
+    base = None if tool_name == "github_list_repositories" else repo_base(arguments.get("repository"))
+    method, url, payload = "GET", "", None
+    if tool_name == "github_list_repositories":
+        page = arguments.get("page", 1)
+        if isinstance(page, bool) or not isinstance(page, int):
+            raise ValueError("Nomor halaman repository harus integer.")
+        url = f"{API}/installation/repositories?per_page=100&page={max(1, min(page, 10))}"
+    elif tool_name == "github_get_repository":
+        url = base
+    elif tool_name == "github_list_branches":
+        url = base + "/branches?per_page=100"
+    elif tool_name == "github_read_file":
+        path = clean_path(arguments.get("path"))
+        ref = arguments.get("ref", "")
+        if not isinstance(ref, str) or len(ref) > 100 or any(ord(ch) < 32 for ch in ref):
+            raise ValueError("Ref Git tidak valid.")
+        url = base + "/contents/" + quote(path, safe="/")
+        if ref.strip():
+            url += "?ref=" + quote(ref.strip(), safe="")
+    elif tool_name == "github_create_branch":
+        branch = clean_branch(arguments.get("branch"))
+        base_branch = clean_branch(arguments.get("base_branch"))
+        if branch == base_branch:
+            raise ValueError("Branch kerja harus berbeda dari base branch.")
+        async with session.get(base + "/branches/" + quote(base_branch, safe=""), headers=headers,
+                               timeout=timeout, allow_redirects=False) as response:
+            raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise RuntimeError("Respons GitHub melewati batas ukuran.")
+            if response.status != 200:
+                raise RuntimeError(f"GitHub gagal membaca base branch (HTTP {response.status}).")
+            base_data = json.loads(raw.decode("utf-8"))
+        commit_sha = ((base_data.get("commit") or {}).get("sha")) if isinstance(base_data, dict) else None
+        if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", commit_sha):
+            raise RuntimeError("GitHub tidak mengembalikan SHA base branch yang valid.")
+        method, url = "POST", base + "/git/refs"
+        payload = {"ref": "refs/heads/" + branch, "sha": commit_sha}
+    else:
+        path = clean_path(arguments.get("path"))
+        branch = clean_branch(arguments.get("branch"))
+        if tool_name == "github_create_branch" and branch == clean_branch(arguments.get("base_branch")):
+            raise ValueError("Branch kerja harus berbeda dari base branch.")
+        async with session.get(base, headers=headers, timeout=timeout, allow_redirects=False) as repo_response:
+            repo_raw = await repo_response.content.read(MAX_RESPONSE_BYTES + 1)
+            if repo_response.status != 200:
+                raise RuntimeError(f"GitHub gagal memeriksa default branch (HTTP {repo_response.status}).")
+            repo_info = json.loads(repo_raw.decode("utf-8"))
+        default_branch = repo_info.get("default_branch") if isinstance(repo_info, dict) else None
+        if not isinstance(default_branch, str) or branch == default_branch:
+            raise ValueError("Clouzer hanya boleh menulis ke branch kerja, bukan default branch repository.")
+        content, message = arguments.get("content"), arguments.get("message")
+        if not isinstance(content, str) or not content or len(content.encode("utf-8")) > MAX_FILE_BYTES:
+            raise ValueError("Isi file wajib berupa teks UTF-8 maksimal 256 KB.")
+        if not isinstance(message, str) or not message.strip() or len(message) > 200 or any(ord(ch) < 32 for ch in message):
+            raise ValueError("Pesan commit wajib diisi dan maksimal 200 karakter.")
+        payload = {"message": message.strip(), "content": base64.b64encode(content.encode("utf-8")).decode("ascii"), "branch": branch}
+        if tool_name == "github_update_file":
+            sha = arguments.get("sha")
+            if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+                raise ValueError("Update file wajib memakai blob SHA terbaru.")
+            payload["sha"] = sha
+        method, url = "PUT", base + "/contents/" + quote(path, safe="/")
+
+    request_method = getattr(session, method.lower())
+    async with request_method(url, headers={**headers, **({"Content-Type": "application/json"} if payload is not None else {})},
+                              json=payload, timeout=timeout, allow_redirects=False) as response:
+        raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise RuntimeError("Respons GitHub melewati batas ukuran.")
+        expected = {200} if method == "GET" or tool_name == "github_update_file" else {201}
+        if response.status not in expected:
+            try:
+                err = json.loads(raw.decode("utf-8"))
+                detail = str(err.get("message") or "")[:160]
+            except Exception:
+                detail = ""
+            if response.status == 409:
+                raise RuntimeError("Konflik GitHub. Baca ulang branch/file sebelum mencoba lagi.")
+            if response.status == 422:
+                raise RuntimeError("GitHub menolak perubahan. Periksa branch/file atau SHA yang digunakan.")
+            raise RuntimeError(
+                f"GitHub API gagal untuk {tool_name} (HTTP {response.status}; "
+                f"content-type={str(response.headers.get('Content-Type', 'unknown'))[:100]}; "
+                f"request_id={_github_request_id(response)})"
+                + (f": {detail}" if detail else "")
+            )
+        data = _parse_github_json(raw, response, tool_name)
+
+    if tool_name == "github_list_repositories":
+        _require_github_shape(data, dict, response, tool_name)
+        if not isinstance(data.get("repositories"), list):
+            raise RuntimeError(
+                "Struktur daftar repository GitHub tidak sesuai "
+                f"(field=repositories; request_id={_github_request_id(response)})."
+            )
+    elif tool_name == "github_list_branches":
+        _require_github_shape(data, list, response, tool_name)
+    elif tool_name in {"github_get_repository", "github_read_file", "github_create_branch",
+                       "github_create_file", "github_update_file"}:
+        _require_github_shape(data, dict, response, tool_name)
+
+    if tool_name in {"github_create_file", "github_update_file"}:
+        commit_data = data.get("commit")
+        content_data = data.get("content")
+        if not isinstance(commit_data, dict) or not isinstance(commit_data.get("sha"), str):
+            raise RuntimeError(
+                f"Respons commit GitHub tidak lengkap untuk {tool_name} "
+                f"(request_id={_github_request_id(response)})."
+            )
+        if not isinstance(content_data, dict) or not isinstance(content_data.get("sha"), str):
+            raise RuntimeError(
+                f"Respons file GitHub tidak lengkap untuk {tool_name} "
+                f"(request_id={_github_request_id(response)})."
+            )
+
+    if tool_name == "github_read_file":
+        if not isinstance(data, dict) or data.get("type") != "file" or data.get("encoding") != "base64":
+            raise RuntimeError("Path tidak menunjuk ke file teks biasa.")
+        try:
+            content = base64.b64decode(str(data.get("content") or "").replace("\n", ""), validate=True)
+        except Exception as exc:
+            raise RuntimeError("Konten file GitHub tidak valid.") from exc
+        if len(content) > MAX_FILE_BYTES:
+            raise RuntimeError("File melebihi batas 256 KB.")
+        decoded = content.decode("utf-8", errors="replace")
+        return {"repository": arguments["repository"], "path": arguments["path"],
+                "content": decoded[:20000], "sha": data.get("sha"), "truncated": len(decoded) > 20000}
+    if tool_name == "github_list_repositories":
+        items = data.get("repositories", []) if isinstance(data, dict) else []
+        return {"repositories": [{"full_name": x.get("full_name"), "private": x.get("private"),
+                                  "default_branch": x.get("default_branch")} for x in items[:100] if isinstance(x, dict)]}
+    if tool_name == "github_list_branches":
+        return {"branches": [{"name": x.get("name"), "protected": x.get("protected")}
+                             for x in data[:100] if isinstance(x, dict)]}
+    if tool_name == "github_get_repository":
+        return {k: data.get(k) for k in ("full_name", "description", "private", "default_branch",
+                                          "html_url", "language", "updated_at") if k in data}
+    if tool_name == "github_create_branch":
+        return {"branch": arguments["branch"], "base_branch": arguments["base_branch"],
+                "ref": data.get("ref") if isinstance(data, dict) else None}
+    commit = data.get("commit") if isinstance(data, dict) else {}
+    file_info = data.get("content") if isinstance(data, dict) else {}
+    return {"repository": arguments["repository"], "path": arguments["path"], "branch": arguments["branch"],
+            "commit_sha": (commit or {}).get("sha"), "content_sha": (file_info or {}).get("sha"),
+            "html_url": (file_info or {}).get("html_url"),
+            "operation": "updated" if tool_name == "github_update_file" else "created"}
+
+
+def register_github_app_routes(app: web.Application) -> bool:
+    if not (_env("GITHUB_APP_ID") and _env("GITHUB_APP_SLUG") and _env("GITHUB_APP_SETUP_URL")):
+        return False
+    callback = _env("GITHUB_APP_SETUP_URL")
+    if not callback.startswith("https://") or not callback.endswith("/github/callback"):
+        raise RuntimeError("GITHUB_APP_SETUP_URL harus HTTPS dan berakhir /github/callback.")
+    app.router.add_get("/github/callback", _github_callback)
+    return True
