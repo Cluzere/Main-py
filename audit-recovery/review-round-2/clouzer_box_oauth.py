@@ -155,7 +155,7 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     github_enabled = bool(
         (os.getenv("GITHUB_APP_ID") or "").strip()
         and (os.getenv("GITHUB_APP_SLUG") or "").strip()
-        and (os.getenv("GITHUB_APP_CALLBACK_URL") or "").strip()
+        and (os.getenv("GITHUB_APP_SETUP_URL") or "").strip()
     )
     if not box_enabled and not github_enabled:
         log.warning("OAuth listener disabled: configure Box OAuth or GitHub App settings.")
