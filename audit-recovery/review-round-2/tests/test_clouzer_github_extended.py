@@ -290,6 +290,20 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(second["content"])
         self.assertEqual(first["sha"], "c" * 40)
 
+    def test_runtime_keeps_github_tools_enabled_for_multi_step_continuation(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        start = source.index("                if github_calls:\\n")
+        end = source.index("                unsupported_calls = ", start)
+        block = source[start:end]
+        self.assertIn("while pending_github_calls", block)
+        self.assertIn("github_round < 8", block)
+        self.assertIn("github_total_calls < 48", block)
+        self.assertIn("allow_tools=True", block)
+        self.assertIn("additional_tools=turn_plugin_tools", block)
+        self.assertIn("extra_input=github_history", block)
+        self.assertIn("next_offset", source[source.index("STATUS INTEGRASI GITHUB"):start])
+
     async def test_github_read_file_schema_exposes_chunk_controls(self):
         tool = next(x for x in app._base_github_tools() if x["name"] == "github_read_file")
         props = tool["parameters"]["properties"]
