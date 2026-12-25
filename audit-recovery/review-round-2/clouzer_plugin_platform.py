@@ -274,6 +274,13 @@ class PluginPlatform:
             return copy.deepcopy(normalized)
 
     async def approve_publication(self, plugin_id: str, reviewer_id: int) -> dict[str, Any]:
+        configured_reviewers = {
+            item.strip()
+            for item in os.getenv("PLUGIN_REVIEWER_IDS", "").split(",")
+            if item.strip().isdigit()
+        }
+        if not configured_reviewers or str(int(reviewer_id)) not in configured_reviewers:
+            raise PluginPermissionError("Akun ini tidak terdaftar sebagai reviewer marketplace.")
         async with self._lock:
             await self._ensure_loaded()
             plugin = self._state["plugins"].get(plugin_id)
