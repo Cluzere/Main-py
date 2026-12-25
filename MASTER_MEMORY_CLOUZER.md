@@ -630,8 +630,8 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 
 - Source commit `119dc548ae02ddb6fe465e8482bcc4e4fda911f7` triggered three workflows: runs `51758882593` (CLOUZER multi-format), `51758882710` (Audit recovery), and `51758882700` (Audit candidate syntax).
 - Regression-test commit `c35638ed6b68c70de2824654a3c8082dbd3a9244` triggered three additional runs: `51758895051`, `51758895174`, and `51758895076`.
-- At time of this note, the syntax workflow on source commit `51758882700` failed only at `pip-audit --strict` because Pillow `13.0.0` is flagged for `CVE-2026-137940`. This is an existing dependency/security issue, not a failure in the identity patch. The other five runs had not yet reached terminal status at the time of this note; final verdict must be updated after polling all runs.
-- No workflow was weakened or bypassed. Do not claim exact-head CI PASS until all relevant runs are terminal and successful.
+- Final exact-head workflow verdict: four runs succeeded — `51758882593` (multi-format, source commit), `51758882710` (audit recovery, source commit), `51758895051` (multi-format, regression-test commit), and `51758895174` (audit recovery, regression-test commit). Two syntax/security runs failed — `51758882700` and `51758895076` — at `pip-audit --strict` because Pillow `13.0.0` is flagged for `CVE-2026-137940`. The logs show no failure in the identity regression tests; the security finding is an existing dependency issue. Overall exact-head CI is **PARTIAL / NOT FULL PASS**, not PASS.
+- No workflow was weakened or bypassed.
 # E. KANDIDAT — HASIL YANG SUDAH TERBUKTI# E. KANDIDAT — HASIL YANG SUDAH TERBUKTI
 
 Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rinci tetap di Bagian G.
