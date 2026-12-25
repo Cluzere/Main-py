@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -37,12 +38,15 @@ class PluginPlatformTests(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.old_policy_path = policy.POLICY_PATH
         self.old_policy_state = policy._state
+        self.old_settings_path = policy.SETTINGS_PATH
         policy.POLICY_PATH = Path(self.temp.name) / "permissions.json"
+        policy.SETTINGS_PATH = Path(self.temp.name) / "settings.json"
         policy._state = None
         self.platform = PluginPlatform(Path(self.temp.name) / "plugins.json")
 
     async def asyncTearDown(self):
         policy.POLICY_PATH = self.old_policy_path
+        policy.SETTINGS_PATH = self.old_settings_path
         policy._state = self.old_policy_state
         self.temp.cleanup()
 
@@ -109,6 +113,20 @@ class PluginPlatformTests(unittest.IsolatedAsyncioTestCase):
         raw["tools"][0]["permissions"] = ["write"]
         with self.assertRaises(PluginValidationError):
             await self.platform.register(1001, raw, personal=True)
+
+
+    async def test_disabled_plugin_is_not_exposed_or_resolvable(self):
+        await self.platform.register(1001, manifest("disabled-tool"), personal=True)
+        await self.platform.install(1001, "disabled-tool")
+        policy.SETTINGS_PATH.write_text(
+            json.dumps({"schema_version": 1, "users": {"1001": {"plugins": {"disabled-tool": {"enabled": False}}}}}),
+            encoding="utf-8",
+        )
+        self.assertEqual(await self.platform.tools_for_user(1001), [])
+        namespace = __import__("hashlib").sha256("disabled-tool".encode("utf-8")).hexdigest()[:10]
+        tool_name = f"p_{namespace}_lookup"
+        with self.assertRaises(PluginPermissionError):
+            await self.platform.resolve_tool_call(1001, tool_name, '{"query":"status"}')
 
 
 if __name__ == "__main__":
