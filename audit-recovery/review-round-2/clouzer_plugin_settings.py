@@ -121,6 +121,7 @@ class PluginSettingsView(discord.ui.View):
         self.enable_button = PluginEnableButton(self)
         self.connect_button = PluginConnectButton(self)
         self.disconnect_button = PluginDisconnectButton(self)
+        self.refresh_button = PluginRefreshButton(self)
         for item in (
             self.plugin_picker,
             self.mode_select,
@@ -128,6 +129,7 @@ class PluginSettingsView(discord.ui.View):
             self.enable_button,
             self.connect_button,
             self.disconnect_button,
+            self.refresh_button,
         ):
             self.add_item(item)
 
