@@ -427,6 +427,8 @@ async def execute_github_tool(
     elif tool_name == "github_create_branch":
         branch = clean_branch(arguments.get("branch"))
         base_branch = clean_branch(arguments.get("base_branch"))
+        if branch == base_branch:
+            raise ValueError("Branch kerja harus berbeda dari base branch.")
         async with session.get(base + "/branches/" + quote(base_branch, safe=""), headers=headers,
                                timeout=timeout, allow_redirects=False) as response:
             raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
