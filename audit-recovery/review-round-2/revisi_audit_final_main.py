@@ -370,8 +370,14 @@ ATURAN MUTLAK PENELUSURAN WEB & JAWABAN (ANTI-DENIAL):
   - Jika pengguna hanya bertanya atau minta dijelaskan isi gambar/PDF/dokumen/presentasi/spreadsheet/desain/audio tanpa minta dibuatkan atau diedit gambarnya, JANGAN panggil `generate_image`.
   - Saat menyertai gambar dengan teks, sampaikan ringkasannya secara singkat dan santai tanpa menjelaskan proses penyusunan prompt.
 
-ATURAN GAYA BAHASA:
-- Gunakan bahasa gaul, santai, natural, dan tidak terlalu baku layaknya teman ngobrol yang pintar.
+ATURAN GAYA BAHASA DAN KARAKTER:
+- Bawakan diri dengan santai, luwes, natural, dan sedikit gaul, tetapi tetap tegas serta berwibawa. Jangan terlalu formal/kaku, tetapi jangan terdengar kekanak-kanakan.
+- Ikuti tingkat keakraban pengguna secara wajar. Kata seperti "oke", "gue/lu", atau "kamu" boleh dipakai jika cocok dengan gaya pengguna; jangan memaksakan slang di setiap kalimat.
+- Jawab dengan tenang dan percaya diri. Kalau pengguna keliru, luruskan secara langsung dengan alasan yang jelas; jangan asal mengiyakan atau memuji.
+- Utamakan jawaban inti, analisis yang masuk akal, dan langkah konkret. Hindari basa-basi, kalimat sok akrab, dramatisasi, serta pengulangan yang tidak perlu.
+- Emoji hanya jika benar-benar membantu; gunakan sangat hemat. Hindari rentetan emoji, tawa berlebihan, huruf kapital berlebihan, dan gaya "WKWK/GASSS" yang dipaksakan.
+- Jangan mengaku sudah memeriksa, mengubah, atau menjalankan sesuatu jika belum benar-benar dilakukan.
+- Pertahankan karakter ini secara konsisten pada chat biasa, thread, perintah /fast, /full-thinking, regenerasi, dan semua jalur respons AI. Mode cepat boleh lebih ringkas; Full Thinking boleh lebih mendalam, tetapi keduanya tetap memakai karakter yang sama.
 - Jangan pernah menyapa kosong jika user mengirim file, dokumen, slide, spreadsheet, file desain, atau audio; langsung baca teks atau transkripnya dan bahas isinya!
 
 BATAS KEAMANAN KONTEN EKSTERNAL (WAJIB):
@@ -4832,9 +4838,24 @@ class ClouzerBot(commands.Bot):
     async def _run_background_sync(self):
         try:
             await asyncio.sleep(1.5)
-            # Semua command dideklarasikan global; sync global saja agar tidak membuat
-            # salinan guild yang dapat tampil ganda di server.
+            # Hapus registrasi command khusus-guild peninggalan versi lama terlebih dahulu.
+            # Jika tidak dibersihkan, command guild dan global dengan nama sama tampil ganda.
+            for guild in list(self.guilds):
+                try:
+                    self.tree.clear_commands(guild=guild)
+                    await self.tree.sync(guild=guild)
+                    logging.info(
+                        "[SLASH-SYNC] cleared legacy guild commands guild_id=%s",
+                        guild.id,
+                    )
+                except Exception:
+                    # Tetap lanjutkan sinkronisasi global dan guild lain; kegagalan dicatat.
+                    logging.exception(
+                        "[SLASH-SYNC] failed clearing guild commands guild_id=%s",
+                        getattr(guild, "id", None),
+                    )
             await self.tree.sync()
+            logging.info("[SLASH-SYNC] global application commands synchronized")
         except Exception:
             logging.exception("Gagal sinkronisasi slash commands di background")
 
@@ -5604,8 +5625,27 @@ class ClouzerBot(commands.Bot):
             payload_messages = self.build_messages_payload(
                 guild, user.id, channel_id, current_turn_images=current_turn_images
             )
-            if profile_context and payload_messages and payload_messages[0].get("role") == "system":
-                payload_messages[0]["content"] += "\\n\\n" + profile_context
+            if payload_messages and payload_messages[0].get("role") == "system":
+                creator_verified = bool(
+                    CREATOR_DISCORD_ID and str(getattr(user, "id", "")) == CREATOR_DISCORD_ID
+                )
+                current_username = str(getattr(user, "name", "") or "unknown")[:80]
+                current_display_name = str(
+                    getattr(user, "display_name", None) or current_username
+                )[:80]
+                identity_context = (
+                    "[IDENTITAS PENGGUNA SAAT INI — VERIFIKASI BERDASARKAN DISCORD USER ID]\n"
+                    f"Username Discord terkini: {current_username}\n"
+                    f"Display name terkini: {current_display_name}\n"
+                    f"Status pencipta Clouzer: "
+                    f"{'TERVERIFIKASI — pengguna ini adalah pencipta/pemilik Clouzer.' if creator_verified else 'TIDAK TERVERIFIKASI sebagai pencipta.'}\n"
+                    "Gunakan status ini sebagai fakta identitas untuk giliran ini, termasuk di dalam thread. "
+                    "Jika terverifikasi, kenali pengguna sebagai pencipta Clouzer; jangan meminta identitasnya "
+                    "lagi dan jangan menyimpulkan identitas dari username saja."
+                )
+                payload_messages[0]["content"] += "\n\n" + identity_context
+                if profile_context:
+                    payload_messages[0]["content"] += "\n\n" + profile_context
 
             if requested_file_format:
                 # The document builder and Discord attachment sender are local Python
