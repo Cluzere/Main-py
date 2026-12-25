@@ -6,8 +6,6 @@ GITHUB_TOKEN_ENCRYPTION_KEY (a Fernet key). Tokens are encrypted at rest.
 from __future__ import annotations
 
 import asyncio
-import base64
-import hashlib
 import json
 import logging
 import os
@@ -89,8 +87,8 @@ def _save_store(data: dict) -> None:
 async def create_github_authorization_url(discord_user_id: int) -> str:
     client_id = _env("GITHUB_CLIENT_ID")
     redirect_uri = _env("GITHUB_REDIRECT_URI")
-    if not client_id or not redirect_uri:
-        raise RuntimeError("GITHUB_CLIENT_ID dan GITHUB_REDIRECT_URI belum dikonfigurasi.")
+    if not client_id or not _env("GITHUB_CLIENT_SECRET") or not redirect_uri:
+        raise RuntimeError("GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, dan GITHUB_REDIRECT_URI wajib dikonfigurasi.")
     if not redirect_uri.startswith("https://") or not redirect_uri.endswith("/github/callback"):
         raise RuntimeError("GITHUB_REDIRECT_URI harus HTTPS dan berakhir dengan /github/callback.")
     # Fail before opening the provider page if secure token storage is unavailable.
@@ -107,7 +105,7 @@ async def create_github_authorization_url(discord_user_id: int) -> str:
     return AUTHORIZE_URL + "?" + urlencode({
         "client_id": client_id,
         "redirect_uri": redirect_uri,
-        "scope": "read:user repo",
+        "scope": "read:user public_repo",
         "state": state,
     })
 
