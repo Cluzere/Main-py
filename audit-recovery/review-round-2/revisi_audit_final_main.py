@@ -2330,6 +2330,7 @@ class ClouzerBot(commands.Bot):
         self.persistent_view: "AIResponseView | None" = None
         self.memory_data = self.load_memory()
         self.discord_profile_cache: dict[int, tuple[float, str, list[str]]] = {}
+        self.profile_analysis_tasks: dict[int, asyncio.Task] = {}
 
     async def get_discord_profile_context(self, user: discord.User | discord.Member) -> tuple[str, list[str]]:
         """Return bounded public Discord profile metadata and profile image URLs.
@@ -2379,6 +2380,72 @@ class ClouzerBot(commands.Bot):
                 self.discord_profile_cache.pop(key, None)
         logging.info("[PROFILE-CONTEXT] refreshed user_id=%s creator=%s avatar=%s banner=%s", user_id, is_creator, bool(avatar), bool(banner))
         return context, image_urls
+
+    async def schedule_profile_analysis(self, user: discord.User | discord.Member, image_urls: list[str]):
+        """Analyze a Discord avatar/banner once in the background, without a public status message."""
+        user_id = int(getattr(user, "id", 0) or 0)
+        valid_images = [u for u in (image_urls or []) if isinstance(u, str) and u.startswith("https://")][:2]
+        if not user_id or not valid_images:
+            return
+        profiles = self.memory_data.setdefault("user_profiles", {})
+        entry = profiles.get(str(user_id))
+        if isinstance(entry, dict):
+            if entry.get("analysis") or entry.get("status") == "pending":
+                return
+            retry_after = entry.get("retry_after")
+            if isinstance(retry_after, (int, float)) and retry_after > time.time():
+                return
+        task = self.profile_analysis_tasks.get(user_id)
+        if task and not task.done():
+            return
+        profiles[str(user_id)] = {"status": "pending", "updated_at": int(time.time())}
+        try:
+            await self.save_memory()
+        except Exception:
+            logging.exception("[PROFILE-ANALYSIS] unable to persist pending state user_id=%s", user_id)
+            profiles.pop(str(user_id), None)
+            return
+        self.profile_analysis_tasks[user_id] = asyncio.create_task(self._analyze_profile_once(user_id, valid_images))
+
+    async def _analyze_profile_once(self, user_id: int, image_urls: list[str]):
+        try:
+            blocks = [{
+                "type": "text",
+                "text": (
+                    "Amati avatar/banner profil Discord ini satu kali. Ringkas maksimal 3 kalimat tentang "
+                    "petunjuk minat yang benar-benar terlihat (misalnya game, karakter/fandom, musik, "
+                    "olahraga, atau estetika). Bedakan petunjuk dari kepastian; gunakan 'mungkin tertarik' "
+                    "jika hanya dugaan. Jangan menilai kepribadian atau menyimpulkan umur, gender, agama, "
+                    "kesehatan, politik, atau identitas sensitif. Jika tidak ada petunjuk cukup, jawab: "
+                    "'Tidak ada petunjuk minat yang cukup dari visual profil.' Jangan identifikasi orang."
+                ),
+            }]
+            blocks.extend({"type": "image_url", "image_url": {"url": u}} for u in image_urls)
+            analysis, _ = await self.run_responses_ai(
+                [
+                    {"role": "system", "content": "Analisis visual secara hati-hati. Jangan membuat klaim personal yang tidak didukung."},
+                    {"role": "user", "content": blocks},
+                ], None, mode="fast", allow_tools=False, allow_image_tool=False,
+            )
+            clean = scrub_secrets(str(analysis or "")).strip()[:1200]
+            if not clean:
+                raise RuntimeError("model returned empty profile analysis")
+            self.memory_data.setdefault("user_profiles", {})[str(user_id)] = {
+                "status": "complete", "analysis": clean, "updated_at": int(time.time())
+            }
+            await self.save_memory()
+            logging.info("[PROFILE-ANALYSIS] completed once user_id=%s", user_id)
+        except Exception:
+            logging.exception("[PROFILE-ANALYSIS] failed user_id=%s", user_id)
+            self.memory_data.setdefault("user_profiles", {})[str(user_id)] = {
+                "status": "failed", "retry_after": int(time.time()) + 86400, "updated_at": int(time.time())
+            }
+            try:
+                await self.save_memory()
+            except Exception:
+                logging.exception("[PROFILE-ANALYSIS] failed to persist error state user_id=%s", user_id)
+        finally:
+            self.profile_analysis_tasks.pop(user_id, None)
 
     def is_user_image_busy(self, user_id: int) -> bool:
         return user_id in self.image_busy_users
@@ -2722,7 +2789,20 @@ class ClouzerBot(commands.Bot):
 
             copied_state["messages"] = clean_msgs[-MAX_RECENT_MESSAGES:]
             sanitized_guilds[str(scope_key)] = copied_state
-        return {"guilds": sanitized_guilds}
+        sanitized_profiles = {}
+        for uid, raw in self.memory_data.get("user_profiles", {}).items():
+            if not str(uid).isdigit() or not isinstance(raw, dict):
+                continue
+            analysis = scrub_secrets(str(raw.get("analysis") or "")).strip()[:1200]
+            status = raw.get("status") if raw.get("status") in ("pending", "complete", "failed") else ("complete" if analysis else "failed")
+            item = {"status": status, "updated_at": int(raw.get("updated_at") or 0)}
+            if analysis:
+                item["analysis"] = analysis
+            retry_after = raw.get("retry_after")
+            if isinstance(retry_after, (int, float)):
+                item["retry_after"] = int(retry_after)
+            sanitized_profiles[str(uid)] = item
+        return {"guilds": sanitized_guilds, "user_profiles": sanitized_profiles}
 
     def _scrub_loaded_scope(self, state: dict) -> dict:
         """Bersihkan secret yang mungkin tersimpan di memory.json versi lama saat dimuat."""
@@ -2786,7 +2866,23 @@ class ClouzerBot(commands.Bot):
                     migrated: dict = {}
                     for scope_key, st in raw_guilds.items():
                         migrated[str(scope_key)] = self._scrub_loaded_scope(self._normalize_scope_state(st))
-                    return {"guilds": migrated}
+                    raw_profiles = data.get("user_profiles", {})
+                    if not isinstance(raw_profiles, dict):
+                        raise ValueError("field 'user_profiles' pada memory.json harus berupa object")
+                    migrated_profiles = {}
+                    for uid, raw in raw_profiles.items():
+                        if not str(uid).isdigit() or not isinstance(raw, dict):
+                            continue
+                        analysis = scrub_secrets(str(raw.get("analysis") or "")).strip()[:1200]
+                        status = raw.get("status") if raw.get("status") in ("pending", "complete", "failed") else ("complete" if analysis else "failed")
+                        item = {"status": status, "updated_at": int(raw.get("updated_at") or 0)}
+                        if analysis:
+                            item["analysis"] = analysis
+                        retry_after = raw.get("retry_after")
+                        if isinstance(retry_after, (int, float)):
+                            item["retry_after"] = int(retry_after)
+                        migrated_profiles[str(uid)] = item
+                    return {"guilds": migrated, "user_profiles": migrated_profiles}
             except Exception as exc:
                 # Jangan pernah lanjut dengan state kosong setelah file yang ada gagal dibaca.
                 # save_memory() pada giliran berikutnya dapat mengganti file lama dan menghapus data.
@@ -2796,7 +2892,7 @@ class ClouzerBot(commands.Bot):
             raise RuntimeError(
                 "memory.json ada tetapi struktur root tidak valid; startup dihentikan agar data tidak tertimpa."
             )
-        return {"guilds": {}}
+        return {"guilds": {}, "user_profiles": {}}
 
     async def save_memory(self):
         async with self.memory_lock:
@@ -5268,7 +5364,12 @@ class ClouzerBot(commands.Bot):
         http_img_urls = [] if local_vision_images else merge_image_sources(llm_image_urls)
         # Profil Discord hanya memberi konteks teks (username/display name/creator).
         # Avatar/banner bukan lampiran pengguna dan tidak boleh otomatis dikirim ke vision.
-        profile_context, _profile_image_urls = await self.get_discord_profile_context(user)
+        profile_context, profile_image_urls = await self.get_discord_profile_context(user)
+        # Analisis profil berjalan sekali di background; gambar profil tidak masuk ke input chat.
+        await self.schedule_profile_analysis(user, profile_image_urls)
+        saved_profile = self.memory_data.get("user_profiles", {}).get(str(getattr(user, "id", 0)), {})
+        if isinstance(saved_profile, dict) and saved_profile.get("analysis"):
+            profile_context += "\n[KESAN PROFIL VISUAL — PETUNJUK TENTATIF, BUKAN FAKTA]\n" + str(saved_profile["analysis"])[:1200]
         current_turn_images = select_vision_images(local_vision_images, http_img_urls)
 
         requested_file_format = detect_requested_file_format(clean_content)
@@ -6437,12 +6538,11 @@ async def handle_mode_command(interaction: discord.Interaction, mode: str, promp
             await interaction.response.send_message(rate_limit_text(wait), ephemeral=True)
             return
 
-    await interaction.response.defer(thinking=True)
     mode_badge = "🧠 **[Full Thinking]**" if mode == "full" else "⚡ **[Fast Mode]**"
     channel = interaction.channel
 
-    # Perintah dari channel teks membuat satu thread khusus. Mode disimpan pada
-    # scope thread bersama (user_id=0), sehingga semua pesan di thread mewarisi mode.
+    # Jangan defer(thinking=True) untuk perintah pengaturan mode. Akui interaksi
+    # setelah mode tersimpan agar Discord tidak menampilkan Thinking yang menggantung.
     if interaction.guild is not None and not isinstance(channel, discord.Thread) and isinstance(channel, discord.TextChannel):
         thread_title = f"Clouzer AI | {interaction.user.display_name}"[:100]
         try:
@@ -6453,8 +6553,8 @@ async def handle_mode_command(interaction: discord.Interaction, mode: str, promp
             )
         except Exception as exc:
             logging.exception("[THREAD-MODE] gagal membuat thread mode=%s channel_id=%s", mode, channel.id)
-            await interaction.followup.send(
-                f"❌ Thread {mode.upper()} gagal dibuat ({type(exc).__name__}). Tidak ada mode yang diubah.",
+            await interaction.response.send_message(
+                f"❌ Thread {mode.upper()} gagal dibuat ({type(exc).__name__}). Mode tidak diubah.",
                 ephemeral=True,
             )
             return
@@ -6467,13 +6567,16 @@ async def handle_mode_command(interaction: discord.Interaction, mode: str, promp
             await bot.save_memory()
         except Exception:
             logging.exception("[THREAD-MODE] gagal menyimpan mode thread_id=%s", thread.id)
-            await interaction.followup.send(
-                f"⚠️ Thread {thread.mention} sudah dibuat, tetapi mode belum berhasil disimpan. Coba jalankan perintah lagi di dalam thread.",
+            await interaction.response.send_message(
+                f"⚠️ Thread {thread.mention} dibuat, tetapi mode gagal disimpan. Coba jalankan command lagi di dalam thread.",
                 ephemeral=True,
             )
             return
 
-        await interaction.followup.send(f"{mode_badge} Thread dibuat: {thread.mention}. Lanjutkan chat di dalam thread tersebut.")
+        await interaction.response.send_message(
+            f"{mode_badge} Thread dibuat: {thread.mention}. Mode berlaku untuk semua pesan di thread ini.",
+            ephemeral=True,
+        )
         if clean_prompt:
             await thread.send(f"{mode_badge} **{interaction.user.display_name}:** {clean_prompt}")
             await bot.process_ai_turn(
@@ -6481,35 +6584,29 @@ async def handle_mode_command(interaction: discord.Interaction, mode: str, promp
                 clean_content=clean_prompt, image_data_urls=[],
             )
         else:
-            await thread.send(
-                f"{mode_badge} **Mode {mode.upper()} aktif untuk seluruh percakapan di thread ini.**\n"
-                "Kirim pesan langsung di thread ini untuk mulai ngobrol. Tidak perlu menjalankan slash command lagi."
-            )
+            await thread.send(f"{mode_badge} **Mode {mode.upper()} aktif.** Kirim pesan biasa di thread ini untuk mulai ngobrol.")
         return
 
-    # Jika command dijalankan di thread, ubah mode thread itu; jika di channel
-    # (mis. DM), ubah mode scope tersebut. Tidak membuat thread bersarang.
+    # Di thread yang sudah ada, ubah mode thread bersama tanpa membuat thread bersarang.
     mode_state = bot.get_guild_state(interaction.guild, None, channel.id)
     mode_state["thread_modes"][str(channel.id)] = mode
     try:
         await bot.save_memory()
     except Exception:
         logging.exception("[THREAD-MODE] gagal menyimpan mode=%s channel_id=%s", mode, channel.id)
-        await interaction.followup.send("❌ Mode tidak diubah karena penyimpanan gagal.", ephemeral=True)
+        await interaction.response.send_message("❌ Mode tidak diubah karena penyimpanan gagal.", ephemeral=True)
         return
 
+    await interaction.response.send_message(
+        f"{mode_badge} Mode **{mode.upper()}** aktif untuk percakapan ini.",
+        ephemeral=True,
+    )
     if clean_prompt:
-        await interaction.followup.send(f"{mode_badge} **{interaction.user.display_name}:** {clean_prompt}")
+        await channel.send(f"{mode_badge} **{interaction.user.display_name}:** {clean_prompt}")
         await bot.process_ai_turn(
             target_channel=channel, guild=interaction.guild, user=interaction.user,
             clean_content=clean_prompt, image_data_urls=[],
         )
-    else:
-        await interaction.followup.send(
-            f"{mode_badge} Mode **{mode.upper()}** aktif untuk percakapan di thread/channel ini. "
-            "Pesan berikutnya otomatis mengikuti mode tersebut."
-        )
-
 
 @bot.tree.command(name="fast", description="Chat dengan mode cepat (/fast)")
 async def fast_cmd(interaction: discord.Interaction, prompt: str | None = None):
