@@ -304,6 +304,15 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("extra_input=github_history", block)
         self.assertIn("next_offset", source[source.index("STATUS INTEGRASI GITHUB"):start])
 
+    def test_runtime_can_force_github_read_file_after_discovery(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        self.assertIn("tool_choice: str | dict | None = None", source)
+        self.assertIn('"tool_choice": (tool_choice if tool_choice is not None else "auto") if allow_tools else "none"', source)
+        self.assertIn('{"type": "function", "name": "github_read_file"}', source)
+        self.assertIn("requested_file_basenames - github_read_completed_paths", source)
+        self.assertIn('result.get("complete") is True', source)
+
     async def test_github_read_file_schema_exposes_chunk_controls(self):
         tool = next(x for x in app._base_github_tools() if x["name"] == "github_read_file")
         props = tool["parameters"]["properties"]
