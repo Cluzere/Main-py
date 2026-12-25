@@ -1,9 +1,11 @@
 import asyncio
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clouzer_github_app as app
 
 
@@ -44,7 +46,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             async def json(self, content_type=None):
                 return {"account": {"id": 777, "login": "owner", "type": "User"}}
         class FakeSession:
-            async def get(self, *args, **kwargs):
+            def get(self, *args, **kwargs):
                 return FakeContext(FakeResponse())
         class FakeContext:
             def __init__(self, response): self.response = response
