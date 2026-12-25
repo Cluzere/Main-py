@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 import aiohttp
+import discord
 from aiohttp import web
 
 log = logging.getLogger("clouzer.github_app")
@@ -235,6 +236,61 @@ async def _installation_token(discord_user_id: int, session: aiohttp.ClientSessi
     token = await _mint_installation_token(int(info["installation_id"]), session)
     _TOKEN_CACHE[key] = (token, time.monotonic() + 50 * 60)
     return token
+
+
+
+class GitHubApprovalView(discord.ui.View):
+    """One-shot, Discord-user-bound confirmation for a specific read operation."""
+
+    def __init__(self, owner_id: int):
+        super().__init__(timeout=90)
+        self.owner_id = int(owner_id)
+        self.approved = False
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if int(interaction.user.id) != self.owner_id:
+            await interaction.response.send_message("Persetujuan ini bukan milik akun Discord kamu.", ephemeral=True)
+            return False
+        return True
+
+    @discord.ui.button(label="Izinkan sekali", style=discord.ButtonStyle.success)
+    async def approve(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.approved = True
+        self.stop()
+        await interaction.response.edit_message(content="Izin diberikan untuk tindakan ini saja.", embed=None, view=None)
+
+    @discord.ui.button(label="Tolak", style=discord.ButtonStyle.danger)
+    async def deny(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.approved = False
+        self.stop()
+        await interaction.response.edit_message(content="Permintaan akses ditolak.", embed=None, view=None)
+
+
+async def request_github_approval(
+    user: discord.abc.User,
+    tool_name: str,
+    arguments: dict[str, Any],
+) -> bool:
+    """Ask the owning Discord user in DM; fail closed if DM delivery or response fails."""
+    view = GitHubApprovalView(int(user.id))
+    safe_args = json.dumps(arguments, ensure_ascii=False, indent=2)
+    if len(safe_args) > 1400:
+        safe_args = safe_args[:1390] + "…"
+    embed = discord.Embed(
+        title="Clouzer meminta izin GitHub",
+        description=(
+            f"**Aksi:** `{tool_name}`\n"
+            f"**Argumen:**\n```json\n{safe_args}\n```\n"
+            "Izin ini hanya berlaku untuk satu pemanggilan baca. Permintaan akan kedaluwarsa dalam 90 detik."
+        ),
+        color=discord.Color.orange(),
+    )
+    try:
+        await user.send(embed=embed, view=view)
+    except (discord.Forbidden, discord.HTTPException):
+        return False
+    await view.wait()
+    return bool(view.approved)
 
 
 def github_tools() -> list[dict[str, Any]]:
