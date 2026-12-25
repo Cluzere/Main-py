@@ -286,10 +286,15 @@ async def request_github_approval(
         color=discord.Color.orange(),
     )
     try:
-        await user.send(embed=embed, view=view)
+        message = await user.send(embed=embed, view=view)
     except (discord.Forbidden, discord.HTTPException):
         return False
-    await view.wait()
+    timed_out = await view.wait()
+    if timed_out:
+        try:
+            await message.edit(content="Permintaan izin kedaluwarsa. Tidak ada akses GitHub yang dilakukan.", embed=None, view=None)
+        except discord.HTTPException:
+            pass
     return bool(view.approved)
 
 
