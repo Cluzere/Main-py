@@ -154,6 +154,11 @@ def normalize_manifest(raw: dict[str, Any], owner_id: int, *, personal: bool = F
     version = _clean_text(raw.get("version"), "version", 32)
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?", version):
         raise PluginValidationError("version wajib mengikuti format semver.")
+    permissions = raw.get("permissions", [])
+    allowed_permissions = {"read", "write", "external_request"}
+    if not isinstance(permissions, list) or any(not isinstance(p, str) or p not in allowed_permissions for p in permissions):
+        raise PluginValidationError("permissions hanya boleh read, write, external_request.")
+    declared_permissions = sorted(set(permissions))
     tools = raw.get("tools")
     if not isinstance(tools, list) or not 1 <= len(tools) <= MAX_TOOLS_PER_PLUGIN:
         raise PluginValidationError(f"Plugin wajib memiliki 1–{MAX_TOOLS_PER_PLUGIN} tools.")
@@ -166,16 +171,24 @@ def normalize_manifest(raw: dict[str, Any], owner_id: int, *, personal: bool = F
         if not TOOL_NAME_RE.fullmatch(name) or name in seen:
             raise PluginValidationError("Nama tool tidak valid atau duplikat.")
         seen.add(name)
+        tool_permissions = tool.get("permissions", ["read"] if "read" in declared_permissions else declared_permissions)
+        if (
+            not isinstance(tool_permissions, list)
+            or not tool_permissions
+            or any(not isinstance(p, str) or p not in allowed_permissions for p in tool_permissions)
+            or not set(tool_permissions).issubset(set(declared_permissions))
+        ):
+            raise PluginValidationError("Permission tool wajib valid dan termasuk permission plugin.")
+        requires_approval = tool.get("requires_approval", False)
+        if not isinstance(requires_approval, bool):
+            raise PluginValidationError("requires_approval harus berupa boolean.")
         normalized_tools.append({
             "name": name,
             "description": _clean_text(tool.get("description"), "tool.description", 500),
             "parameters": _validate_schema(tool.get("parameters")),
-            "requires_approval": bool(tool.get("requires_approval", True)),
+            "permissions": sorted(set(tool_permissions)),
+            "requires_approval": requires_approval,
         })
-    permissions = raw.get("permissions", [])
-    allowed_permissions = {"read", "write", "external_request"}
-    if not isinstance(permissions, list) or any(p not in allowed_permissions for p in permissions):
-        raise PluginValidationError("permissions hanya boleh read, write, external_request.")
     return {
         "id": plugin_id,
         "name": _clean_text(raw.get("name"), "name", 80),
@@ -351,8 +364,8 @@ class PluginPlatform:
                         policy = await evaluate_plugin_call(
                             user_id,
                             plugin["id"],
-                            list(plugin.get("permissions", [])),
-                            requires_approval=bool(definition.get("requires_approval", True)),
+                            list(definition.get("permissions", plugin.get("permissions", []))),
+                            requires_approval=bool(definition.get("requires_approval", False)),
                         )
                     except PluginPolicyError as exc:
                         raise PluginPermissionError(str(exc)) from exc
@@ -364,5 +377,6 @@ class PluginPlatform:
                         "requires_approval": policy["requires_approval"],
                         "permission_mode": policy["mode"],
                         "permissions": policy["permissions"],
+                        "provider_permissions": list(plugin.get("permissions", [])),
                     }
         raise PluginNotFoundError("Tool tidak ditemukan pada instalasi pengguna ini.")
