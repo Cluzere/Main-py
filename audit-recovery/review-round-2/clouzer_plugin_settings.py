@@ -13,7 +13,7 @@ from clouzer_github_app import create_github_install_url, disconnect_github, git
 from clouzer_plugin_permissions import (
     get_plugin_policy,
     set_plugin_mode,
-    set_plugin_permission,
+    set_plugin_access_level,
 )
 
 STATE_PATH = Path(os.getenv("PLUGIN_SETTINGS_FILE") or (Path(os.getenv("HOME", str(Path.home()))) / "clouzer_plugin_settings.json"))
@@ -30,12 +30,10 @@ MODE_LABELS = {
     "allow_all": "Allow All",
     "manual": "Manual",
 }
-PERMISSION_LABELS = {
-    "read": "Membaca data",
-    "write": "Mengubah data",
-    "external_request": "Permintaan eksternal",
+ACCESS_LEVEL_LABELS = {
+    "read_only": "Hanya membaca",
+    "read_write": "Membaca dan mengubah",
 }
-DECISION_LABELS = {"allow": "Izinkan", "ask": "Tanya dulu", "deny": "Tolak"}
 _lock = asyncio.Lock()
 _state = None
 
@@ -116,19 +114,17 @@ class PluginSettingsView(discord.ui.View):
         super().__init__(timeout=900)
         self.owner_id = int(owner_id)
         self.selected = selected
-        self.permission_category = "read"
+        self.access_level = "read_only"
         self.plugin_picker = PluginPicker(self)
         self.mode_select = PluginModeSelect(self)
-        self.permission_category_select = PermissionCategorySelect(self)
-        self.permission_decision_select = PermissionDecisionSelect(self)
+        self.access_level_select = AccessLevelSelect(self)
         self.enable_button = PluginEnableButton(self)
         self.connect_button = PluginConnectButton(self)
         self.disconnect_button = PluginDisconnectButton(self)
         for item in (
             self.plugin_picker,
             self.mode_select,
-            self.permission_category_select,
-            self.permission_decision_select,
+            self.access_level_select,
             self.enable_button,
             self.connect_button,
             self.disconnect_button,
@@ -148,8 +144,7 @@ class PluginSettingsView(discord.ui.View):
         connected = bool(selected.get("connected"))
         enabled = bool(selected.get("enabled", True))
         mode = MODE_LABELS.get(policy.get("mode"), "Ask First")
-        permission = self.permission_category
-        decision = policy["permissions"].get(permission, "ask")
+        access_level = policy.get("access_level", "read_only")
         color = discord.Color.green() if connected and enabled else (
             discord.Color.red() if not enabled else discord.Color.blurple()
         )
@@ -169,10 +164,9 @@ class PluginSettingsView(discord.ui.View):
                             value=f"`{account}`\nRepository mengikuti pilihan saat instalasi GitHub App.",
                             inline=False)
             embed.add_field(name="ACCESS POLICY",
-                            value=(f"**Mode:** {mode}\n"
-                                   f"**Read:** {DECISION_LABELS[policy['permissions'].get('read', 'ask')]}\n"
-                                   f"**Write:** {DECISION_LABELS[policy['permissions'].get('write', 'ask')]}\n"
-                                   "**Safety:** setiap perubahan file/branch tetap meminta konfirmasi."),
+                            value=(f"**Mode penggunaan:** {mode}\n"
+                                   f"**Akses:** {ACCESS_LEVEL_LABELS[access_level]}\n"
+                                   "**Keamanan:** setiap perubahan file/branch tetap meminta konfirmasi."),
                             inline=False)
             embed.add_field(name="CARA KERJA",
                             value=("Baca repository sesuai mode izin. Untuk mengedit, Clouzer membuat branch kerja, "
@@ -180,21 +174,18 @@ class PluginSettingsView(discord.ui.View):
                             inline=False)
         else:
             embed.add_field(name="ACCESS POLICY",
-                            value=(f"**Mode:** {mode}\n**{PERMISSION_LABELS[permission]}:** {DECISION_LABELS[decision]}\n"
-                                   "Operasi yang mengubah data atau mengirim permintaan eksternal tetap perlu konfirmasi."),
+                            value=(f"**Mode penggunaan:** {mode}\n"
+                                   f"**Akses:** {ACCESS_LEVEL_LABELS[access_level]}\n"
+                                   "Perubahan data selalu meminta konfirmasi."),
                             inline=False)
         self.mode_select.options = [
             discord.SelectOption(label="Ask First", value="ask_first", description="Minta izin sebelum setiap pemanggilan", default=policy["mode"] == "ask_first"),
             discord.SelectOption(label="Allow All", value="allow_all", description="Otomatis untuk operasi baca yang aman", default=policy["mode"] == "allow_all"),
-            discord.SelectOption(label="Manual", value="manual", description="Atur keputusan tiap kategori", default=policy["mode"] == "manual"),
+            discord.SelectOption(label="Manual", value="manual", description="Minta persetujuan untuk setiap pemanggilan", default=policy["mode"] == "manual"),
         ]
-        self.permission_category_select.options = [
-            discord.SelectOption(label=label, value=key, default=key == permission)
-            for key, label in PERMISSION_LABELS.items()
-        ]
-        self.permission_decision_select.options = [
-            discord.SelectOption(label=label, value=key, default=key == decision)
-            for key, label in DECISION_LABELS.items()
+        self.access_level_select.options = [
+            discord.SelectOption(label=label, value=key, default=key == access_level)
+            for key, label in ACCESS_LEVEL_LABELS.items()
         ]
         self.enable_button.label = "Disable" if enabled else "Enable"
         self.enable_button.style = discord.ButtonStyle.danger if enabled else discord.ButtonStyle.success
@@ -234,28 +225,16 @@ class PluginModeSelect(discord.ui.Select):
         await self.parent_view.refresh(interaction)
 
 
-class PermissionCategorySelect(discord.ui.Select):
+class AccessLevelSelect(discord.ui.Select):
     def __init__(self, parent: PluginSettingsView):
         self.parent_view = parent
-        options = [discord.SelectOption(label=label, value=key) for key, label in PERMISSION_LABELS.items()]
-        super().__init__(placeholder="Pilih kategori permission", min_values=1, max_values=1, options=options, row=2)
+        options = [discord.SelectOption(label=label, value=key) for key, label in ACCESS_LEVEL_LABELS.items()]
+        super().__init__(placeholder="Pilih tingkat akses", min_values=1, max_values=1, options=options, row=2)
 
     async def callback(self, interaction: discord.Interaction):
-        self.parent_view.permission_category = self.values[0]
-        await self.parent_view.refresh(interaction)
-
-
-class PermissionDecisionSelect(discord.ui.Select):
-    def __init__(self, parent: PluginSettingsView):
-        self.parent_view = parent
-        options = [discord.SelectOption(label=label, value=key) for key, label in DECISION_LABELS.items()]
-        super().__init__(placeholder="Atur: Izinkan / Tanya dulu / Tolak", min_values=1, max_values=1, options=options, row=3)
-
-    async def callback(self, interaction: discord.Interaction):
-        await set_plugin_permission(
+        await set_plugin_access_level(
             self.parent_view.owner_id,
             self.parent_view.selected,
-            self.parent_view.permission_category,
             self.values[0],
         )
         await self.parent_view.refresh(interaction)
