@@ -63,6 +63,14 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("github_get_workflow_job_logs", names)
         self.assertIn("github_list_workflow_artifacts", names)
 
+    def test_git_refs_preserve_branch_slashes_and_reject_path_traversal(self):
+        self.assertEqual(ext._safe_segment("feature/read-write", "ref"), "feature/read-write")
+        self.assertEqual(ext._safe_segment("feature/read-write", "branch"), "feature/read-write")
+        with self.assertRaisesRegex(ValueError, "path tidak valid"):
+            ext._safe_segment("docs/../README.md", "path")
+        with self.assertRaisesRegex(ValueError, "ref tidak valid"):
+            ext._safe_segment("feature/../main", "ref")
+
     def test_write_actions_are_separately_classified(self):
         self.assertEqual(ext.github_tool_permission("github_get_repository_tree"), "read")
         self.assertEqual(ext.github_tool_permission("github_dispatch_workflow"), "write")
@@ -107,6 +115,20 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(result["entries"][0]["name"], "README.md")
         self.assertTrue(session.calls[0][1].endswith("/contents"))
+
+    async def test_issue_label_filters_are_serialized_for_github_rest(self):
+        session = FakeSession(FakeResponse(payload=[
+            {"number": 1, "title": "Bug", "labels": [{"name": "bug"}, {"name": "urgent"}]}
+        ]))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_list_issues",
+                {"repository": "owner/repo", "state": "open", "labels": ["bug", "urgent"]},
+                session,
+            )
+        self.assertIn("labels=bug%2Curgent", session.calls[0][1])
+        self.assertIn("state=open", session.calls[0][1])
+        self.assertEqual(result["data"][0]["number"], 1)
 
     async def test_workflow_dispatch_posts_ref_and_inputs(self):
         session = FakeSession(FakeResponse(status=204, raw=b""))
@@ -255,6 +277,70 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["truncated"], True)
         self.assertEqual(len(result["logs"]), 25000)
         self.assertTrue(session.url.endswith("/actions/jobs/321/logs"))
+
+
+    async def test_large_master_memory_file_is_read_in_complete_chunks(self):
+        import base64
+        content = ("MASTER MEMORY LINE\\n" * 16000).encode("utf-8")
+        payload = {
+            "type": "file",
+            "encoding": "base64",
+            "content": base64.b64encode(content).decode("ascii"),
+            "sha": "c" * 40,
+        }
+        session = FakeSession(FakeResponse(payload=payload))
+        with (
+            patch.object(app, "_installation_token", new=AsyncMock(return_value="token")),
+            patch.object(app, "_headers", return_value={}),
+        ):
+            first = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory", "path": "MASTER_MEMORY_CLASHER_AI.md", "ref": "main"},
+                session,
+            )
+            second = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory", "path": "MASTER_MEMORY_CLASHER_AI.md",
+                 "ref": "main", "offset": first["next_offset"]},
+                session,
+            )
+        self.assertGreater(first["size_bytes"], 256 * 1024)
+        self.assertFalse(first["complete"])
+        self.assertEqual(first["offset"], 0)
+        self.assertIsNotNone(first["next_offset"])
+        self.assertEqual(second["offset"], first["next_offset"])
+        self.assertTrue(second["content"])
+        self.assertEqual(first["sha"], "c" * 40)
+
+    def test_runtime_keeps_github_tools_enabled_for_multi_step_continuation(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        start = source.index("                if github_calls:")
+        end = source.index("                unsupported_calls = ", start)
+        block = source[start:end]
+        self.assertIn("while pending_github_calls", block)
+        self.assertIn("github_round < 8", block)
+        self.assertIn("github_total_calls < 48", block)
+        self.assertIn("allow_tools=True", block)
+        self.assertIn("additional_tools=turn_plugin_tools", block)
+        self.assertIn("extra_input=github_history", block)
+        self.assertIn("next_offset", source[source.index("STATUS INTEGRASI GITHUB"):start])
+
+    def test_runtime_can_force_github_read_file_after_discovery(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        self.assertIn("tool_choice: str | dict | None = None", source)
+        self.assertIn('"tool_choice": (tool_choice if tool_choice is not None else "auto") if allow_tools else "none"', source)
+        self.assertIn('{"type": "function", "name": "github_read_file"}', source)
+        self.assertIn("requested_file_basenames - github_read_completed_paths", source)
+        self.assertIn('result.get("complete") is True', source)
+
+    async def test_github_read_file_schema_exposes_chunk_controls(self):
+        tool = next(x for x in app._base_github_tools() if x["name"] == "github_read_file")
+        props = tool["parameters"]["properties"]
+        self.assertIn("offset", props)
+        self.assertIn("max_chars", props)
+        self.assertIn("next_offset", tool["description"])
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ PENDING_LOCK = asyncio.Lock()
 STORE_LOCK = asyncio.Lock()
 _TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 _REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
-MAX_FILE_BYTES = 256 * 1024
+MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_RESPONSE_BYTES = 1024 * 1024
 
 
@@ -360,7 +360,23 @@ async def verify_github_connection(discord_user_id: int) -> dict[str, Any]:
         return {"status": "not_connected", "connected": False}
     try:
         async with aiohttp.ClientSession() as session:
-            token = await _installation_token(discord_user_id, session, "read")
+            # Verify the complete capability profile exposed by the GitHub workspace,
+            # not merely Contents:read. Otherwise Discord can show "Connected" while
+            # Actions dispatch, workflow edits, PRs, or issue writes fail at runtime.
+            token = await _installation_token_with_permissions(
+                discord_user_id,
+                session,
+                {
+                    "contents": "write",
+                    "actions": "write",
+                    "workflows": "write",
+                    "issues": "write",
+                    "pull_requests": "write",
+                    "checks": "read",
+                    "statuses": "read",
+                    "administration": "read",
+                },
+            )
             async with session.get(
                 f"{API}/installation/repositories?per_page=1&page=1",
                 headers=_headers(token),
@@ -519,8 +535,8 @@ def _base_github_tools() -> list[dict[str, Any]]:
          "description": "List branch pada repository yang diizinkan.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201)}, "required": ["repository"]}},
         {"type": "function", "name": "github_read_file",
-         "description": "Baca file teks. Mengembalikan blob SHA untuk update yang aman.",
-         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100)}, "required": ["repository", "path"]}},
+         "description": "Baca isi file GitHub secara lengkap per potongan. Setelah tree/list, WAJIB panggil tool ini untuk membaca konten. Gunakan offset dari next_offset sampai selesai; jangan menyimpulkan isi file dari metadata. Mengembalikan blob SHA untuk update yang aman.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100), "offset": {"type": "integer", "minimum": 0, "maximum": 20971520}, "max_chars": {"type": "integer", "minimum": 1000, "maximum": 12000}}, "required": ["repository", "path"]}},
         {"type": "function", "name": "github_create_branch",
          "description": "Buat branch kerja dari base_branch. Jangan menulis langsung ke branch produksi.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "branch": text_arg("Nama branch baru.", 200), "base_branch": text_arg("Branch sumber.", 100)}, "required": ["repository", "branch", "base_branch"]}},
@@ -546,7 +562,7 @@ async def execute_github_tool(
         return await execute_extended_github_tool(discord_user_id, tool_name, arguments, session)
     read_args = {
         "github_list_repositories": {"page"}, "github_get_repository": {"repository"},
-        "github_list_branches": {"repository"}, "github_read_file": {"repository", "path", "ref"},
+        "github_list_branches": {"repository"}, "github_read_file": {"repository", "path", "ref", "offset", "max_chars"},
     }
     write_args = {
         "github_create_branch": {"repository", "branch", "base_branch"},
@@ -651,7 +667,7 @@ async def execute_github_tool(
             raise ValueError("Clouzer hanya boleh menulis ke branch kerja, bukan default branch repository.")
         content, message = arguments.get("content"), arguments.get("message")
         if not isinstance(content, str) or not content or len(content.encode("utf-8")) > MAX_FILE_BYTES:
-            raise ValueError("Isi file wajib berupa teks UTF-8 maksimal 256 KB.")
+            raise ValueError("Isi file wajib berupa teks UTF-8 maksimal 20 MB.")
         if not isinstance(message, str) or not message.strip() or len(message) > 200 or any(ord(ch) < 32 for ch in message):
             raise ValueError("Pesan commit wajib diisi dan maksimal 200 karakter.")
         payload = {"message": message.strip(), "content": base64.b64encode(content.encode("utf-8")).decode("ascii"), "branch": branch}
@@ -665,9 +681,10 @@ async def execute_github_tool(
     request_method = getattr(session, method.lower())
     async with request_method(url, headers={**headers, **({"Content-Type": "application/json"} if payload is not None else {})},
                               json=payload, timeout=timeout, allow_redirects=False) as response:
-        raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
-        if len(raw) > MAX_RESPONSE_BYTES:
-            raise RuntimeError("Respons GitHub melewati batas ukuran.")
+        response_limit = (MAX_FILE_BYTES * 2) if tool_name == "github_read_file" else MAX_RESPONSE_BYTES
+        raw = await response.content.read(response_limit + 1)
+        if len(raw) > response_limit:
+            raise RuntimeError("Respons GitHub melewati batas ukuran yang didukung API.")
         expected = {200} if method == "GET" or tool_name == "github_update_file" else {201}
         if response.status not in expected:
             try:
@@ -715,17 +732,42 @@ async def execute_github_tool(
             )
 
     if tool_name == "github_read_file":
-        if not isinstance(data, dict) or data.get("type") != "file" or data.get("encoding") != "base64":
-            raise RuntimeError("Path tidak menunjuk ke file teks biasa.")
+        if not isinstance(data, dict) or data.get("type") != "file":
+            raise RuntimeError("Path tidak menunjuk ke file biasa.")
+        blob_data = data
+        if data.get("encoding") != "base64" or not data.get("content"):
+            blob_sha = data.get("sha")
+            if not isinstance(blob_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", blob_sha):
+                raise RuntimeError("GitHub tidak memberikan blob SHA untuk membaca file besar.")
+            async with session.get(base + "/git/blobs/" + blob_sha, headers=headers,
+                                   timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as blob_response:
+                blob_raw = await blob_response.content.read(MAX_FILE_BYTES * 2 + 1)
+                if len(blob_raw) > MAX_FILE_BYTES * 2:
+                    raise RuntimeError("Blob GitHub terlalu besar untuk diproses dalam satu sesi.")
+                if blob_response.status != 200:
+                    raise RuntimeError(f"GitHub gagal mengambil blob file (HTTP {blob_response.status}).")
+                blob_data = _parse_github_json(blob_raw, blob_response, "github_read_file_blob")
+        if blob_data.get("encoding") != "base64":
+            raise RuntimeError("Encoding blob GitHub tidak didukung untuk file teks.")
         try:
-            content = base64.b64decode(str(data.get("content") or "").replace("\n", ""), validate=True)
+            content = base64.b64decode(str(blob_data.get("content") or "").replace("\n", ""), validate=True)
         except Exception as exc:
             raise RuntimeError("Konten file GitHub tidak valid.") from exc
         if len(content) > MAX_FILE_BYTES:
-            raise RuntimeError("File melebihi batas 256 KB.")
+            raise RuntimeError("File melampaui kapasitas pembacaan 20 MB.")
         decoded = content.decode("utf-8", errors="replace")
+        offset = arguments.get("offset", 0)
+        max_chars = arguments.get("max_chars", 12000)
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset > len(decoded):
+            raise ValueError("Offset pembacaan file tidak valid.")
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 1000 <= max_chars <= 12000:
+            raise ValueError("Ukuran potongan file harus 1.000–12.000 karakter.")
+        end_offset = min(len(decoded), offset + max_chars)
         return {"repository": arguments["repository"], "path": arguments["path"],
-                "content": decoded[:20000], "sha": data.get("sha"), "truncated": len(decoded) > 20000}
+                "content": decoded[offset:end_offset], "sha": data.get("sha"),
+                "size_bytes": len(content), "total_chars": len(decoded),
+                "offset": offset, "next_offset": end_offset if end_offset < len(decoded) else None,
+                "complete": end_offset >= len(decoded), "truncated": end_offset < len(decoded)}
     if tool_name == "github_list_repositories":
         items = data.get("repositories", []) if isinstance(data, dict) else []
         return {"repositories": [{"full_name": x.get("full_name"), "private": x.get("private"),

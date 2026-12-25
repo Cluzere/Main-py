@@ -5008,6 +5008,7 @@ class ClouzerBot(commands.Bot):
         file_generation: bool = False,
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
+        tool_choice: str | dict | None = None,
     ) -> tuple[str, list[dict]]:
         """GWM admission precedes quota consumption and provider concurrency."""
         _diag_loop = asyncio.get_running_loop()
@@ -5071,6 +5072,7 @@ class ClouzerBot(commands.Bot):
                             messages, target_msg, mode,
                             allow_tools=allow_tools, allow_image_tool=allow_image_tool, extra_input=extra_input,
                             additional_tools=additional_tools,
+                            tool_choice=tool_choice,
                             _diag_timing=attempt_diag,
                             file_generation=file_generation,
                             file_format=file_format,
@@ -5130,6 +5132,7 @@ class ClouzerBot(commands.Bot):
         file_generation: bool = False,
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
+        tool_choice: str | dict | None = None,
     ) -> tuple[str, list[dict]]:
         url = f"{XINGCHI_BASE_URL}/responses"
         headers = {
@@ -5250,7 +5253,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             "instructions": instructions,
             "input": input_items,
             "tools": tools if allow_tools else [],
-            "tool_choice": "auto" if allow_tools else "none",
+            "tool_choice": (tool_choice if tool_choice is not None else "auto") if allow_tools else "none",
             "reasoning": {"effort": effort},
             "max_output_tokens": max_tokens,
             "stream": True,
@@ -5919,8 +5922,12 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     "Jika status connected_tools_loaded, gunakan tool GitHub yang tersedia untuk "
                                     "membaca atau mengelola repository sesuai izin; jangan meminta username atau "
                                     "link repo sebagai pengganti pemanggilan tool. Saat diminta menemukan file, "
-                                    "WAJIB mulai dari github_get_repository_tree atau github_list_directory; "
-                                    "jangan menebak nama/path file dan jangan meminta screenshot direktori. "
+                                    "WAJIB mulai dari github_get_repository_tree atau github_list_directory untuk menemukan path, " 
+                                    "lalu WAJIB membaca isi file dengan github_read_file; tree/list hanya metadata, bukan isi. "
+                                    "Untuk file besar, baca berulang memakai offset=next_offset sampai complete=true; "
+                                    "jangan berhenti setelah potongan pertama, jangan mengklaim file sudah terbaca penuh sebelum complete=true, "
+                                    "dan jangan pernah menyatakan tool pembaca konten tidak tersedia jika github_read_file ada. "
+                                    "Jangan menebak isi dari nama, ukuran, SHA, atau metadata. "
                                     "Untuk workflow/build/CI, cari workflow yang tersedia, dispatch hanya workflow "
                                     "yang sesuai, lalu pantau run, jobs, logs, dan artifacts sampai hasil terverifikasi. "
                                     "Jika discord_user_not_connected, jelaskan bahwa akun GitHub belum terhubung "
@@ -6065,96 +6072,225 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 github_tool_names = {tool["name"] for tool in github_tools()}
                 github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
                 if github_calls:
-                    github_outputs = []
-                    for github_index, github_call in enumerate(github_calls, 1):
-                        call_id = github_call.get("call_id")
-                        try:
-                            progress_args = json.loads(github_call.get("arguments") or "{}")
-                        except Exception:
-                            progress_args = {}
+                    github_tool_names = {tool["name"] for tool in turn_plugin_tools}
+                    pending_github_calls = list(github_calls)
+                    github_history = []
+                    github_total_calls = 0
+                    github_round = 0
+                    github_last_error = None
+                    github_user_request_text = "\n".join(
+                        str(message.get("content") or "")
+                        for message in payload_messages
+                        if isinstance(message, dict) and message.get("role") == "user"
+                    )
+                    github_read_intent = bool(re.search(
+                        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\b|master[\s_-]*memory",
+                        github_user_request_text, re.I,
+                    ))
+                    requested_file_basenames = {
+                        os.path.basename(match.group(0)).casefold()
+                        for match in re.finditer(
+                            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
+                            github_user_request_text, re.I,
+                        )
+                    }
+                    github_discovery_seen = False
+                    github_read_seen = False
+                    github_read_incomplete = False
+                    github_read_completed_paths = set()
+                    github_read_failed_paths = set()
+                    # Keep the model/tool exchange alive until the model has no more GitHub
+                    # calls. Force github_read_file after discovery when the user asked for
+                    # content, and force further chunks until complete=true.
+                    while pending_github_calls and github_round < 8 and github_total_calls < 48:
+                        github_round += 1
+                        round_outputs = []
+                        for github_index, github_call in enumerate(pending_github_calls, 1):
+                            github_total_calls += 1
+                            call_id = github_call.get("call_id")
+                            try:
+                                progress_args = json.loads(github_call.get("arguments") or "{}")
+                                if not isinstance(progress_args, dict):
+                                    progress_args = {}
+                            except Exception:
+                                progress_args = {}
+                            await edit_turn_status_message(
+                                status_msg,
+                                stage="github_tool_started",
+                                content=github_tool_progress_text(
+                                    github_call.get("name"), progress_args,
+                                    github_total_calls, min(48, github_total_calls + len(pending_github_calls) - github_index)
+                                ),
+                            )
+                            try:
+                                github_args = json.loads(github_call.get("arguments") or "{}")
+                                if not isinstance(github_args, dict):
+                                    raise ValueError("Argumen GitHub harus berupa objek.")
+                                if not await is_plugin_enabled(user.id, "github"):
+                                    raise PluginPolicyError("Plugin GitHub sedang dinonaktifkan.")
+                                from clouzer_github_extended import github_tool_permission, is_extended_github_tool
+                                write_tools = {"github_create_branch", "github_create_file", "github_update_file"}
+                                permission = (
+                                    github_tool_permission(github_call["name"])
+                                    if is_extended_github_tool(github_call["name"])
+                                    else ("write" if github_call["name"] in write_tools else "read")
+                                )
+                                decision = await evaluate_plugin_call(
+                                    user.id, "github", [permission], requires_approval=False
+                                )
+                                if decision["requires_approval"]:
+                                    approved = await request_github_approval(
+                                        user, github_call["name"], github_args
+                                    )
+                                    if not approved:
+                                        raise PluginPolicyError(
+                                            "Pengguna tidak menyetujui tindakan ini atau permintaan izin kedaluwarsa. "
+                                            "Tidak ada perubahan GitHub yang dijalankan."
+                                        )
+                                result = await execute_github_tool(
+                                    user.id, github_call["name"], github_args, self.http_session
+                                )
+                                if github_call["name"] in {"github_get_repository_tree", "github_list_directory"}:
+                                    github_discovery_seen = True
+                                if github_call["name"] == "github_read_file":
+                                    github_read_seen = True
+                                    read_path = str(github_args.get("path") or "")
+                                    read_basename = os.path.basename(read_path).casefold()
+                                    if isinstance(result, dict) and result.get("complete") is True:
+                                        github_read_completed_paths.add(read_basename)
+                                        github_read_incomplete = False
+                                    else:
+                                        github_read_incomplete = True
+                                result_text = json.dumps(
+                                    {"success": True, "data": result}, ensure_ascii=False
+                                )
+                                logging.info(
+                                    "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d tool=%s path=%s offset=%s complete=%s",
+                                    user.id, github_round, github_call.get("name"),
+                                    str(github_args.get("path") or "")[:180],
+                                    github_args.get("offset", 0),
+                                    result.get("complete") if isinstance(result, dict) else None,
+                                )
+                            except Exception as plugin_exc:
+                                github_last_error = type(plugin_exc).__name__
+                                if github_call.get("name") == "github_read_file":
+                                    failed_path = os.path.basename(str(github_args.get("path") or "")).casefold()
+                                    if failed_path:
+                                        github_read_failed_paths.add(failed_path)
+                                logging.exception(
+                                    "[PLUGIN] GitHub tool failed user_id=%s tool=%s",
+                                    user.id, github_call.get("name"),
+                                )
+                                result_text = json.dumps({
+                                    "success": False,
+                                    "reason": str(plugin_exc)[:1000],
+                                }, ensure_ascii=False)
+                            if call_id:
+                                round_outputs.extend([
+                                    github_call,
+                                    {
+                                        "type": "function_call_output",
+                                        "call_id": call_id,
+                                        "output": result_text[:30000],
+                                    },
+                                ])
+                        github_history.extend(round_outputs)
                         await edit_turn_status_message(
                             status_msg,
-                            stage="github_tool_started",
-                            content=github_tool_progress_text(
-                                github_call.get("name"), progress_args, github_index, len(github_calls)
+                            stage="github_tools_completed",
+                            content=(
+                                "🐙 *GitHub: hasil tahap " + str(github_round)
+                                + " diterima. Memeriksa apakah masih ada file/chunk lanjutan...*"
                             ),
                         )
-                    for github_index, github_call in enumerate(github_calls, 1):
-                        call_id = github_call.get("call_id")
-                        tool_label = github_progress_labels.get(github_call.get("name"), "Menjalankan operasi GitHub")
                         try:
-                            progress_args = json.loads(github_call.get("arguments") or "{}")
-                        except Exception:
-                            progress_args = {}
-                        progress_repo = str(progress_args.get("repository") or progress_args.get("repo") or "").strip()
-                        progress_detail = " · " + progress_repo if progress_repo else ""
-                        await edit_turn_status_message(
-                            status_msg,
-                            stage="github_tool_started",
-                            content=f"🐙 *{tool_label}*{progress_detail} ({github_index}/{len(github_calls)})...",
-                        )
-                        try:
-                            github_args = json.loads(github_call.get("arguments") or "{}")
-                            if not isinstance(github_args, dict):
-                                raise ValueError("Argumen GitHub harus berupa objek.")
-                            if not await is_plugin_enabled(user.id, "github"):
-                                raise PluginPolicyError("Plugin GitHub sedang dinonaktifkan.")
-                            from clouzer_github_extended import github_tool_permission, is_extended_github_tool
-                            write_tools = {"github_create_branch", "github_create_file", "github_update_file"}
-                            permission = (github_tool_permission(github_call["name"]) if is_extended_github_tool(github_call["name"])
-                                          else ("write" if github_call["name"] in write_tools else "read"))
-                            decision = await evaluate_plugin_call(
-                                user.id, "github", [permission], requires_approval=False
+                            remaining_requested_files = (
+                                requested_file_basenames
+                                - github_read_completed_paths
+                                - github_read_failed_paths
                             )
-                            if decision["requires_approval"]:
-                                approved = await request_github_approval(
-                                    user, github_call["name"], github_args
+                            force_content_read = bool(
+                                github_read_intent
+                                and (
+                                    bool(remaining_requested_files)
+                                    or github_read_incomplete
+                                    or (github_discovery_seen and not github_read_seen and not requested_file_basenames)
                                 )
-                                if not approved:
-                                    raise PluginPolicyError(
-                                        "Pengguna tidak menyetujui tindakan ini atau permintaan izin kedaluwarsa. "
-                                        "Tidak ada perubahan GitHub yang dijalankan."
-                                    )
-                            result = await execute_github_tool(
-                                user.id, github_call["name"], github_args, self.http_session
                             )
-                            result_text = json.dumps({"success": True, "data": result}, ensure_ascii=False)
-                        except Exception as plugin_exc:
-                            logging.warning(
-                                "[PLUGIN] GitHub tool rejected user_id=%s tool=%s reason=%s",
-                                user.id, github_call.get("name"), type(plugin_exc).__name__,
+                            plugin_follow_text, next_calls = await self.run_responses_ai(
+                                payload_messages,
+                                status_msg,
+                                mode=mode,
+                                allow_tools=True,
+                                allow_image_tool=False,
+                                extra_input=github_history,
+                                additional_tools=turn_plugin_tools,
+                                tool_choice=(
+                                    {"type": "function", "name": "github_read_file"}
+                                    if force_content_read else None
+                                ),
                             )
-                            result_text = json.dumps({
-                                "success": False,
-                                "reason": str(plugin_exc)[:500],
-                            }, ensure_ascii=False)
-                        if call_id:
-                            github_outputs.extend([
-                                github_call,
-                                {"type": "function_call_output", "call_id": call_id, "output": result_text[:30000]},
-                            ])
-                    await edit_turn_status_message(
-                        status_msg,
-                        stage="github_tools_completed",
-                        content="🐙 *Operasi GitHub selesai. CLOUZER sedang menyusun ringkasan hasil...*",
-                    )
-                    try:
-                        plugin_follow_text, _ = await self.run_responses_ai(
-                            payload_messages,
-                            status_msg,
-                            mode=mode,
-                            allow_tools=False,
-                            allow_image_tool=False,
-                            extra_input=github_outputs,
+                            if plugin_follow_text:
+                                reply_text = plugin_follow_text
+                            pending_github_calls = [
+                                fc for fc in (next_calls or [])
+                                if fc.get("name") in github_tool_names
+                            ]
+                            function_calls = [
+                                fc for fc in (next_calls or [])
+                                if fc.get("name") not in github_tool_names
+                            ]
+                        except Exception:
+                            logging.exception(
+                                "[PLUGIN] GitHub multi-step continuation failed user_id=%s round=%d",
+                                user.id, github_round,
+                            )
+                            github_last_error = "continuation_failed"
+                            pending_github_calls = []
+                            if not reply_text:
+                                reply_text = "⚠️ GitHub berhasil menjalankan sebagian langkah, tetapi kelanjutan pembacaan gagal."
+                            break
+                    if pending_github_calls:
+                        logging.error(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s stop=iteration_limit rounds=%d calls=%d",
+                            user.id, github_round, github_total_calls,
                         )
-                        if plugin_follow_text:
-                            reply_text = plugin_follow_text
-                    except Exception:
-                        logging.exception("[PLUGIN] GitHub continuation failed user_id=%s", user.id)
                         reply_text = (
                             (reply_text + "\n\n") if reply_text else ""
-                        ) + "⚠️ Data GitHub sudah diproses, tetapi model gagal menyusun ringkasan hasil."
-                    function_calls = [fc for fc in function_calls if fc not in github_calls]
+                        ) + "⚠️ Pembacaan GitHub belum lengkap: batas langkah otomatis tercapai. Tidak ada klaim bahwa seluruh file sudah terbaca."
+                    elif github_last_error:
+                        logging.warning(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s completed_with_errors=%s rounds=%d calls=%d",
+                            user.id, github_last_error, github_round, github_total_calls,
+                        )
+                    if github_read_intent:
+                        not_completed = requested_file_basenames - github_read_completed_paths
+                        if not_completed:
+                            logging.error(
+                                "[GITHUB-READ-ORCHESTRATION] user_id=%s incomplete_files=%s completed=%d",
+                                user.id, sorted(not_completed), len(github_read_completed_paths),
+                            )
+                            reply_text = (
+                                (reply_text + "\n\n") if reply_text else ""
+                            ) + "⚠️ Pembacaan belum lengkap. File yang belum terverifikasi selesai: " + ", ".join(sorted(not_completed)) + "."
+                    if not github_last_error and not pending_github_calls:
+                        logging.info(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s verified_complete_files=%d rounds=%d calls=%d",
+                            user.id, len(github_read_completed_paths), github_round, github_total_calls,
+                        )
+                    if not github_last_error and not pending_github_calls and not github_read_intent:
+                        logging.info(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s status=tool_loop_finished rounds=%d calls=%d",
+                            user.id, github_round, github_total_calls,
+                        )
+                    else:
+                        logging.info(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s status=tool_loop_finished rounds=%d calls=%d",
+                            user.id, github_round, github_total_calls,
+                        )
+                    function_calls = [
+                        fc for fc in function_calls if fc.get("name") not in github_tool_names
+                    ]
 
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
                 if unsupported_calls:

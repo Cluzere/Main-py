@@ -123,7 +123,13 @@ def _safe_segment(value: Any, label: str) -> str:
     raw=str(value).strip()
     if len(raw)>500 or any(ord(ch)<32 for ch in raw) or raw in {".",".."}:
         raise ValueError(f"{label} tidak valid.")
-    return quote(raw,safe="/-" if label=="path" else "-._")
+    # Git refs and repository paths legitimately contain slashes (feature/foo).
+    # Preserve those separators while rejecting traversal and empty path segments.
+    if label in {"path", "branch", "ref", "base", "head", "tag"}:
+        if any(part in {"", ".", ".."} for part in raw.split("/")):
+            raise ValueError(f"{label} tidak valid.")
+        return quote(raw, safe="/-._")
+    return quote(raw, safe="-._")
 
 async def execute_extended_github_tool(discord_user_id: int, name: str, args: dict[str,Any], session: aiohttp.ClientSession) -> dict[str,Any]:
     spec=OPS[name]
@@ -195,8 +201,15 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     for key in optional:
         if not key or key in body_fields or key not in args or args[key] is None: continue
         value=args[key]
-        if isinstance(value,bool): value="1" if value else "0"
-        if isinstance(value,(str,int)): query[key]=str(value)
+        if isinstance(value,bool):
+            value="1" if value else "0"
+        elif isinstance(value, list):
+            # GitHub REST accepts comma-separated values for labels/assignees.
+            if any(not isinstance(item, (str, int)) or isinstance(item, bool) for item in value):
+                raise ValueError(f"Nilai {key} harus berupa daftar teks/angka.")
+            value=",".join(str(item) for item in value)
+        if isinstance(value,(str,int)):
+            query[key]=str(value)
     if name=="github_list_commits" and args.get("branch"):
         query["sha"]=str(args["branch"])
         query.pop("branch",None)
