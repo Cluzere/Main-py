@@ -91,13 +91,12 @@ def _normalize_plugin(current: dict[str, Any]) -> dict[str, Any]:
     if mode not in MODES:
         mode = "ask_first"
 
-    # Migrate the old per-category policy. Only an explicit legacy write=allow
-    # grants write capability; ask/deny and unknown values become read-only.
+    # Preserve legacy write capability when it was allowed or confirmation-gated.
     access_level = current.get("access_level")
     if access_level not in ACCESS_LEVELS:
         legacy = current.get("permissions", {})
         legacy_write = legacy.get("write") if isinstance(legacy, dict) else None
-        access_level = "read_write" if legacy_write == "allow" else "read_only"
+        access_level = "read_write" if legacy_write in {"allow", "ask"} else "read_only"
     return {"mode": mode, "access_level": access_level}
 
 
@@ -112,7 +111,7 @@ async def get_plugin_policy(user_id: int, plugin_id: str) -> dict[str, Any]:
         if not isinstance(current, dict):
             raise PluginPolicyError("Konfigurasi permission plugin tidak valid.")
         normalized = _normalize_plugin(current)
-        # Persist the compact schema so legacy external_request is removed on migration.
+        # Persist the compact schema so obsolete permission fields are removed on migration.
         plugins[str(plugin_id)] = normalized
         await asyncio.to_thread(_save)
         return json.loads(json.dumps(normalized))
