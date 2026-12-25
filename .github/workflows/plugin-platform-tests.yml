@@ -10,6 +10,9 @@ on:
       - "audit-recovery/review-round-2/clouzer_box_oauth.py"
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/tests/**"
+      - "audit-recovery/review-round-2/GITHUB_APP_SETUP.md"
+      - "audit-recovery/review-round-2/GITHUB_OAUTH_SETUP.md"
+      - "audit-recovery/review-round-2/wispbyte.env.example"
       - ".github/workflows/plugin-platform-tests.yml"
   push:
     branches:
