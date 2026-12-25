@@ -177,6 +177,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         q=str(args["query"])
         if args.get("repository"): q += " repo:"+str(args["repository"])
         if name=="github_search_pull_requests" and "is:pr" not in q: q += " is:pr"
+        if name=="github_search_issues" and "is:issue" not in q: q += " is:issue"
         query["q"]=q
     if query: url += "?"+urlencode(query)
     payload={key:args[key] for key in body_fields if key in args and key}
