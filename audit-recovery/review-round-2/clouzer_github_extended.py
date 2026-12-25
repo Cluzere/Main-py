@@ -26,6 +26,10 @@ from clouzer_github_app import (
 OPS: dict[str, tuple] = {
     "github_get_repository_tree": ({"contents":"read"}, "GET", "/git/trees/{ref}", ("repository","ref"), ("recursive",), ()),
     "github_list_directory": ({"contents":"read"}, "GET", "/contents/{path}", ("repository",), ("path","ref"), ()),
+    "github_search_branches": ({"contents":"read"}, "GET", "/search/branches", ("query",), ("repository","per_page","page"), ()),
+    "github_search_commits": ({"contents":"read"}, "GET", "/search/commits", ("query",), ("repository","per_page","page"), ()),
+    "github_search_issues": ({"issues":"read"}, "GET", "/search/issues", ("query",), ("repository","per_page","page"), ()),
+    "github_search_pull_requests": ({"pull_requests":"read"}, "GET", "/search/issues", ("query",), ("repository","per_page","page"), ()),
     "github_search_code": ({"contents":"read"}, "GET", "/search/code", ("query",), ("repository","per_page","page"), ()),
     "github_list_commits": ({"contents":"read"}, "GET", "/commits", ("repository",), ("branch","per_page","page"), ()),
     "github_get_commit": ({"contents":"read"}, "GET", "/commits/{ref}", ("repository","ref"), (), ()),
@@ -152,7 +156,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             await asyncio.sleep(8)
         return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
                 "html_url":last.get("html_url"),"completed":False,"timed_out":True}
-    base=API if name in {"github_get_rate_limit","github_search_code"} else _repo_base(args.get("repository"))
+    base=API if name in {"github_get_rate_limit","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
         if key=="path" and not args.get("path"):
@@ -169,9 +173,10 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     if name=="github_list_commits" and args.get("branch"):
         query["sha"]=str(args["branch"])
         query.pop("branch",None)
-    if name=="github_search_code":
+    if name in {"github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"}:
         q=str(args["query"])
         if args.get("repository"): q += " repo:"+str(args["repository"])
+        if name=="github_search_pull_requests" and "is:pr" not in q: q += " is:pr"
         query["q"]=q
     if query: url += "?"+urlencode(query)
     payload={key:args[key] for key in body_fields if key in args and key}
