@@ -1,8 +1,4 @@
-"""Per-user Discord UI for Clouzer plugin settings.
-
-Connection state is deliberately separate from the enable switch. This UI does
-not claim OAuth is connected until a provider adapter is integrated.
-"""
+"""Per-user Discord UI for plugin connections, enablement, and permission policy."""
 from __future__ import annotations
 
 import asyncio
@@ -13,10 +9,11 @@ from pathlib import Path
 
 import discord
 
-from clouzer_github_oauth import (
-    create_github_authorization_url,
-    disconnect_github,
-    github_is_connected,
+from clouzer_github_oauth import create_github_authorization_url, disconnect_github, github_is_connected
+from clouzer_plugin_permissions import (
+    get_plugin_policy,
+    set_plugin_mode,
+    set_plugin_permission,
 )
 
 STATE_PATH = Path(os.getenv("PLUGIN_SETTINGS_FILE", Path(__file__).with_name("plugin_settings.json")))
@@ -28,6 +25,17 @@ CATALOG = {
     "google_calendar": {"name": "Google Calendar", "description": "Periksa jadwal dan kelola event."},
     "box": {"name": "Box", "description": "Akses file dan folder Box."},
 }
+MODE_LABELS = {
+    "ask_first": "Ask First",
+    "allow_all": "Allow All",
+    "manual": "Manual",
+}
+PERMISSION_LABELS = {
+    "read": "Membaca data",
+    "write": "Mengubah data",
+    "external_request": "Permintaan eksternal",
+}
+DECISION_LABELS = {"allow": "Izinkan", "ask": "Tanya dulu", "deny": "Tolak"}
 _lock = asyncio.Lock()
 _state = None
 
@@ -73,7 +81,9 @@ async def _user_settings(user_id: int):
             plugins.setdefault(plugin_id, {"enabled": True, "connected": False})
         await asyncio.to_thread(_save)
         snapshot = json.loads(json.dumps(plugins))
-    # GitHub connection is derived from the encrypted credential store, never a UI flag.
+    for plugin_id in CATALOG:
+        snapshot[plugin_id]["policy"] = await get_plugin_policy(user_id, plugin_id)
+    # GitHub status is derived from the encrypted credential store, never a UI flag.
     snapshot["github"]["connected"] = await github_is_connected(user_id)
     return snapshot
 
@@ -94,7 +104,11 @@ async def _set_enabled(user_id: int, plugin_id: str, enabled: bool):
 def _status_line(plugin_id: str, settings: dict) -> str:
     connection = "🟢 Connected" if settings.get("connected") else "🔴 Disconnected"
     enabled = "Enabled" if settings.get("enabled", True) else "Disabled"
-    return f"**{CATALOG[plugin_id]['name']}**\n{CATALOG[plugin_id]['description']}\nKoneksi: {connection} · Penggunaan: **{enabled}**"
+    mode = MODE_LABELS.get(settings.get("policy", {}).get("mode"), "Ask First")
+    return (
+        f"**{CATALOG[plugin_id]['name']}**\n{CATALOG[plugin_id]['description']}\n"
+        f"Koneksi: {connection} · Penggunaan: **{enabled}** · Izin: **{mode}**"
+    )
 
 
 class PluginSettingsView(discord.ui.View):
@@ -102,7 +116,24 @@ class PluginSettingsView(discord.ui.View):
         super().__init__(timeout=900)
         self.owner_id = int(owner_id)
         self.selected = selected
-        self.add_item(PluginPicker(self))
+        self.permission_category = "read"
+        self.plugin_picker = PluginPicker(self)
+        self.mode_select = PluginModeSelect(self)
+        self.permission_category_select = PermissionCategorySelect(self)
+        self.permission_decision_select = PermissionDecisionSelect(self)
+        self.enable_button = PluginEnableButton(self)
+        self.connect_button = PluginConnectButton(self)
+        self.disconnect_button = PluginDisconnectButton(self)
+        for item in (
+            self.plugin_picker,
+            self.mode_select,
+            self.permission_category_select,
+            self.permission_decision_select,
+            self.enable_button,
+            self.connect_button,
+            self.disconnect_button,
+        ):
+            self.add_item(item)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if int(interaction.user.id) != self.owner_id:
@@ -112,13 +143,47 @@ class PluginSettingsView(discord.ui.View):
 
     async def render(self):
         settings = await _user_settings(self.owner_id)
-        embed = discord.Embed(title="Plugin Settings", description="Kelola koneksi dan izin penggunaan plugin Clouzer.", color=discord.Color.orange())
+        selected = settings[self.selected]
+        policy = selected["policy"]
+        embed = discord.Embed(
+            title="Plugin Settings",
+            description="Pengaturan koneksi, penggunaan, dan izin setiap plugin hanya berlaku untuk akun Discord kamu.",
+            color=discord.Color.orange(),
+        )
         for plugin_id in CATALOG:
             embed.add_field(name=CATALOG[plugin_id]["name"], value=_status_line(plugin_id, settings[plugin_id]), inline=False)
-        connected = bool(settings[self.selected].get("connected"))
+        permission = self.permission_category
+        decision = policy["permissions"].get(permission, "ask")
+        embed.add_field(
+            name=f"Detail · {CATALOG[self.selected]['name']}",
+            value=(
+                f"**Mode:** {MODE_LABELS[policy['mode']]}\n"
+                f"**{PERMISSION_LABELS[permission]}:** {DECISION_LABELS[decision]}\n"
+                "Ask First meminta persetujuan setiap pemanggilan. Allow All mengizinkan operasi yang aman "
+                "dalam cakupan provider. Perubahan data dan tindakan eksternal tetap meminta konfirmasi. "
+                "Manual memakai aturan per kategori."
+            ),
+            inline=False,
+        )
+        self.mode_select.options = [
+            discord.SelectOption(label="Ask First", value="ask_first", description="Minta izin setiap pemanggilan", default=policy["mode"] == "ask_first"),
+            discord.SelectOption(label="Allow All", value="allow_all", description="Otomatis untuk operasi aman dalam cakupan provider", default=policy["mode"] == "allow_all"),
+            discord.SelectOption(label="Manual", value="manual", description="Atur izin tiap kategori sendiri", default=policy["mode"] == "manual"),
+        ]
+        self.permission_category_select.options = [
+            discord.SelectOption(label=label, value=key, default=key == permission)
+            for key, label in PERMISSION_LABELS.items()
+        ]
+        self.permission_decision_select.options = [
+            discord.SelectOption(label=label, value=key, default=key == decision)
+            for key, label in DECISION_LABELS.items()
+        ]
+        self.enable_button.label = "Disable plugin" if selected.get("enabled", True) else "Enable plugin"
+        connected = bool(selected.get("connected"))
         self.connect_button.disabled = self.selected != "github" or connected
         self.disconnect_button.disabled = self.selected != "github" or not connected
-        embed.set_footer(text="Status koneksi terpisah dari Enabled/Disabled. Pengaturan tersimpan per akun Discord.")
+        self.enable_button.disabled = False
+        embed.set_footer(text="Status Connected/Disconnected terpisah dari Enabled/Disabled. Permission disimpan per Discord User ID.")
         return embed
 
     async def refresh(self, interaction: discord.Interaction):
@@ -129,35 +194,76 @@ class PluginPicker(discord.ui.Select):
     def __init__(self, parent: PluginSettingsView):
         self.parent_view = parent
         options = [discord.SelectOption(label=v["name"], value=k, description=v["description"][:100]) for k, v in CATALOG.items()]
-        super().__init__(placeholder="Pilih plugin untuk mengatur", min_values=1, max_values=1, options=options)
+        super().__init__(placeholder="Pilih plugin", min_values=1, max_values=1, options=options, row=0)
 
     async def callback(self, interaction: discord.Interaction):
         self.parent_view.selected = self.values[0]
         await self.parent_view.refresh(interaction)
 
 
+class PluginModeSelect(discord.ui.Select):
+    def __init__(self, parent: PluginSettingsView):
+        self.parent_view = parent
+        options = [
+            discord.SelectOption(label="Ask First", value="ask_first"),
+            discord.SelectOption(label="Allow All", value="allow_all"),
+            discord.SelectOption(label="Manual", value="manual"),
+        ]
+        super().__init__(placeholder="Pilih mode izin", min_values=1, max_values=1, options=options, row=1)
+
+    async def callback(self, interaction: discord.Interaction):
+        await set_plugin_mode(self.parent_view.owner_id, self.parent_view.selected, self.values[0])
+        await self.parent_view.refresh(interaction)
+
+
+class PermissionCategorySelect(discord.ui.Select):
+    def __init__(self, parent: PluginSettingsView):
+        self.parent_view = parent
+        options = [discord.SelectOption(label=label, value=key) for key, label in PERMISSION_LABELS.items()]
+        super().__init__(placeholder="Pilih kategori permission", min_values=1, max_values=1, options=options, row=2)
+
+    async def callback(self, interaction: discord.Interaction):
+        self.parent_view.permission_category = self.values[0]
+        await self.parent_view.refresh(interaction)
+
+
+class PermissionDecisionSelect(discord.ui.Select):
+    def __init__(self, parent: PluginSettingsView):
+        self.parent_view = parent
+        options = [discord.SelectOption(label=label, value=key) for key, label in DECISION_LABELS.items()]
+        super().__init__(placeholder="Atur: Izinkan / Tanya dulu / Tolak", min_values=1, max_values=1, options=options, row=3)
+
+    async def callback(self, interaction: discord.Interaction):
+        await set_plugin_permission(
+            self.parent_view.owner_id,
+            self.parent_view.selected,
+            self.parent_view.permission_category,
+            self.values[0],
+        )
+        await self.parent_view.refresh(interaction)
+
+
 class PluginEnableButton(discord.ui.Button):
     def __init__(self, parent: PluginSettingsView):
         self.parent_view = parent
-        super().__init__(label="Enable / Disable", style=discord.ButtonStyle.primary, row=1)
+        super().__init__(label="Disable plugin", style=discord.ButtonStyle.primary, row=4)
 
     async def callback(self, interaction: discord.Interaction):
-        plugin_id = self.parent_view.selected
         current = await _user_settings(self.parent_view.owner_id)
-        updated = await _set_enabled(self.parent_view.owner_id, plugin_id, not current[plugin_id].get("enabled", True))
-        await interaction.response.edit_message(embed=await self.parent_view.render(), view=self.parent_view)
+        plugin_id = self.parent_view.selected
+        await _set_enabled(self.parent_view.owner_id, plugin_id, not current[plugin_id].get("enabled", True))
+        await self.parent_view.refresh(interaction)
 
 
 class PluginConnectButton(discord.ui.Button):
     def __init__(self, parent: PluginSettingsView):
         self.parent_view = parent
-        super().__init__(label="Connect", style=discord.ButtonStyle.success, row=1, disabled=True)
+        super().__init__(label="Connect", style=discord.ButtonStyle.success, row=4, disabled=True)
 
     async def callback(self, interaction: discord.Interaction):
-        plugin_id = self.parent_view.selected
-        if plugin_id != "github":
+        if self.parent_view.selected != "github":
             await interaction.response.send_message(
-                "Connect untuk provider ini belum tersedia. Status tidak akan dibuat Connected sebelum OAuth provider aktif.",
+                "Connect untuk provider ini belum tersedia. Status tidak akan dibuat Connected sebelum integrasinya aktif.",
                 ephemeral=True,
             )
             return
@@ -178,35 +284,18 @@ class PluginConnectButton(discord.ui.Button):
 class PluginDisconnectButton(discord.ui.Button):
     def __init__(self, parent: PluginSettingsView):
         self.parent_view = parent
-        super().__init__(label="Disconnect", style=discord.ButtonStyle.danger, row=1, disabled=True)
+        super().__init__(label="Disconnect", style=discord.ButtonStyle.danger, row=4, disabled=True)
 
     async def callback(self, interaction: discord.Interaction):
-        plugin_id = self.parent_view.selected
-        if plugin_id == "github":
+        if self.parent_view.selected == "github":
             try:
                 await disconnect_github(self.parent_view.owner_id)
             except (RuntimeError, OSError) as exc:
-                await interaction.response.send_message(
-                    f"GitHub belum berhasil diputus: {exc}",
-                    ephemeral=True,
-                )
+                await interaction.response.send_message(f"GitHub belum berhasil diputus: {exc}", ephemeral=True)
                 return
             await self.parent_view.refresh(interaction)
             return
         await interaction.response.send_message(
-            "Disconnect untuk provider ini belum tersedia karena OAuth belum diaktifkan.",
+            "Disconnect untuk provider ini belum tersedia karena integrasinya belum aktif.",
             ephemeral=True,
         )
-
-
-# Attach controls after class definitions to keep the panel compact and provider-neutral.
-_original_init = PluginSettingsView.__init__
-def _view_init(self, owner_id: int, selected: str = "github"):
-    _original_init(self, owner_id, selected)
-    self.enable_button = PluginEnableButton(self)
-    self.connect_button = PluginConnectButton(self)
-    self.disconnect_button = PluginDisconnectButton(self)
-    self.add_item(self.enable_button)
-    self.add_item(self.connect_button)
-    self.add_item(self.disconnect_button)
-PluginSettingsView.__init__ = _view_init
