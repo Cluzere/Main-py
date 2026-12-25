@@ -153,12 +153,12 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     redirect_uri = _required_env("BOX_REDIRECT_URI")
     box_enabled = bool(client_id and client_secret and redirect_uri)
     github_enabled = bool(
-        (os.getenv("GITHUB_CLIENT_ID") or "").strip()
-        and (os.getenv("GITHUB_CLIENT_SECRET") or "").strip()
-        and (os.getenv("GITHUB_REDIRECT_URI") or "").strip()
+        (os.getenv("GITHUB_APP_ID") or "").strip()
+        and (os.getenv("GITHUB_APP_SLUG") or "").strip()
+        and (os.getenv("GITHUB_APP_CALLBACK_URL") or "").strip()
     )
     if not box_enabled and not github_enabled:
-        log.warning("OAuth listener disabled: configure Box or GitHub OAuth credentials.")
+        log.warning("OAuth listener disabled: configure Box OAuth or GitHub App settings.")
         return None
 
     port_raw = (os.getenv("BOX_OAUTH_PORT") or os.getenv("PORT") or "15497").strip()
@@ -184,8 +184,8 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         app.router.add_get("/login", _login)
         app.router.add_get("/callback", _callback)
     if github_enabled:
-        from clouzer_github_oauth import register_github_oauth_routes
-        register_github_oauth_routes(app)
+        from clouzer_github_app import register_github_app_routes
+        register_github_app_routes(app)
 
     runner = web.AppRunner(app, access_log=None)
     try:
@@ -196,7 +196,7 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         await runner.cleanup()
         await app["http"].close()
         raise
-    log.warning("OAuth callback listener started on 0.0.0.0:%s (Box=%s, GitHub=%s).", port, box_enabled, github_enabled)
+    log.warning("OAuth callback listener started on 0.0.0.0:%s (Box=%s, GitHub App=%s).", port, box_enabled, github_enabled)
     return runner
 
 
