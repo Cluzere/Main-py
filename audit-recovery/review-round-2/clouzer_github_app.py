@@ -327,7 +327,7 @@ async def _mint_installation_token(
         raise ValueError("Permission Contents GitHub tidak valid.")
     requested = {"contents": contents_permission, "metadata": "read"}
     allowed_permissions = {"actions", "checks", "contents", "deployments", "issues", "pull_requests",
-                           "workflows", "administration", "statuses"}
+                           "workflows", "administration", "statuses", "metadata"}
     for key, value in (extra_permissions or {}).items():
         if key not in allowed_permissions or value not in {"read", "write"}:
             raise ValueError("Profil permission GitHub tidak valid.")
