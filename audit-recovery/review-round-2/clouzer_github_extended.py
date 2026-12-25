@@ -177,6 +177,8 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     payload={key:args[key] for key in body_fields if key in args and key}
     if method=="POST" and name=="github_dispatch_workflow":
         payload={"ref":args["ref"],"inputs":args.get("inputs") or {}}
+    if method=="POST" and name=="github_create_tag_ref":
+        payload={"ref":"refs/tags/"+str(args["tag"]).removeprefix("refs/tags/"),"sha":args["sha"]}
     if method=="POST" and name=="github_create_pull_request":
         payload={k:v for k,v in payload.items() if v is not None}
     if method=="DELETE":
