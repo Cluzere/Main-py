@@ -63,6 +63,14 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("github_get_workflow_job_logs", names)
         self.assertIn("github_list_workflow_artifacts", names)
 
+    def test_git_refs_preserve_branch_slashes_and_reject_path_traversal(self):
+        self.assertEqual(ext._safe_segment("feature/read-write", "ref"), "feature/read-write")
+        self.assertEqual(ext._safe_segment("feature/read-write", "branch"), "feature/read-write")
+        with self.assertRaisesRegex(ValueError, "path tidak valid"):
+            ext._safe_segment("docs/../README.md", "path")
+        with self.assertRaisesRegex(ValueError, "ref tidak valid"):
+            ext._safe_segment("feature/../main", "ref")
+
     def test_write_actions_are_separately_classified(self):
         self.assertEqual(ext.github_tool_permission("github_get_repository_tree"), "read")
         self.assertEqual(ext.github_tool_permission("github_dispatch_workflow"), "write")
