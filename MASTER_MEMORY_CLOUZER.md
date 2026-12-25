@@ -192,7 +192,7 @@
 
 - Proyek: **CLOUZER AI**, bot Discord berbasis Python dan `discord.py`.
 - Arsitektur yang tercatat: Discord → Python bot → OpenCode Server (historis `127.0.0.1:43127`) → Xingchi API/provider → Responses/SSE → EventHub/DiscordStream → Discord.
-- Model historis: `xingchi/gpt-6.1-sol`.
+- Model default kandidat terbaru: `gpt-6.3-astra` (dikonfirmasi dari output `/v1/models` yang diberikan pengguna pada 25 Desember 2026). Environment variable `XINGCHI_MODEL`, jika disetel di Wispbyte, tetap meng-override default kode.
 - Agent historis: `clouzer` dan `clouzer-full`.
 - Fitur yang tercatat/direncanakan: file generation, image generation/editing, audio/document/attachment reading, dan Discord attachment delivery. Integrasi Box runtime CLOUZER bersifat parsial/historis (OAuth dan list-folder pernah memiliki bukti); **automatic file upload CLOUZER → Box belum terbukti aktif dan saat ini harus dianggap belum berfungsi/NOT VERIFIED**. Konektor Box ChatGPT adalah alat terpisah untuk membaca/memeriksa file yang sudah diunggah ke Box.
 - Endpoint, model, agent, dan arsitektur dapat berubah; verifikasi source aktual sebelum mengubah konfigurasi.
@@ -419,6 +419,14 @@ Riwayat pengembangan lintas format (retry/refusal recovery, XLSX parser/schema, 
 - The primary Responses payload already had `"stream": True`; this commit did not change payload construction or endpoint assembly (`{XINGCHI_BASE_URL}/responses`).
 - Candidate branch only. No production file/branch, Wispbyte startup command, deployment, or restart was changed.
 
+## C5. Default Xingchi model switched to GPT-6.3 Astra — 25 December 2026
+
+- User supplied output from `GET https://api.xingchiapi.com/v1/models` showing the available model ID `gpt-6.3-astra`.
+- Candidate entrypoint `audit-recovery/review-round-2/revisi_audit_final_main.py` now defaults `XINGCHI_MODEL` from `gpt-6.1-sol` to `gpt-6.3-astra`; explicit Wispbyte environment variable `XINGCHI_MODEL` still takes precedence.
+- Candidate commit: `d36aba8cf78584f863ac7b2c0db0b6bdfd692156`; new source blob: `ba0e19496a62c0ae03887bb2860fde669d73e7e7`.
+- Scope is candidate branch only. Production `main.py`, production branch `main`, Wispbyte Startup Command, and runtime were not changed. No restart/deployment was performed.
+- Static source change is committed; provider live response, exact-head CI, and active Wispbyte model remain NOT VERIFIED. If Wispbyte has `XINGCHI_MODEL=gpt-6.1-sol` set explicitly, that environment value must be changed/removed by the user for the new code default to take effect.
+
 ## C3. Footer PDF global setelah merge — 29 November 2026
 
 **Branch:** `audit-recovery-gpt-2026-11-23`  
@@ -575,6 +583,13 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 
 
 
+## D8. GPT-6.3 Astra default model change — verification status (25 December 2026)
+
+- Candidate commit `d36aba8cf78584f863ac7b2c0db0b6bdfd692156`; source blob `ba0e19496a62c0ae03887bb2860fde669d73e7e7`.
+- Static source update changed exactly one default declaration from `gpt-6.1-sol` to `gpt-6.3-astra`.
+- No Python test, exact-head GitHub Actions result, Xingchi Responses live request, or Wispbyte startup/runtime log has been verified for this commit. Status beyond static source change: NOT VERIFIED.
+- User-provided `/v1/models` output lists `gpt-6.3-astra`; this establishes the model ID was returned by that endpoint in the user's test, not that the Responses API request or bot runtime has succeeded.
+
 ## D7. Xingchi OpenCode 2.3.0 SSE header patch — verification status (21 December 2026)
 
 - GitHub commit `4173d55cb220f2172798e02c82abc2e096c74660` was fetched back. Commit diff confirms only the two intended header dictionaries changed.
@@ -668,6 +683,12 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 3. Bila diperlukan verifikasi runtime di masa depan, tunggu sampai pengguna secara eksplisit menyatakan aman dan mengizinkan satu sesi observasi normal; tidak ada stress/load test.
 4. PDF 100-page acceptance, startup-resume correctness, real Discord attachment delivery, GWM runtime activation, CPU/RAM/throttle under workload, PPTX visual live acceptance, dan automatic CLOUZER→Box upload tetap NOT VERIFIED kecuali ada bukti baru.
 5. Jangan menurunkan validator PDF atau mengubah acceptance criteria demi hasil semu.
+
+## F5. GPT-6.3 Astra activation follow-up — 25 December 2026
+
+- Candidate code default is now `gpt-6.3-astra` (commit `d36aba8cf78584f863ac7b2c0db0b6bdfd692156`).
+- Check whether Wispbyte environment variables contain an explicit `XINGCHI_MODEL`; if it is still `gpt-6.1-sol`, the code default will be overridden. User controls panel/environment edits and restart.
+- After the user-authorized next startup, inspect startup log/actual model request evidence. Do not claim active Astra until runtime evidence confirms it. Exact-head CI also remains to be checked.
 
 ## F4. Batas otorisasi
 
@@ -6420,3 +6441,11 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - Commit: `4173d55cb220f2172798e02c82abc2e096c74660` — [GitHub commit](https://github.com/Cluzere/Main-py/commit/4173d55cb220f2172798e02c82abc2e096c74660). Source blob after fetch-back: `85c746bb7b92cf85eb66a37529ed67a93c83473e`.
 - Static diff/fetch-back verification: PASS. Python tests, exact-commit Actions terminal status, provider live result, and Wispbyte runtime: NOT VERIFIED.
 - No production `main.py`, `main` branch, PR #6, deployment, Wispbyte restart, or Startup Command was touched.
+
+
+## 52.89 Candidate default model changed from GPT-6.1 Sol to GPT-6.3 Astra — 25 December 2026
+
+- User supplied output from `/v1/models` showing model ID `gpt-6.3-astra`.
+- Updated only candidate entrypoint declaration `XINGCHI_MODEL = os.getenv("XINGCHI_MODEL", ...)`, changing fallback from `gpt-6.1-sol` to `gpt-6.3-astra`; explicit environment override remains intact.
+- Candidate commit `d36aba8cf78584f863ac7b2c0db0b6bdfd692156`; source blob `ba0e19496a62c0ae03887bb2860fde669d73e7e7`.
+- No production, Startup Command, Wispbyte environment, restart, or deployment change. CI, provider live call, and active runtime model remain NOT VERIFIED.
