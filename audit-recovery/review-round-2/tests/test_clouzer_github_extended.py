@@ -154,5 +154,68 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.request[1]["json"]["permissions"]["actions"], "write")
 
 
+    async def test_delete_workflow_file_requests_workflows_write(self):
+        class SequencedSession:
+            def __init__(self):
+                self.calls = []
+            def get(self, url, **kwargs):
+                self.calls.append(("GET", url, kwargs))
+                return FakeContext(FakeResponse(payload={"default_branch": "main"}))
+            def delete(self, url, **kwargs):
+                self.calls.append(("DELETE", url, kwargs))
+                return FakeContext(FakeResponse(status=200, payload={"commit": {"sha": "d" * 40}}))
+        session = SequencedSession()
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")) as mint:
+            result = await ext.execute_extended_github_tool(
+                123, "github_delete_file",
+                {"repository": "owner/repo", "path": ".github/workflows/ci.yml",
+                 "sha": "a" * 40, "message": "Remove workflow", "branch": "work"},
+                session,
+            )
+        self.assertEqual(mint.await_args.args[2]["contents"], "write")
+        self.assertEqual(mint.await_args.args[2]["workflows"], "write")
+        self.assertEqual(session.calls[-1][0], "DELETE")
+        self.assertEqual(result["operation"], "github_delete_file")
+
+    async def test_delete_file_cannot_target_default_branch(self):
+        class DefaultBranchSession:
+            def __init__(self):
+                self.delete_called = False
+            def get(self, url, **kwargs):
+                return FakeContext(FakeResponse(payload={"default_branch": "main"}))
+            def delete(self, url, **kwargs):
+                self.delete_called = True
+                raise AssertionError("DELETE must not be called for the default branch")
+        session = DefaultBranchSession()
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            with self.assertRaisesRegex(ValueError, "default repository"):
+                await ext.execute_extended_github_tool(
+                    123, "github_delete_file",
+                    {"repository": "owner/repo", "path": "README.md",
+                     "sha": "a" * 40, "message": "Remove file", "branch": "main"},
+                    session,
+                )
+        self.assertFalse(session.delete_called)
+
+    async def test_delete_branch_cannot_target_default_branch(self):
+        class DefaultBranchSession:
+            def __init__(self):
+                self.delete_called = False
+            def get(self, url, **kwargs):
+                return FakeContext(FakeResponse(payload={"default_branch": "main"}))
+            def delete(self, url, **kwargs):
+                self.delete_called = True
+                raise AssertionError("DELETE must not be called for the default branch")
+        session = DefaultBranchSession()
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            with self.assertRaisesRegex(ValueError, "default repository"):
+                await ext.execute_extended_github_tool(
+                    123, "github_delete_branch",
+                    {"repository": "owner/repo", "branch": "main"},
+                    session,
+                )
+        self.assertFalse(session.delete_called)
+
+
 if __name__ == "__main__":
     unittest.main()
