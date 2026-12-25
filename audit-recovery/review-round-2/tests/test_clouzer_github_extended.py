@@ -108,6 +108,20 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["entries"][0]["name"], "README.md")
         self.assertTrue(session.calls[0][1].endswith("/contents"))
 
+    async def test_issue_label_filters_are_serialized_for_github_rest(self):
+        session = FakeSession(FakeResponse(payload=[
+            {"number": 1, "title": "Bug", "labels": [{"name": "bug"}, {"name": "urgent"}]}
+        ]))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_list_issues",
+                {"repository": "owner/repo", "state": "open", "labels": ["bug", "urgent"]},
+                session,
+            )
+        self.assertIn("labels=bug%2Curgent", session.calls[0][1])
+        self.assertIn("state=open", session.calls[0][1])
+        self.assertEqual(result["data"][0]["number"], 1)
+
     async def test_workflow_dispatch_posts_ref_and_inputs(self):
         session = FakeSession(FakeResponse(status=204, raw=b""))
         with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
