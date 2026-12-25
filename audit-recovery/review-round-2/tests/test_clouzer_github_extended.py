@@ -257,5 +257,46 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(session.url.endswith("/actions/jobs/321/logs"))
 
 
+    async def test_large_master_memory_file_is_read_in_complete_chunks(self):
+        import base64
+        content = ("MASTER MEMORY LINE\\n" * 16000).encode("utf-8")
+        payload = {
+            "type": "file",
+            "encoding": "base64",
+            "content": base64.b64encode(content).decode("ascii"),
+            "sha": "c" * 40,
+        }
+        session = FakeSession(FakeResponse(payload=payload))
+        with (
+            patch.object(app, "_installation_token", new=AsyncMock(return_value="token")),
+            patch.object(app, "_headers", return_value={}),
+        ):
+            first = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory", "path": "MASTER_MEMORY_CLASHER_AI.md", "ref": "main"},
+                session,
+            )
+            second = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory", "path": "MASTER_MEMORY_CLASHER_AI.md",
+                 "ref": "main", "offset": first["next_offset"]},
+                session,
+            )
+        self.assertGreater(first["size_bytes"], 256 * 1024)
+        self.assertFalse(first["complete"])
+        self.assertEqual(first["offset"], 0)
+        self.assertIsNotNone(first["next_offset"])
+        self.assertEqual(second["offset"], first["next_offset"])
+        self.assertTrue(second["content"])
+        self.assertEqual(first["sha"], "c" * 40)
+
+    async def test_github_read_file_schema_exposes_chunk_controls(self):
+        tool = next(x for x in app._base_github_tools() if x["name"] == "github_read_file")
+        props = tool["parameters"]["properties"]
+        self.assertIn("offset", props)
+        self.assertIn("max_chars", props)
+        self.assertIn("next_offset", tool["description"])
+
+
 if __name__ == "__main__":
     unittest.main()
