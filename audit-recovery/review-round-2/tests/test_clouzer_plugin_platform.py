@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import clouzer_plugin_permissions as policy
 from clouzer_plugin_platform import (
     PluginPlatform,
     PluginPermissionError,
@@ -34,9 +35,15 @@ def manifest(plugin_id="sample-tool", visibility="public"):
 class PluginPlatformTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
+        self.old_policy_path = policy.POLICY_PATH
+        self.old_policy_state = policy._state
+        policy.POLICY_PATH = Path(self.temp.name) / "permissions.json"
+        policy._state = None
         self.platform = PluginPlatform(Path(self.temp.name) / "plugins.json")
 
     async def asyncTearDown(self):
+        policy.POLICY_PATH = self.old_policy_path
+        policy._state = self.old_policy_state
         self.temp.cleanup()
 
     async def test_private_plugin_is_user_scoped(self):
@@ -69,6 +76,39 @@ class PluginPlatformTests(unittest.IsolatedAsyncioTestCase):
             )
         with self.assertRaises(Exception):
             await self.platform.resolve_tool_call(2002, tool["name"], '{"query":"status"}')
+
+
+    async def test_allow_all_uses_tool_scope_not_every_plugin_scope(self):
+        raw = manifest("scoped-tool")
+        raw["permissions"] = ["read", "write"]
+        raw["tools"][0]["permissions"] = ["read"]
+        raw["tools"][0]["requires_approval"] = False
+        await self.platform.register(1001, raw, personal=True)
+        await self.platform.install(1001, "scoped-tool")
+        await policy.set_plugin_mode(1001, "scoped-tool", "allow_all")
+        tool = (await self.platform.tools_for_user(1001))[0]
+        resolved = await self.platform.resolve_tool_call(1001, tool["name"], '{"query":"status"}')
+        self.assertFalse(resolved["requires_approval"])
+        self.assertEqual(resolved["permissions"], ["read"])
+        self.assertEqual(resolved["provider_permissions"], ["read", "write"])
+
+    async def test_write_tool_always_requires_confirmation(self):
+        raw = manifest("write-tool")
+        raw["permissions"] = ["read", "write"]
+        raw["tools"][0]["permissions"] = ["write"]
+        raw["tools"][0]["requires_approval"] = False
+        await self.platform.register(1001, raw, personal=True)
+        await self.platform.install(1001, "write-tool")
+        await policy.set_plugin_mode(1001, "write-tool", "allow_all")
+        tool = (await self.platform.tools_for_user(1001))[0]
+        resolved = await self.platform.resolve_tool_call(1001, tool["name"], '{"query":"status"}')
+        self.assertTrue(resolved["requires_approval"])
+
+    async def test_tool_cannot_request_permission_outside_plugin_scope(self):
+        raw = manifest("out-of-scope-tool")
+        raw["tools"][0]["permissions"] = ["write"]
+        with self.assertRaises(PluginValidationError):
+            await self.platform.register(1001, raw, personal=True)
 
 
 if __name__ == "__main__":
