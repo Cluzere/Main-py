@@ -122,11 +122,27 @@ async def github_is_connected(discord_user_id: int) -> bool:
 
 
 async def disconnect_github(discord_user_id: int) -> bool:
-    data = _load_store()
-    removed = data.pop(str(int(discord_user_id)), None) is not None
-    if removed:
-        await asyncio.to_thread(_save_store, data)
-    return removed
+    data = await asyncio.to_thread(_load_store)
+    record = data.get(str(int(discord_user_id)))
+    if not record:
+        return False
+    encrypted = str(record.get("token") or "")
+    token = _fernet().decrypt(encrypted.encode("ascii")).decode("utf-8") if encrypted else ""
+    client_id, client_secret = _env("GITHUB_CLIENT_ID"), _env("GITHUB_CLIENT_SECRET")
+    if token and client_id and client_secret:
+        timeout = aiohttp.ClientTimeout(total=15)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.delete(
+                f"https://api.github.com/applications/{client_id}/grant",
+                auth=aiohttp.BasicAuth(client_id, client_secret),
+                json={"access_token": token},
+                headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+            ) as response:
+                if response.status not in (204, 404):
+                    raise RuntimeError("GitHub belum mengonfirmasi pencabutan akses. Token lokal tetap dipertahankan.")
+    data.pop(str(int(discord_user_id)), None)
+    await asyncio.to_thread(_save_store, data)
+    return True
 
 
 async def _github_callback(request: web.Request) -> web.Response:
@@ -191,5 +207,4 @@ def register_github_oauth_routes(app: web.Application) -> bool:
     if not redirect_uri.startswith("https://") or not redirect_uri.endswith("/github/callback"):
         raise RuntimeError("GITHUB_REDIRECT_URI harus HTTPS dan berakhir dengan /github/callback.")
     app.router.add_get("/github/callback", _github_callback)
-    app["github_http"] = app["http"]
     return True
