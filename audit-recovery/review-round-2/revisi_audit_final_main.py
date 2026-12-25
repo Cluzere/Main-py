@@ -2020,64 +2020,6 @@ class AIResponseView(discord.ui.View):
                 )
 
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
-                github_tool_names = {tool["name"] for tool in github_tools()}
-                github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
-                if github_calls:
-                    github_outputs = []
-                    for github_call in github_calls:
-                        call_id = github_call.get("call_id")
-                        try:
-                            github_args = json.loads(github_call.get("arguments") or "{}")
-                            if not isinstance(github_args, dict):
-                                raise ValueError("Argumen GitHub harus berupa objek.")
-                            decision = await evaluate_plugin_call(
-                                user.id, "github", ["read"], requires_approval=False
-                            )
-                            if decision["requires_approval"]:
-                                approved = await request_github_approval(
-                                    user, github_call["name"], github_args
-                                )
-                                if not approved:
-                                    raise PluginPolicyError(
-                                        "Pengguna tidak menyetujui tindakan ini atau permintaan izin kedaluwarsa. "
-                                        "Tidak ada data GitHub yang dibaca."
-                                    )
-                            result = await execute_github_tool(
-                                user.id, github_call["name"], github_args, self.http_session
-                            )
-                            result_text = json.dumps({"success": True, "data": result}, ensure_ascii=False)
-                        except Exception as plugin_exc:
-                            logging.warning(
-                                "[PLUGIN] GitHub tool rejected user_id=%s tool=%s reason=%s",
-                                user.id, github_call.get("name"), type(plugin_exc).__name__,
-                            )
-                            result_text = json.dumps({
-                                "success": False,
-                                "reason": str(plugin_exc)[:500],
-                            }, ensure_ascii=False)
-                        if call_id:
-                            github_outputs.extend([
-                                github_call,
-                                {"type": "function_call_output", "call_id": call_id, "output": result_text[:30000]},
-                            ])
-                    try:
-                        plugin_follow_text, _ = await self.run_responses_ai(
-                            payload_messages,
-                            status_msg,
-                            mode=mode,
-                            allow_tools=False,
-                            allow_image_tool=False,
-                            extra_input=github_outputs,
-                        )
-                        if plugin_follow_text:
-                            reply_text = plugin_follow_text
-                    except Exception as plugin_follow_exc:
-                        logging.exception("[PLUGIN] GitHub continuation failed user_id=%s", user.id)
-                        reply_text = (
-                            (reply_text + "\n\n") if reply_text else ""
-                        ) + "⚠️ Data GitHub sudah diproses, tetapi model gagal menyusun ringkasan hasil."
-                    function_calls = [fc for fc in function_calls if fc not in github_calls]
-
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
                 if unsupported_calls:
                     rejected_items = build_failure_tool_continuation(
@@ -6027,6 +5969,64 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     )
 
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
+                github_tool_names = {tool["name"] for tool in github_tools()}
+                github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
+                if github_calls:
+                    github_outputs = []
+                    for github_call in github_calls:
+                        call_id = github_call.get("call_id")
+                        try:
+                            github_args = json.loads(github_call.get("arguments") or "{}")
+                            if not isinstance(github_args, dict):
+                                raise ValueError("Argumen GitHub harus berupa objek.")
+                            decision = await evaluate_plugin_call(
+                                user.id, "github", ["read"], requires_approval=False
+                            )
+                            if decision["requires_approval"]:
+                                approved = await request_github_approval(
+                                    user, github_call["name"], github_args
+                                )
+                                if not approved:
+                                    raise PluginPolicyError(
+                                        "Pengguna tidak menyetujui tindakan ini atau permintaan izin kedaluwarsa. "
+                                        "Tidak ada data GitHub yang dibaca."
+                                    )
+                            result = await execute_github_tool(
+                                user.id, github_call["name"], github_args, self.http_session
+                            )
+                            result_text = json.dumps({"success": True, "data": result}, ensure_ascii=False)
+                        except Exception as plugin_exc:
+                            logging.warning(
+                                "[PLUGIN] GitHub tool rejected user_id=%s tool=%s reason=%s",
+                                user.id, github_call.get("name"), type(plugin_exc).__name__,
+                            )
+                            result_text = json.dumps({
+                                "success": False,
+                                "reason": str(plugin_exc)[:500],
+                            }, ensure_ascii=False)
+                        if call_id:
+                            github_outputs.extend([
+                                github_call,
+                                {"type": "function_call_output", "call_id": call_id, "output": result_text[:30000]},
+                            ])
+                    try:
+                        plugin_follow_text, _ = await self.run_responses_ai(
+                            payload_messages,
+                            status_msg,
+                            mode=mode,
+                            allow_tools=False,
+                            allow_image_tool=False,
+                            extra_input=github_outputs,
+                        )
+                        if plugin_follow_text:
+                            reply_text = plugin_follow_text
+                    except Exception:
+                        logging.exception("[PLUGIN] GitHub continuation failed user_id=%s", user.id)
+                        reply_text = (
+                            (reply_text + "\n\n") if reply_text else ""
+                        ) + "⚠️ Data GitHub sudah diproses, tetapi model gagal menyusun ringkasan hasil."
+                    function_calls = [fc for fc in function_calls if fc not in github_calls]
+
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
                 if unsupported_calls:
                     rejected_items = build_failure_tool_continuation(
