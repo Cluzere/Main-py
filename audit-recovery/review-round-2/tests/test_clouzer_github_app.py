@@ -122,7 +122,9 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_store_path_is_explicit_and_stable_when_configured(self):
         configured = str(Path(self.temp.name) / "persistent" / "github-installations.json")
-        with patch.dict("os.environ", {"GITHUB_APP_INSTALLATIONS_FILE": configured}):
+        with patch.object(app, "_store_path", self.old_store), patch.dict(
+            "os.environ", {"GITHUB_APP_INSTALLATIONS_FILE": configured}
+        ):
             self.assertEqual(app._store_path(), Path(configured).resolve())
 
     async def test_corrupt_installation_store_fails_closed(self):
