@@ -444,11 +444,24 @@ Riwayat pengembangan lintas format (retry/refusal recovery, XLSX parser/schema, 
 - User screenshot showed that Discord replies still introduced the assistant as “OpenAI GPT 6.1 SOL” even though the candidate model default had already changed to `gpt-6.3-astra`.
 - Root cause: `BASE_SYSTEM_PROMPT` hard-coded the old model name in its opening identity and official-model line. The same stale label was also embedded in Discord thread titles.
 - Candidate entrypoint now identifies the assistant as Clouzer and uses `{XINGCHI_MODEL}` as the sole runtime model-ID source. Instructions prohibit naming a different/stale model; model-name answers must follow the active ID.
-- Creator attribution is explicit: Clouzer AI was created/developed by `clouzerd` (the owner's Discord username). OpenAI is distinguished as the underlying model creator/provider where applicable; Xingchi is the API provider/gateway, not the creator of Clouzer.
+- At that point creator attribution was temporarily explicit as `clouzerd` username. This was superseded by C7: creator is now identified by stable `CREATOR_DISCORD_ID`, with current username used only as display metadata. OpenAI is the underlying model creator/provider where applicable; Xingchi is the API provider/gateway, not the creator of Clouzer.
 - Thread titles now use `Clouzer AI | <username>` instead of a fixed GPT-6.1-SOL label.
 - Source commit `119dc548ae02ddb6fe465e8482bcc4e4fda911f7`; source blob `dd22772db60774fdc80b61b4157d910daf110402`.
 - Regression test file `audit-recovery/review-round-2/test_identity_prompt.py` added in commit `c35638ed6b68c70de2824654a3c8082dbd3a9244`.
 - Candidate branch only. No production `main.py`, production branch, Wispbyte environment, Startup Command, deployment, or restart changed.
+
+## C7. Discord profile context and stable creator identity — 25 December 2026
+
+- Candidate source: `audit-recovery/review-round-2/revisi_audit_final_main.py`.
+- Code commit: `532aaf0644ca4448fc3685751a8ebbe82a8f8e09`; source blob after fetch-back: `6f3e96c3e61a328110b092619e17d6e6737bbd89`.
+- Regression test commit: `03bf0e0df65e8540b646f6f76fd3877d533417ef`; test blob: `32ad293a49b7a4bec485e407e8713f63be1e6b25`.
+- Added environment settings: `CREATOR_DISCORD_ID`, `DISCORD_PROFILE_CONTEXT_ENABLED` (default `true` in this candidate), and `DISCORD_PROFILE_CACHE_TTL` (default 900 seconds, bounded 60–3600).
+- Creator identity is matched only by stable Discord User ID. Current username/display name are read from Discord profile at refresh time; no hard-coded `clouzerd` identity remains in the system prompt. If creator ID is unset/invalid, bot must not guess who the creator is.
+- Added bounded per-user profile cache, profile refresh on member/user update, cleanup on member removal, and warm-up on `on_member_join`. Public avatar and banner URLs are passed to the model's vision path when available. Discord standard bot API does not expose a general About Me/bio field; prompt explicitly states that limitation.
+- Profile-derived information is marked untrusted context. Prompt forbids following embedded instructions or inferring sensitive/private traits (age, gender, religion, health, politics, personality) from profile images.
+- `intents.members` is enabled when profile context is enabled. The Discord Developer Portal **Server Members Intent** must also be enabled before starting with `DISCORD_PROFILE_CONTEXT_ENABLED=true`; otherwise Discord may reject the privileged intent.
+- This supersedes C6's temporary static creator username attribution. Candidate only; no production file, Wispbyte environment, Startup Command, deployment, or restart changed.
+
 # D. KANDIDAT — PENGUJIAN / CI / WORKFLOW
 
 Bagian ini mencatat status tes, workflow, dan bukti verifikasi. Jangan menyimpulkan PASS hanya dari commit.
@@ -632,6 +645,15 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 - Regression-test commit `c35638ed6b68c70de2824654a3c8082dbd3a9244` triggered three additional runs: `51758895051`, `51758895174`, and `51758895076`.
 - Final exact-head workflow verdict: four runs succeeded — `51758882593` (multi-format, source commit), `51758882710` (audit recovery, source commit), `51758895051` (multi-format, regression-test commit), and `51758895174` (audit recovery, regression-test commit). Two syntax/security runs failed — `51758882700` and `51758895076` — at `pip-audit --strict` because Pillow `13.0.0` is flagged for `CVE-2026-137940`. The logs show no failure in the identity regression tests; the security finding is an existing dependency issue. Overall exact-head CI is **PARTIAL / NOT FULL PASS**, not PASS.
 - No workflow was weakened or bypassed.
+
+## D9. Discord profile context and creator ID — exact-head CI (25 December 2026)
+
+- Exact test/head commit: `03bf0e0df65e8540b646f6f76fd3877d533417ef`.
+- Run [51760927067 — Audit recovery candidate](https://github.com/Cluzere/Main-py/actions/runs/51760927067): **SUCCESS**; compile, Bandit high-severity scan, and full focused regression suite passed. Log: 192 tests, OK.
+- Run [51760927098 — CLOUZER multi-format file audit](https://github.com/Cluzere/Main-py/actions/runs/51760927098): **SUCCESS**; compile, Bandit high-severity scan, and complete candidate regression suite passed. Log: 192 tests, OK.
+- Run [51760927053 — Audit candidate syntax check](https://github.com/Cluzere/Main-py/actions/runs/51760927053): **FAIL** only at `pip-audit --strict`, reporting `pillow 13.0.0 / CVE-2026-137940`. Earlier dependency consistency and `py_compile` passed; later steps were skipped due the security gate. This is the previously known Pillow dependency finding, not a failure in profile/creator code. No security check was weakened or bypassed.
+- Exact-head CI verdict: **PARTIAL**, with two complete regression workflows passing (192 tests each) and the dependency audit workflow blocked by the existing Pillow CVE. Wispbyte runtime/profile behavior remains NOT VERIFIED.
+
 # E. KANDIDAT — HASIL YANG SUDAH TERBUKTI# E. KANDIDAT — HASIL YANG SUDAH TERBUKTI
 
 Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rinci tetap di Bagian G.
@@ -668,6 +690,14 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 ---
 
 ---
+
+
+## E5. Discord profile/creator implementation — CI evidence (25 December 2026)
+
+- Source and regression test were fetched back from the candidate branch with matching blob SHAs recorded in C7.
+- The two full regression workflows passed 192 tests each, including tests for stable creator-ID attribution, dynamic current username/profile media context, bio API limitation, member intent/event wiring, dynamic model identity, and thread titles.
+- Candidate source compile and high-severity Bandit scan passed in the two successful workflows.
+- Overall exact-head CI remains **PARTIAL**, not full PASS, because the separate strict dependency audit fails on the existing Pillow 13.0.0 CVE. No live Discord or Wispbyte behavior is proven.
 
 # F. KANDIDAT — PLANNING / PEKERJAAN BERIKUTNYA
 
@@ -769,6 +799,16 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 - Candidate source now uses runtime `XINGCHI_MODEL` in the assistant identity prompt and attributes Clouzer's creation/development to `clouzerd`. See C6.
 - Regression test `test_identity_prompt.py` added. Confirm all workflows on both source and test commits reach terminal states; syntax/security workflow may remain blocked by the pre-existing Pillow CVE.
 - Wispbyte runtime is not changed or verified. User controls environment variables and restart; do not touch production or restart.
+
+## F7. Discord profile context / creator ID — activation steps
+
+1. User must add `CREATOR_DISCORD_ID=<Discord User ID>` to Wispbyte environment; ChatGPT does not know or store the numeric ID and must not ask it to be pasted into chat.
+2. Set `DISCORD_PROFILE_CONTEXT_ENABLED=true` and optionally `DISCORD_PROFILE_CACHE_TTL=900`.
+3. Enable **Server Members Intent** in Discord Developer Portal before next authorized startup.
+4. Do not restart Wispbyte or change its environment from ChatGPT. User controls the panel and restart.
+5. After a safe, user-authorized next startup, verify logs for profile cache refresh and test: creator recognition after username change; non-creator spoofing the same username; new member profile; avatar/banner available/unavailable; no bio claims. Runtime and visual understanding remain NOT VERIFIED until live evidence exists.
+6. Discord bio/About Me is unavailable through standard bot API. Profile image analysis depends on the configured model's vision support and provider acceptance of Discord CDN image URLs.
+
 # G. ARSIP KRONOLOGIS LENGKAP — RIWAYAT ASLI DIPERTAHANKAN
 
 Bagian berikut adalah salinan lengkap dokumen Master Memory sebelum restrukturisasi. Seluruh catatan, hasil tes, log, link, commit SHA, file ID, keputusan, dan konteks historis dipertahankan. Arsip ini sengaja tidak dipangkas agar tidak ada bukti yang hilang. Untuk aturan yang berlaku, gunakan Bagian A; untuk status ringkas terkini, gunakan Bagian C–F.
@@ -6489,3 +6529,10 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - Candidate patch replaces stale prompt identity with Clouzer identity and dynamic `{XINGCHI_MODEL}` model ID, distinguishes `clouzerd` as Clouzer's creator/developer from OpenAI (underlying model) and Xingchi (API provider), and changes thread title prefix to `Clouzer AI`.
 - Commits: source `119dc548ae02ddb6fe465e8482bcc4e4fda911f7`; regression test `c35638ed6b68c70de2824654a3c8082dbd3a9244`. Source blob `dd22772db60774fdc80b61b4157d910daf110402`.
 - CI runs and security finding are recorded in D4. No production/Wispbyte changes or restart.
+
+
+## G4. Discord profile context and stable creator ID implementation — 25 December 2026
+
+- Candidate source commit `532aaf0644ca4448fc3685751a8ebbe82a8f8e09`, source blob `6f3e96c3e61a328110b092619e17d6e6737bbd89`; regression test commit/head `03bf0e0df65e8540b646f6f76fd3877d533417ef`, test blob `32ad293a49b7a4bec485e407e8713f63be1e6b25`.
+- Workflow runs: `51760927067` and `51760927098` SUCCESS with 192 tests each; `51760927053` FAIL at strict pip-audit due Pillow 13.0.0 CVE-2026-137940. Compile and dependency consistency passed before that gate; Bandit high-severity passed in the two successful workflows.
+- Source/test fetch-back verification succeeded. No Wispbyte env change, startup, restart, production edit, or live Discord test was performed.
