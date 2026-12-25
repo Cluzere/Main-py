@@ -182,7 +182,14 @@ class PluginDisconnectButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction):
         plugin_id = self.parent_view.selected
         if plugin_id == "github":
-            await disconnect_github(self.parent_view.owner_id)
+            try:
+                await disconnect_github(self.parent_view.owner_id)
+            except (RuntimeError, OSError) as exc:
+                await interaction.response.send_message(
+                    f"GitHub belum berhasil diputus: {exc}",
+                    ephemeral=True,
+                )
+                return
             await self.parent_view.refresh(interaction)
             return
         await interaction.response.send_message(
