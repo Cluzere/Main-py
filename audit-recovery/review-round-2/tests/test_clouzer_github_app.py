@@ -221,5 +221,38 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.put_args[1]["json"]["sha"], "a" * 40)
 
 
+    async def test_list_repositories_does_not_require_repository_name(self):
+        class FakeContent:
+            def __init__(self, raw): self.raw = raw
+            async def read(self, limit): return self.raw
+
+        class FakeResponse:
+            def __init__(self, status, payload):
+                self.status = status
+                self.content = FakeContent(__import__("json").dumps(payload).encode("utf-8"))
+
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def __init__(self): self.requested = None
+            def get(self, url, **kwargs):
+                self.requested = (url, kwargs)
+                return FakeContext(FakeResponse(200, {
+                    "repositories": [
+                        {"full_name": "Cluzere/Main-py", "private": True, "default_branch": "main"}
+                    ]
+                }))
+
+        session = FakeSession()
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+            result = await app.execute_github_tool(12345, "github_list_repositories", {"page": 1}, session)
+
+        self.assertEqual(session.requested[0], app.API + "/installation/repositories?per_page=100&page=1")
+        self.assertEqual(result["repositories"][0]["full_name"], "Cluzere/Main-py")
+
+
 if __name__ == "__main__":
     unittest.main()

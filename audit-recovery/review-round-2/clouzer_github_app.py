@@ -473,7 +473,9 @@ async def execute_github_tool(
             raise ValueError("Nama branch tidak valid.")
         return branch
 
-    base = repo_base(arguments.get("repository"))
+    # Listing installation repositories is account-scoped and does not take a repository.
+    # Validate owner/repository only for operations that address one specific repository.
+    base = None if tool_name == "github_list_repositories" else repo_base(arguments.get("repository"))
     method, url, payload = "GET", "", None
     if tool_name == "github_list_repositories":
         page = arguments.get("page", 1)
