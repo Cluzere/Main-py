@@ -6547,3 +6547,10 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - The Clouzer entrypoint imports PIL.Image; the candidate source audit found 0 literal ImageMath references in the entrypoint. The vulnerability is specifically reached through ImageMath operations; the regression test verifies the dependency itself is patched.
 - Scope: candidate branch only. No production main.py, default branch, PR merge, Wispbyte environment, startup command, restart, or deployment changed. The Wispbyte startup currently installs Pillow separately from its panel command; its live environment remains unverified and still needs an explicitly authorized dependency-install change before claiming runtime remediation.
 - CI terminal status after this commit: pending. Next acceptance gate: all three workflows green, pip-audit --strict reports no known vulnerabilities, and the ImageMath regression tests pass on the exact candidate HEAD. When an official fixed PyPI release is published, replace the VCS pin with that release and re-run all gates.
+
+
+## 52.92 Pillow source-build CI prerequisite correction — 25 December 2026
+
+- First CI attempt on commit 34a2d5eb68902d79cc62c3985d079d1931e432f7 confirmed the exact upstream Pillow source was fetched, but the build failed because the Ubuntu runner lacked the JPEG development headers. This was a build-environment prerequisite failure, not a Pillow patch/test failure.
+- Added an explicit apt installation step for Pillow native build dependencies (JPEG, zlib, TIFF, FreeType, LCMS, WebP, OpenJPEG, HarfBuzz, FriBidi, XCB) before the pinned upstream VCS install in all three candidate workflows.
+- The first exact-head CI runs are superseded by the next commit; do not count them as passed. Re-run all three workflows on the new exact HEAD and require pip-audit plus the ImageMath crash regression tests to pass.
