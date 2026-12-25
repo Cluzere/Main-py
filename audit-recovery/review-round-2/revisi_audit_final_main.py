@@ -1982,7 +1982,7 @@ class AIResponseView(discord.ui.View):
         user_prompt_text = state.get("user_prompt_text") or ""
         allow_image_tool = bool(state.get("allow_image_tool", True))
         try:
-            await interaction.response.edit_message(content="🔄 *Sedang menyusun ulang jawaban...*", view=self)
+            await interaction.response.edit_message(content="🔄 *Sedang menyusun ulang jawaban...*", view=None)
         except Exception:
             try:
                 await interaction.response.defer()
@@ -2065,7 +2065,7 @@ class AIResponseView(discord.ui.View):
                 if img_calls and allow_image_tool:
                     if self.bot_instance.is_user_image_busy(user_id) and interaction.message is not None:
                         try:
-                            await interaction.message.edit(content="⏳ *Menunggu antrean proses gambar sebelumnya selesai...*", view=self)
+                            await interaction.message.edit(content="⏳ *Menunggu antrean proses gambar sebelumnya selesai...*", view=None)
                         except Exception:
                             pass
 
@@ -2121,7 +2121,7 @@ class AIResponseView(discord.ui.View):
                             if interaction.message is not None:
                                 await interaction.message.edit(
                                     content="🖌️ *Sedang mengedit ulang gambar...*" if is_edit else "🎨 *Sedang membuat ulang gambar...*",
-                                    view=self,
+                                    view=None,
                                 )
 
                             img_bytes, out_filename, out_mime, engine_used = await self.bot_instance.generate_or_edit_image(
