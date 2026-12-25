@@ -231,5 +231,31 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.delete_called)
 
 
+    async def test_workflow_job_logs_accept_archives_larger_than_one_megabyte(self):
+        import io
+        import os
+        import zipfile
+        archive_buffer = io.BytesIO()
+        with zipfile.ZipFile(archive_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+            archive.writestr("job.txt", os.urandom(1_200_000))
+        class LogResponse:
+            status = 200
+            headers = {"Content-Type": "application/zip", "X-GitHub-Request-Id": "LOG-REQ"}
+            def __init__(self, raw): self.content = FakeContent(raw)
+        class LogSession:
+            def get(self, url, **kwargs):
+                self.url = url
+                return FakeContext(LogResponse(archive_buffer.getvalue()))
+        session = LogSession()
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_get_workflow_job_logs",
+                {"repository": "owner/repo", "job_id": 321}, session,
+            )
+        self.assertEqual(result["truncated"], True)
+        self.assertEqual(len(result["logs"]), 25000)
+        self.assertTrue(session.url.endswith("/actions/jobs/321/logs"))
+
+
 if __name__ == "__main__":
     unittest.main()
