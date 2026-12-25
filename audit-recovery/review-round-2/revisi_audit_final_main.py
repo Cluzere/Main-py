@@ -5008,6 +5008,7 @@ class ClouzerBot(commands.Bot):
         file_generation: bool = False,
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
+        tool_choice: str | dict | None = None,
     ) -> tuple[str, list[dict]]:
         """GWM admission precedes quota consumption and provider concurrency."""
         _diag_loop = asyncio.get_running_loop()
@@ -5071,6 +5072,7 @@ class ClouzerBot(commands.Bot):
                             messages, target_msg, mode,
                             allow_tools=allow_tools, allow_image_tool=allow_image_tool, extra_input=extra_input,
                             additional_tools=additional_tools,
+                            tool_choice=tool_choice,
                             _diag_timing=attempt_diag,
                             file_generation=file_generation,
                             file_format=file_format,
@@ -5130,6 +5132,7 @@ class ClouzerBot(commands.Bot):
         file_generation: bool = False,
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
+        tool_choice: str | dict | None = None,
     ) -> tuple[str, list[dict]]:
         url = f"{XINGCHI_BASE_URL}/responses"
         headers = {
@@ -5250,7 +5253,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             "instructions": instructions,
             "input": input_items,
             "tools": tools if allow_tools else [],
-            "tool_choice": "auto" if allow_tools else "none",
+            "tool_choice": (tool_choice if tool_choice is not None else "auto") if allow_tools else "none",
             "reasoning": {"effort": effort},
             "max_output_tokens": max_tokens,
             "stream": True,
@@ -6075,8 +6078,30 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_total_calls = 0
                     github_round = 0
                     github_last_error = None
+                    github_user_request_text = "\n".join(
+                        str(message.get("content") or "")
+                        for message in payload_messages
+                        if isinstance(message, dict) and message.get("role") == "user"
+                    )
+                    github_read_intent = bool(re.search(
+                        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\b|master[\s_-]*memory",
+                        github_user_request_text, re.I,
+                    ))
+                    requested_file_basenames = {
+                        os.path.basename(match.group(0)).casefold()
+                        for match in re.finditer(
+                            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
+                            github_user_request_text, re.I,
+                        )
+                    }
+                    github_discovery_seen = False
+                    github_read_seen = False
+                    github_read_incomplete = False
+                    github_read_completed_paths = set()
+                    github_read_failed_paths = set()
                     # Keep the model/tool exchange alive until the model has no more GitHub
-                    # calls. In particular, this lets it follow next_offset for large files.
+                    # calls. Force github_read_file after discovery when the user asked for
+                    # content, and force further chunks until complete=true.
                     while pending_github_calls and github_round < 8 and github_total_calls < 48:
                         github_round += 1
                         round_outputs = []
@@ -6125,6 +6150,17 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 result = await execute_github_tool(
                                     user.id, github_call["name"], github_args, self.http_session
                                 )
+                                if github_call["name"] in {"github_get_repository_tree", "github_list_directory"}:
+                                    github_discovery_seen = True
+                                if github_call["name"] == "github_read_file":
+                                    github_read_seen = True
+                                    read_path = str(github_args.get("path") or "")
+                                    read_basename = os.path.basename(read_path).casefold()
+                                    if isinstance(result, dict) and result.get("complete") is True:
+                                        github_read_completed_paths.add(read_basename)
+                                        github_read_incomplete = False
+                                    else:
+                                        github_read_incomplete = True
                                 result_text = json.dumps(
                                     {"success": True, "data": result}, ensure_ascii=False
                                 )
@@ -6137,6 +6173,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 )
                             except Exception as plugin_exc:
                                 github_last_error = type(plugin_exc).__name__
+                                if github_call.get("name") == "github_read_file":
+                                    failed_path = os.path.basename(str(github_args.get("path") or "")).casefold()
+                                    if failed_path:
+                                        github_read_failed_paths.add(failed_path)
                                 logging.exception(
                                     "[PLUGIN] GitHub tool failed user_id=%s tool=%s",
                                     user.id, github_call.get("name"),
@@ -6164,6 +6204,19 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             ),
                         )
                         try:
+                            remaining_requested_files = (
+                                requested_file_basenames
+                                - github_read_completed_paths
+                                - github_read_failed_paths
+                            )
+                            force_content_read = bool(
+                                github_read_intent
+                                and (
+                                    bool(remaining_requested_files)
+                                    or github_read_incomplete
+                                    or (github_discovery_seen and not github_read_seen and not requested_file_basenames)
+                                )
+                            )
                             plugin_follow_text, next_calls = await self.run_responses_ai(
                                 payload_messages,
                                 status_msg,
@@ -6172,6 +6225,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 allow_image_tool=False,
                                 extra_input=github_history,
                                 additional_tools=turn_plugin_tools,
+                                tool_choice=(
+                                    {"type": "function", "name": "github_read_file"}
+                                    if force_content_read else None
+                                ),
                             )
                             if plugin_follow_text:
                                 reply_text = plugin_follow_text
@@ -6205,6 +6262,26 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         logging.warning(
                             "[GITHUB-READ-ORCHESTRATION] user_id=%s completed_with_errors=%s rounds=%d calls=%d",
                             user.id, github_last_error, github_round, github_total_calls,
+                        )
+                    if github_read_intent:
+                        not_completed = requested_file_basenames - github_read_completed_paths
+                        if not_completed:
+                            logging.error(
+                                "[GITHUB-READ-ORCHESTRATION] user_id=%s incomplete_files=%s completed=%d",
+                                user.id, sorted(not_completed), len(github_read_completed_paths),
+                            )
+                            reply_text = (
+                                (reply_text + "\n\n") if reply_text else ""
+                            ) + "⚠️ Pembacaan belum lengkap. File yang belum terverifikasi selesai: " + ", ".join(sorted(not_completed)) + "."
+                    if not github_last_error and not pending_github_calls:
+                        logging.info(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s verified_complete_files=%d rounds=%d calls=%d",
+                            user.id, len(github_read_completed_paths), github_round, github_total_calls,
+                        )
+                    if not github_last_error and not pending_github_calls and not github_read_intent:
+                        logging.info(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s status=tool_loop_finished rounds=%d calls=%d",
+                            user.id, github_round, github_total_calls,
                         )
                     else:
                         logging.info(
