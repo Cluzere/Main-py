@@ -85,5 +85,16 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("write" in tool["name"] for tool in tools))
 
 
+    async def test_github_tool_rejects_unknown_arguments_before_network_access(self):
+        with self.assertRaises(ValueError):
+            await app.execute_github_tool(
+                12345, "github_list_repositories", {"page": 1, "delete_all": True}, None
+            )
+
+    async def test_github_tool_rejects_unknown_tool_before_network_access(self):
+        with self.assertRaises(ValueError):
+            await app.execute_github_tool(12345, "github_delete_repository", {}, None)
+
+
 if __name__ == "__main__":
     unittest.main()
