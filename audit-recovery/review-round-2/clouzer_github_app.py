@@ -734,7 +734,7 @@ async def execute_github_tool(
         if blob_data.get("encoding") != "base64":
             raise RuntimeError("Encoding blob GitHub tidak didukung untuk file teks.")
         try:
-            content = base64.b64decode(str(blob_data.get("content") or "").replace("\\n", ""), validate=True)
+            content = base64.b64decode(str(blob_data.get("content") or "").replace("\n", ""), validate=True)
         except Exception as exc:
             raise RuntimeError("Konten file GitHub tidak valid.") from exc
         if len(content) > MAX_FILE_BYTES:
