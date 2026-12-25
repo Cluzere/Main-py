@@ -111,7 +111,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         raise ValueError("Argumen wajib belum ada: "+", ".join(missing))
     token=await _installation_token_with_permissions(discord_user_id,session,permissions)
     headers=_headers(token)
-    base=API if name=="github_get_rate_limit" else _repo_base(args.get("repository"))
+    base=API if name in {"github_get_rate_limit","github_search_code"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
         path=path.replace("{"+key+"}",_safe_segment(args[key],key))
