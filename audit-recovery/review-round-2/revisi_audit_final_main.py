@@ -2394,24 +2394,24 @@ class ClouzerBot(commands.Bot):
         user_id = int(getattr(user, "id", 0) or 0)
         valid_images = [u for u in (image_urls or []) if isinstance(u, str) and u.startswith("https://")][:2]
         if not user_id or not valid_images:
-            return
+            return None
 
         lock = self.profile_analysis_locks.setdefault(user_id, asyncio.Lock())
         async with lock:
             task = self.profile_analysis_tasks.get(user_id)
             if task and not task.done():
-                return
+                return task
 
             profiles = self.memory_data.setdefault("user_profiles", {})
             entry = profiles.get(str(user_id))
             if isinstance(entry, dict):
                 if entry.get("analysis"):
-                    return
+                    return None
                 retry_after = entry.get("retry_after")
                 if isinstance(retry_after, (int, float)) and retry_after > time.time():
-                    return
-                # "pending" yang tertinggal di memory.json setelah restart tidak boleh
-                # mengunci analisis selamanya; tanpa task aktif, status itu dipulihkan.
+                    return None
+                # Pulihkan status pending yatim setelah restart; tanpa task aktif,
+                # status itu tidak boleh mengunci analisis selamanya.
 
             previous_entry = dict(entry) if isinstance(entry, dict) else None
             profiles[str(user_id)] = {"status": "pending", "updated_at": int(time.time())}
@@ -2423,11 +2423,11 @@ class ClouzerBot(commands.Bot):
                     profiles.pop(str(user_id), None)
                 else:
                     profiles[str(user_id)] = previous_entry
-                return
+                return None
 
-            self.profile_analysis_tasks[user_id] = asyncio.create_task(
-                self._analyze_profile_once(user_id, valid_images)
-            )
+            task = asyncio.create_task(self._analyze_profile_once(user_id, valid_images))
+            self.profile_analysis_tasks[user_id] = task
+            return task
 
     async def _analyze_profile_once(self, user_id: int, image_urls: list[str]):
         try:
