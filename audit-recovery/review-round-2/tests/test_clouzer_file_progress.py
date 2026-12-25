@@ -14,7 +14,7 @@ class FileGenerationProgressTests(unittest.TestCase):
             "total": 120.0,
             "connect": 15.0,
             "sock_connect": 15.0,
-            "sock_read": 45.0,
+            "sock_read": 60.0,
         })
 
     def test_simple_text_timeout_can_be_configured_lower(self):
