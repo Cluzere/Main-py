@@ -149,33 +149,40 @@ class PluginSettingsView(discord.ui.View):
             discord.Color.red() if not enabled else discord.Color.blurple()
         )
         embed = discord.Embed(
-            title=f"PLUGINS  /  {CATALOG[self.selected]['name']}",
+            title=f"⚙️  INTEGRASI  /  {CATALOG[self.selected]['name']}",
             description=(
                 f"{CATALOG[self.selected]['description']}\n\n"
-                f"**Connection**  {'🟢 Connected' if connected else '🔴 Disconnected'}"
-                f"     **Usage**  {'🟢 Enabled' if enabled else '🔴 Disabled'}"
+                f"{'🟢' if connected else '⚪'} **KONEKSI**  {'TERHUBUNG' if connected else 'BELUM TERHUBUNG'}"
+                f"     {'🟢' if enabled else '🔴'} **PLUGIN**  {'AKTIF' if enabled else 'NONAKTIF'}"
             ),
             color=color,
         )
         if self.selected == "github":
             info = await github_installation_info(self.owner_id) if connected else None
             account = (info or {}).get("account_login") or "Belum terhubung"
-            embed.add_field(name="GITHUB ACCOUNT",
-                            value=f"`{account}`\nRepository mengikuti pilihan saat instalasi GitHub App.",
-                            inline=False)
-            embed.add_field(name="ACCESS POLICY",
-                            value=(f"**Mode penggunaan:** {mode}\n"
-                                   f"**Akses:** {ACCESS_LEVEL_LABELS[access_level]}\n"
-                                   "**Keamanan:** setiap perubahan file/branch tetap meminta konfirmasi."),
+            if connected:
+                embed.add_field(name="🔗 AKUN GITHUB",
+                                value=f"**@{account}**\nInstalasi GitHub App sudah diverifikasi.",
+                                inline=False)
+                embed.add_field(name="🛡️ AKSES REPOSITORY",
+                                value="Mengikuti repository yang dipilih saat instalasi GitHub App.",
+                                inline=False)
+            else:
+                embed.add_field(name="🔗 AKUN GITHUB",
+                                value="Belum ada akun GitHub yang terhubung ke Discord ini. Tekan **Hubungkan GitHub** untuk memulai.",
+                                inline=False)
+            embed.add_field(name="PENGATURAN AKSES",
+                            value=(f"**Mode:** {mode}\n"
+                                   f"**Tingkat akses:** {ACCESS_LEVEL_LABELS[access_level]}\n"
+                                   "**Keamanan:** setiap penulisan tetap memerlukan persetujuan eksplisit."),
                             inline=False)
             embed.add_field(name="CARA KERJA",
-                            value=("Baca repository sesuai mode izin. Untuk mengedit, Clouzer membuat branch kerja, "
-                                   "lalu meminta persetujuan sebelum membuat commit. Update file memakai SHA terbaru."),
+                            value="Clouzer membaca repository yang diizinkan. Perubahan disiapkan pada branch kerja dan tidak di-commit sebelum kamu menyetujuinya.",
                             inline=False)
         else:
-            embed.add_field(name="ACCESS POLICY",
-                            value=(f"**Mode penggunaan:** {mode}\n"
-                                   f"**Akses:** {ACCESS_LEVEL_LABELS[access_level]}\n"
+            embed.add_field(name="PENGATURAN AKSES",
+                            value=(f"**Mode:** {mode}\n"
+                                   f"**Tingkat akses:** {ACCESS_LEVEL_LABELS[access_level]}\n"
                                    "Perubahan data selalu meminta konfirmasi."),
                             inline=False)
         self.mode_select.options = [
@@ -192,7 +199,7 @@ class PluginSettingsView(discord.ui.View):
         self.connect_button.disabled = self.selected != "github" or connected
         self.disconnect_button.disabled = self.selected != "github" or not connected
         self.enable_button.disabled = False
-        embed.set_footer(text="Pengaturan privat per akun Discord • Write selalu perlu konfirmasi • Panel kedaluwarsa dalam 15 menit")
+        self.refresh_button.disabled = False\n        embed.set_footer(text="PANEL PRIVAT • Semua penulisan wajib disetujui • Status koneksi bisa diperbarui")
         return embed
 
     async def refresh(self, interaction: discord.Interaction):
@@ -255,7 +262,7 @@ class PluginEnableButton(discord.ui.Button):
 class PluginConnectButton(discord.ui.Button):
     def __init__(self, parent: PluginSettingsView):
         self.parent_view = parent
-        super().__init__(label="Connect", style=discord.ButtonStyle.success, row=4, disabled=True)
+        super().__init__(label="Hubungkan GitHub", style=discord.ButtonStyle.success, row=4, disabled=True)
 
     async def callback(self, interaction: discord.Interaction):
         if self.parent_view.selected != "github":
@@ -277,11 +284,27 @@ class PluginConnectButton(discord.ui.Button):
             ephemeral=True,
         )
 
+class PluginRefreshButton(discord.ui.Button):
+    def __init__(self, parent: PluginSettingsView):
+        self.parent_view = parent
+        super().__init__(label="↻ Perbarui status", style=discord.ButtonStyle.secondary, row=3)
+
+    async def callback(self, interaction: discord.Interaction):
+        await self.parent_view.refresh(interaction)
+        settings = await _user_settings(self.parent_view.owner_id)
+        if settings["github"].get("connected"):
+            info = await github_installation_info(self.parent_view.owner_id)
+            account = (info or {}).get("account_login") or "akun GitHub"
+            await interaction.followup.send(f"✅ GitHub terverifikasi terhubung sebagai **@{account}**.", ephemeral=True)
+        else:
+            await interaction.followup.send("Belum ada instalasi GitHub yang terverifikasi untuk akun Discord ini.", ephemeral=True)
+
+
 
 class PluginDisconnectButton(discord.ui.Button):
     def __init__(self, parent: PluginSettingsView):
         self.parent_view = parent
-        super().__init__(label="Disconnect", style=discord.ButtonStyle.danger, row=4, disabled=True)
+        super().__init__(label="Putuskan", style=discord.ButtonStyle.danger, row=4, disabled=True)
 
     async def callback(self, interaction: discord.Interaction):
         if self.parent_view.selected == "github":
