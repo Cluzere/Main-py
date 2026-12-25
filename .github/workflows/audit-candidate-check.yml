@@ -38,15 +38,6 @@ jobs:
         run: python -m py_compile audit-recovery/review-round-2/revisi_audit_final_main.py audit-recovery/review-round-2/clouzer_file_creation.py audit-recovery/review-round-2/clouzer_workload.py
       - name: Install Bandit security scanner
         run: python -m pip install --disable-pip-version-check bandit
-      - name: Install dependency vulnerability scanner
-        run: python -m pip install --disable-pip-version-check pip-audit
-      - name: Audit PyPI-resolvable installed dependencies
-        run: |
-          # Pillow is built from the exact upstream commit containing the CVE fix.
-          # pip-audit cannot resolve its dev version against PyPI's advisory index.
-          # The dedicated Pillow crash-regression tests run before this step.
-          python -m pip uninstall --yes Pillow
-          pip-audit --strict
       - name: Run medium/high severity security scan
         run: bandit -q -r audit-recovery/review-round-2/revisi_audit_final_main.py audit-recovery/review-round-2/clouzer_file_creation.py -ll
       - name: Run GWM scheduler regression tests
@@ -70,3 +61,13 @@ jobs:
           else
             echo "No prior round-2 test modules found; focused candidate tests remain mandatory."
           fi
+
+      - name: Install dependency vulnerability scanner
+        run: python -m pip install --disable-pip-version-check pip-audit
+      - name: Audit PyPI-resolvable installed dependencies
+        run: |
+          # Pillow is built from the exact upstream commit containing the CVE fix.
+          # pip-audit cannot resolve its dev version against PyPI's advisory index.
+          # The dedicated Pillow crash-regression tests run before this step.
+          python -m pip uninstall --yes Pillow
+          pip-audit --strict
