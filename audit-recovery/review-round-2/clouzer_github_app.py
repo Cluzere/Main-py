@@ -542,7 +542,7 @@ async def execute_github_tool(
         raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
         if len(raw) > MAX_RESPONSE_BYTES:
             raise RuntimeError("Respons GitHub melewati batas ukuran.")
-        expected = {200} if method == "GET" else {201}
+        expected = {200} if method == "GET" or tool_name == "github_update_file" else {201}
         if response.status not in expected:
             try:
                 err = json.loads(raw.decode("utf-8"))

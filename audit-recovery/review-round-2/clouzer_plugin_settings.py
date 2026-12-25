@@ -83,6 +83,9 @@ async def _user_settings(user_id: int):
         snapshot[plugin_id]["policy"] = await get_plugin_policy(user_id, plugin_id)
     # GitHub status is derived from the encrypted credential store, never a UI flag.
     snapshot["github"]["connected"] = await github_is_connected(user_id)
+    for plugin_id in CATALOG:
+        if plugin_id != "github":
+            snapshot[plugin_id]["connected"] = None
     return snapshot
 
 
@@ -100,7 +103,7 @@ async def _set_enabled(user_id: int, plugin_id: str, enabled: bool):
 
 
 def _status_line(plugin_id: str, settings: dict) -> str:
-    connection = "🟢 Connected" if settings.get("connected") else "🔴 Disconnected"
+    connection = "🟢 Connected" if settings.get("connected") is True else ("🔴 Disconnected" if settings.get("connected") is False else "⚪ Not configured")
     enabled = "Enabled" if settings.get("enabled", True) else "Disabled"
     mode = MODE_LABELS.get(settings.get("policy", {}).get("mode"), "Ask First")
     return (
@@ -143,7 +146,8 @@ class PluginSettingsView(discord.ui.View):
         settings = await _user_settings(self.owner_id)
         selected = settings[self.selected]
         policy = selected["policy"]
-        connected = bool(selected.get("connected"))
+        connection_state = selected.get("connected")
+        connected = connection_state is True
         enabled = bool(selected.get("enabled", True))
         mode = MODE_LABELS.get(policy.get("mode"), "Ask First")
         access_level = policy.get("access_level", "read_only")
@@ -154,7 +158,7 @@ class PluginSettingsView(discord.ui.View):
             title=f"⚙️  INTEGRASI  /  {CATALOG[self.selected]['name']}",
             description=(
                 f"{CATALOG[self.selected]['description']}\n\n"
-                f"{'🟢' if connected else '⚪'} **KONEKSI**  {'TERHUBUNG' if connected else 'BELUM TERHUBUNG'}"
+                f"{'🟢' if connected else '⚪'} **KONEKSI**  {'TERHUBUNG' if connected else 'BELUM TERHUBUNG' if connection_state is False else 'BELUM DIINTEGRASIKAN'}"
                 f"     {'🟢' if enabled else '🔴'} **PLUGIN**  {'AKTIF' if enabled else 'NONAKTIF'}"
             ),
             color=color,

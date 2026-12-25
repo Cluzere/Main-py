@@ -178,5 +178,48 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await app.github_is_connected(12345))
 
 
+    async def test_update_file_accepts_github_http_200_and_returns_updated(self):
+        class FakeContent:
+            def __init__(self, raw): self.raw = raw
+            async def read(self, limit):
+                return self.raw
+
+        class FakeResponse:
+            def __init__(self, status, payload):
+                self.status = status
+                self.content = FakeContent(__import__("json").dumps(payload).encode("utf-8"))
+
+        class FakeContext:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def __init__(self):
+                self.put_args = None
+            def get(self, *args, **kwargs):
+                return FakeContext(FakeResponse(200, {"default_branch": "main"}))
+            def put(self, url, **kwargs):
+                self.put_args = (url, kwargs)
+                return FakeContext(FakeResponse(200, {
+                    "commit": {"sha": "b" * 40},
+                    "content": {"sha": "c" * 40, "html_url": "https://github.com/owner/repo/blob/work/README.md"},
+                }))
+
+        session = FakeSession()
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+            result = await app.execute_github_tool(
+                12345, "github_update_file",
+                {"repository": "owner/repo", "path": "README.md", "content": "edited",
+                 "message": "Update README", "branch": "work", "sha": "a" * 40},
+                session,
+            )
+        self.assertEqual(result["operation"], "updated")
+        self.assertEqual(result["commit_sha"], "b" * 40)
+        self.assertEqual(result["content_sha"], "c" * 40)
+        self.assertEqual(session.put_args[1]["json"]["branch"], "work")
+        self.assertEqual(session.put_args[1]["json"]["sha"], "a" * 40)
+
+
 if __name__ == "__main__":
     unittest.main()
