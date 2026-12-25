@@ -559,7 +559,13 @@ async def execute_github_tool(
     if not isinstance(arguments, dict) or set(arguments) - allowed[tool_name]:
         raise ValueError("Argumen GitHub memuat field yang tidak diizinkan.")
     is_write = tool_name in write_args
-    token = await _installation_token(discord_user_id, session, "write" if is_write else "read")
+    target_path = arguments.get("path") if isinstance(arguments, dict) else None
+    if is_write and isinstance(target_path, str) and target_path.startswith(".github/workflows/"):
+        token = await _installation_token_with_permissions(
+            discord_user_id, session, {"contents": "write", "workflows": "write"}
+        )
+    else:
+        token = await _installation_token(discord_user_id, session, "write" if is_write else "read")
     headers = _headers(token)
     timeout = aiohttp.ClientTimeout(total=25)
 
