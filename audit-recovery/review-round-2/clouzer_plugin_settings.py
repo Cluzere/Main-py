@@ -9,7 +9,7 @@ from pathlib import Path
 
 import discord
 
-from clouzer_github_oauth import create_github_authorization_url, disconnect_github, github_is_connected
+from clouzer_github_app import create_github_install_url, disconnect_github, github_is_connected
 from clouzer_plugin_permissions import (
     get_plugin_policy,
     set_plugin_mode,
@@ -268,14 +268,14 @@ class PluginConnectButton(discord.ui.Button):
             )
             return
         try:
-            url = await create_github_authorization_url(self.parent_view.owner_id)
+            url = await create_github_install_url(self.parent_view.owner_id)
         except RuntimeError as exc:
             await interaction.response.send_message(f"GitHub belum siap: {exc}", ephemeral=True)
             return
         link_view = discord.ui.View(timeout=300)
-        link_view.add_item(discord.ui.Button(label="Authorize GitHub", style=discord.ButtonStyle.link, url=url))
+        link_view.add_item(discord.ui.Button(label="Install Clouzer on GitHub", style=discord.ButtonStyle.link, url=url))
         await interaction.response.send_message(
-            "Buka GitHub untuk memberi izin ke Clouzer. Jangan bagikan link otorisasi ini ke orang lain.",
+            "Pilih akun atau organisasi GitHub, lalu pilih repository yang boleh diakses Clouzer. Akses dibatasi ke permission read-only.",
             view=link_view,
             ephemeral=True,
         )
