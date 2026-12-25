@@ -30,6 +30,7 @@ _SCRIPT_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_MODULE_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_MODULE_DIR)
 from clouzer_workload import WorkloadManager, WorkloadQueueFull
+from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
 from clouzer_file_creation import (
     detect_requested_file_format,
     create_document_file,
@@ -174,6 +175,9 @@ MAX_CONCURRENT_AUDIO_CALLS = _env_int_capped("MAX_CONCURRENT_AUDIO_CALLS", 2, mi
 GWM_MAX_ACTIVE = _env_int_capped("GWM_MAX_ACTIVE", 3, minimum=1, maximum=5)
 GWM_MAX_PENDING = _env_int_capped("GWM_MAX_PENDING", 24, minimum=4, maximum=100)
 GWM_QUEUE_TIMEOUT_SECONDS = min(600.0, _env_float("GWM_QUEUE_TIMEOUT_SECONDS", 300.0, minimum=1.0))
+# File output uses a bounded deadline separate from deep-chat requests.
+FILE_GENERATION_TIMEOUT_SECONDS = min(600.0, _env_float("FILE_GENERATION_TIMEOUT_SECONDS", 240.0, minimum=90.0))
+FILE_GENERATION_SOCK_READ_SECONDS = min(120.0, _env_float("FILE_GENERATION_SOCK_READ_SECONDS", 60.0, minimum=15.0))
 PROMPT_HISTORY_MAX_CHARS = _env_int_capped("PROMPT_HISTORY_MAX_CHARS", 240_000, minimum=20_000, maximum=500_000)
 
 # Deteksi secret: file dengan >= N secret berbeda ditolak total (bukan hanya disensor).
@@ -5003,6 +5007,7 @@ class ClouzerBot(commands.Bot):
         extra_input: list[dict] | None = None,
         file_generation: bool = False,
         additional_tools: list[dict] | None = None,
+        file_format: str | None = None,
     ) -> tuple[str, list[dict]]:
         """GWM admission precedes quota consumption and provider concurrency."""
         _diag_loop = asyncio.get_running_loop()
@@ -5027,7 +5032,14 @@ class ClouzerBot(commands.Bot):
                         }
         if extra_input:
             prompt_chars += sum(len(str(item)) for item in extra_input)
-        heavy_ai = bool(file_generation or prompt_chars >= 12000 or has_image_payload or has_file_payload or extra_input or additional_tools)
+        lightweight_file_request = bool(
+            file_generation and is_lightweight_file_format(file_format)
+        )
+        heavy_ai = bool(
+            (file_generation and not lightweight_file_request)
+            or (not lightweight_file_request and prompt_chars >= 12000)
+            or has_image_payload or has_file_payload or extra_input or additional_tools
+        )
         _diag_gwm_start = _diag_loop.time()
         async with self.workload_manager.slot("ai", heavy=heavy_ai):
             _diag_gwm_admitted = _diag_loop.time()
@@ -5061,6 +5073,7 @@ class ClouzerBot(commands.Bot):
                             additional_tools=additional_tools,
                             _diag_timing=attempt_diag,
                             file_generation=file_generation,
+                            file_format=file_format,
                         )
                         diag.update(attempt_diag)
                         break
@@ -5116,6 +5129,7 @@ class ClouzerBot(commands.Bot):
         _diag_timing: dict | None = None,
         file_generation: bool = False,
         additional_tools: list[dict] | None = None,
+        file_format: str | None = None,
     ) -> tuple[str, list[dict]]:
         url = f"{XINGCHI_BASE_URL}/responses"
         headers = {
@@ -5133,10 +5147,12 @@ class ClouzerBot(commands.Bot):
         # budget needed by long documents.
         effort = "low" if file_generation else ("high" if mode == "full" else "low")
         max_tokens = 8192 if (mode == "full" or file_generation) else 4096
-        # File content generation can legitimately take longer than a normal chat turn.
-        # Keep a bounded overall deadline, but allow longer gaps between SSE chunks.
+        # A plain text file must not inherit the old 15-minute deadline.
+        # Complex office/PDF output keeps a larger but still bounded budget.
         if file_generation:
-            timeout = aiohttp.ClientTimeout(total=900, connect=20, sock_connect=20, sock_read=300)
+            timeout = aiohttp.ClientTimeout(**file_generation_timeout_values(
+                file_format, FILE_GENERATION_TIMEOUT_SECONDS, FILE_GENERATION_SOCK_READ_SECONDS
+            ))
         else:
             timeout = aiohttp.ClientTimeout(total=300, sock_read=180) if mode == "full" else aiohttp.ClientTimeout(total=180, sock_read=120)
 
@@ -5251,6 +5267,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 function_calls.append(validated)
 
         last_edit = asyncio.get_event_loop().time()
+        file_progress_last_edit = 0.0
         web_badge_shown = False
         web_status_transitioned = False
         web_active_items: set[str] = set()
@@ -5268,7 +5285,30 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             sse_state = {"buffer": bytearray(), "total": 0, "eof": False}
             try:
                 while True:
-                    line = await read_bounded_sse_line(resp.content, sse_state)
+                    if file_generation:
+                        # Keep one SSE read pending while emitting a liveness heartbeat.
+                        line_task = asyncio.create_task(read_bounded_sse_line(resp.content, sse_state))
+                        try:
+                            while not line_task.done():
+                                done, _pending = await asyncio.wait({line_task}, timeout=12.0)
+                                if not done:
+                                    elapsed = max(0, int(asyncio.get_running_loop().time() - _diag_request_start))
+                                    await edit_turn_status_message(
+                                        target_msg,
+                                        stage="file_model_wait_heartbeat",
+                                        content=f"📝 *Menunggu isi {str(file_format or 'file').upper()} dari model...* ({elapsed} dtk)",
+                                    )
+                            line = await line_task
+                        except BaseException:
+                            if not line_task.done():
+                                line_task.cancel()
+                                try:
+                                    await line_task
+                                except asyncio.CancelledError:
+                                    pass
+                            raise
+                    else:
+                        line = await read_bounded_sse_line(resp.content, sse_state)
                     if not line:
                         break
                     decoded = line.decode("utf-8", errors="ignore").strip()
@@ -5356,6 +5396,15 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 content="⚠️ *Penelusuran web gagal. CLOUZER sedang mencoba menyelesaikan respons...*",
                             )
 
+                    elif etype == "response.output_item.added":
+                        item = event.get("item", {})
+                        if item.get("type") == "function_call" and str(item.get("name") or "").startswith("github_"):
+                            await edit_turn_status_message(
+                                target_msg,
+                                stage="github_tool_call_started",
+                                content=github_tool_progress_text(item.get("name"), {}, 1, 1),
+                            )
+
                     elif etype == "response.output_text.delta":
                         delta = event.get("delta", "")
                         if delta and _diag_timing is not None and "first_text_seconds" not in _diag_timing:
@@ -5365,6 +5414,13 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             raw_full_text = append_bounded_response_text(raw_full_text, delta, response_output_limit)
                             cleaned_live = clean_response_text(raw_full_text)
                             now = asyncio.get_event_loop().time()
+                            if file_generation and now - file_progress_last_edit >= 10.0:
+                                file_progress_last_edit = now
+                                await edit_turn_status_message(
+                                    target_msg,
+                                    stage="file_model_content_progress",
+                                    content=f"📝 *Sedang menyusun isi {str(file_format or 'file').upper()}...* ({len(raw_full_text):,} karakter diterima)",
+                                )
                             # Do not stream raw document source into Discord. It adds
                             # message edits/rate-limit pressure and exposes a partial
                             # draft that users can mistake for the finished deliverable.
@@ -5883,6 +5939,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             allow_tools=not bool(requested_file_format),
                             allow_image_tool=allow_img_tool,
                             file_generation=bool(requested_file_format),
+                            file_format=requested_file_format,
                             additional_tools=turn_plugin_tools,
                         )
                     if requested_file_format == "pdf" and reply_text:
@@ -5942,6 +5999,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 _pdf_part, _pdf_part_calls = await self.run_responses_ai(
                                     _pdf_continue_messages, status_msg, mode=mode,
                                     allow_tools=False, allow_image_tool=False, file_generation=True,
+                                    file_format=requested_file_format,
                                 )
                                 _pdf_part = str(_pdf_part or "").strip()
                                 if len(_pdf_part) < 800:
@@ -6000,6 +6058,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         allow_tools=False,
                         allow_image_tool=False,
                         file_generation=bool(requested_file_format),
+                        file_format=requested_file_format,
                     )
 
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
@@ -6007,8 +6066,33 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
                 if github_calls:
                     github_outputs = []
-                    for github_call in github_calls:
+                    for github_index, github_call in enumerate(github_calls, 1):
                         call_id = github_call.get("call_id")
+                        try:
+                            progress_args = json.loads(github_call.get("arguments") or "{}")
+                        except Exception:
+                            progress_args = {}
+                        await edit_turn_status_message(
+                            status_msg,
+                            stage="github_tool_started",
+                            content=github_tool_progress_text(
+                                github_call.get("name"), progress_args, github_index, len(github_calls)
+                            ),
+                        )
+                    for github_index, github_call in enumerate(github_calls, 1):
+                        call_id = github_call.get("call_id")
+                        tool_label = github_progress_labels.get(github_call.get("name"), "Menjalankan operasi GitHub")
+                        try:
+                            progress_args = json.loads(github_call.get("arguments") or "{}")
+                        except Exception:
+                            progress_args = {}
+                        progress_repo = str(progress_args.get("repository") or progress_args.get("repo") or "").strip()
+                        progress_detail = " · " + progress_repo if progress_repo else ""
+                        await edit_turn_status_message(
+                            status_msg,
+                            stage="github_tool_started",
+                            content=f"🐙 *{tool_label}*{progress_detail} ({github_index}/{len(github_calls)})...",
+                        )
                         try:
                             github_args = json.loads(github_call.get("arguments") or "{}")
                             if not isinstance(github_args, dict):
@@ -6049,6 +6133,11 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 github_call,
                                 {"type": "function_call_output", "call_id": call_id, "output": result_text[:30000]},
                             ])
+                    await edit_turn_status_message(
+                        status_msg,
+                        stage="github_tools_completed",
+                        content="🐙 *Operasi GitHub selesai. CLOUZER sedang menyusun ringkasan hasil...*",
+                    )
                     try:
                         plugin_follow_text, _ = await self.run_responses_ai(
                             payload_messages,
@@ -6143,14 +6232,33 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 requested_file_format, clean_content, reply_text or "",
                                 model_refused=model_refused_file_content,
                             )
+                            await edit_turn_status_message(
+                                status_msg,
+                                stage="file_local_build_started",
+                                content=f"🛠️ *Isi {requested_file_format.upper()} diterima. Sedang membuat file lokal...*",
+                            )
+                            _file_build_started = asyncio.get_running_loop().time()
                             # Keep CPU-heavy rendering and deep validation off Discord's gateway loop.
-                            async with self.workload_manager.slot("attachment", heavy=True):
+                            async with self.workload_manager.slot(
+                                "attachment",
+                                heavy=not is_lightweight_file_format(requested_file_format),
+                            ):
                                 generated_bytes, generated_name, generated_mime = await asyncio.to_thread(
                                     create_document_file,
                                     requested_file_format,
                                     clean_content,
                                     file_source_content,
                                 )
+                            logging.info(
+                                "[FILE-PIPELINE] scope=%s format=%s stage=local_build_complete elapsed=%.3fs bytes=%d",
+                                scope_key, requested_file_format,
+                                asyncio.get_running_loop().time() - _file_build_started, len(generated_bytes),
+                            )
+                            await edit_turn_status_message(
+                                status_msg,
+                                stage="file_validation_complete",
+                                content=f"🔎 *File {requested_file_format.upper()} terbentuk. Memeriksa hasil...*",
+                            )
                             if requested_file_format == "pptx":
                                 # PPTX dibuat dengan visual secara default; jangan bergantung pada
                                 # kata "gambar/visual" yang mungkin tidak disebut pengguna.
@@ -6274,6 +6382,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             retry_reply, retry_function_calls = await self.run_responses_ai(
                                 retry_messages, status_msg, mode=mode, allow_tools=False, allow_image_tool=False,
                                 file_generation=True,
+                                file_format=requested_file_format,
                             )
                             if retry_function_calls:
                                 logging.warning(
@@ -6287,7 +6396,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 requested_file_format, clean_content, reply_text, model_refused=retry_refused,
                             )
                             # Keep the retry path off Discord's gateway loop as well.
-                            async with self.workload_manager.slot("attachment", heavy=True):
+                            async with self.workload_manager.slot(
+                                "attachment",
+                                heavy=not is_lightweight_file_format(requested_file_format),
+                            ):
                                 generated_bytes, generated_name, generated_mime = await asyncio.to_thread(
                                     create_document_file,
                                     requested_file_format,
@@ -6298,6 +6410,11 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         # before returning. Re-running the same full validation here is
                         # redundant (especially for multi-page PDFs).
                         logging.info("[FILE-STAGE] scope=%s format=%s stage=validated validation=builder_final_check", scope_key, requested_file_format)
+                        await edit_turn_status_message(
+                            status_msg,
+                            stage="file_discord_upload_started",
+                            content=f"📤 *File {requested_file_format.upper()} siap. Sedang mengirim ke Discord...*",
+                        )
                         generated_file = discord.File(fp=io.BytesIO(generated_bytes), filename=generated_name)
                         caption = (
                             "📎 **File " + requested_file_format.upper() + " berhasil dibuat.**\n"
