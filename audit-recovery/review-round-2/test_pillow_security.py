@@ -1,4 +1,4 @@
-"""Regression coverage for the upstream Pillow CVE-2026-137940 fix."""
+"""Regression coverage for upstream Pillow CVE-2026-137940 fix. CI pins the merged upstream patch commit until a fixed PyPI release is published."""
 import unittest
 from PIL import Image, ImageMath, __version__
 
