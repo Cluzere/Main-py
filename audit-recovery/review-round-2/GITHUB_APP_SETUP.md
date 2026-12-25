@@ -50,8 +50,8 @@ Never commit the private key or paste it into Discord/chat. Installation access 
 5. The plugin panel derives Connected status from the installation mapping, not a manually editable UI flag.
 6. Disconnect removes only that Discord user's local mapping and cached token. To revoke the GitHub-side installation too, uninstall Clouzer from GitHub Settings → Applications → Installed GitHub Apps.
 
-Available model tools (55 total at this release):
-- Repository/code: installed repository listing, repository metadata, recursive Git tree, directory browsing, file read/create/update/delete, code search, branches, commits, compare, tags, and releases.
+Available model tools (59 total at this release):
+- Repository/code: installed repository listing, repository metadata, recursive Git tree, directory browsing, file read/create/update/delete, code search, branch/commit/issue/PR search, branches, commits, compare, tags, and releases.
 - GitHub Actions/CI: workflow discovery, workflow dispatch, run listing/details, bounded wait/polling, job listing, job logs, reruns, artifact listing, and temporary artifact download URLs. This supports APK builds when the target repository already has a compatible Android workflow (or Clouzer creates one with Workflows: write).
 - Pull requests/reviews: list/read PRs and changed files, create/update/merge PRs, inspect reviews/comments, submit reviews, and request reviewers.
 - Issues: search/list/read/create/update/comment, labels, and collaborator access inspection.
