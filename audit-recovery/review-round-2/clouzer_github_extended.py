@@ -225,9 +225,13 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                 raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
             return {"artifact_id":args["artifact_id"],"download_url":str(response.url),
                     "expires":"temporary GitHub Actions artifact URL","note":"Tautan sementara; unduh ZIP yang berisi artifact build."}
-        raw=await response.content.read(MAX_RESPONSE_BYTES+1)
-        if len(raw)>MAX_RESPONSE_BYTES:
-            raise RuntimeError("Respons GitHub melewati batas 1 MB; persempit hasil dengan filter atau pagination.")
+        response_limit = 8 * 1024 * 1024 if name == "github_get_workflow_job_logs" else MAX_RESPONSE_BYTES
+        raw=await response.content.read(response_limit+1)
+        if len(raw)>response_limit:
+            raise RuntimeError(
+                f"Respons GitHub melewati batas {response_limit // (1024 * 1024)} MB; "
+                "persempit hasil dengan filter atau pagination."
+            )
         expected_status = ({200} if method=="GET" else
                            ({200,204} if method=="DELETE" else
                             ({204} if name=="github_dispatch_workflow" or name in {"github_cancel_workflow_run","github_rerun_workflow_run"} else {200,201})))
@@ -241,11 +245,15 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             try:
                 with zipfile.ZipFile(io.BytesIO(raw)) as archive:
                     chunks=[]
+                    remaining_uncompressed = 8 * 1024 * 1024
                     for item in archive.infolist()[:30]:
-                        if not item.is_dir() and item.file_size <= 2*1024*1024:
-                            chunks.append(archive.read(item).decode("utf-8",errors="replace"))
+                        if item.is_dir() or item.file_size <= 0 or item.file_size > 2*1024*1024 or remaining_uncompressed <= 0:
+                            continue
+                        chunk = archive.read(item, pwd=None)[:remaining_uncompressed]
+                        remaining_uncompressed -= len(chunk)
+                        chunks.append(chunk.decode("utf-8",errors="replace"))
                     joined="\n".join(chunks)
-                    return {"logs":joined[-25000:],"truncated":len(joined)>25000}
+                    return {"logs":joined[-25000:],"truncated":len(joined)>25000 or remaining_uncompressed <= 0}
             except (zipfile.BadZipFile, OSError):
                 return {"logs":raw.decode("utf-8",errors="replace")[-25000:]}
         data=_parse_github_json(raw,response,name)
