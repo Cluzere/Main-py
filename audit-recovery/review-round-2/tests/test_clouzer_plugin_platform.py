@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -62,7 +63,8 @@ class PluginPlatformTests(unittest.IsolatedAsyncioTestCase):
         await self.platform.register(1001, manifest("public-tool"))
         with self.assertRaises(PluginPermissionError):
             await self.platform.install(2002, "public-tool")
-        await self.platform.approve_publication("public-tool", reviewer_id=9000)
+        with patch.dict("os.environ", {"PLUGIN_REVIEWER_IDS": "9000"}):
+            await self.platform.approve_publication("public-tool", reviewer_id=9000)
         await self.platform.install(2002, "public-tool")
         self.assertEqual(len(await self.platform.list_installed(2002)), 1)
 
