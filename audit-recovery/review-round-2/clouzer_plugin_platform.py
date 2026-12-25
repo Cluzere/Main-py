@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call
+from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call, is_plugin_enabled
 
 PLUGIN_STATE_FILE = Path(os.getenv("PLUGIN_STATE_FILE", "plugin_platform.json"))
 MAX_STATE_BYTES = 8 * 1024 * 1024
@@ -335,6 +335,8 @@ class PluginPlatform:
         plugins = await self.list_installed(user_id)
         tools = []
         for plugin in plugins:
+            if not await is_plugin_enabled(user_id, plugin["id"]):
+                continue
             for definition in plugin["tools"]:
                 # Namespaced names prevent collisions between unrelated publishers.
                 namespace = hashlib.sha256(plugin["id"].encode("utf-8")).hexdigest()[:10]
@@ -359,6 +361,8 @@ class PluginPlatform:
                 namespace = hashlib.sha256(plugin["id"].encode("utf-8")).hexdigest()[:10]
                 expected = f"p_{namespace}_{definition['name']}"[:64]
                 if expected == tool_name:
+                    if not await is_plugin_enabled(user_id, plugin["id"]):
+                        raise PluginPermissionError("Plugin sedang dinonaktifkan oleh pengguna.")
                     validate_arguments(definition["parameters"], parsed)
                     try:
                         policy = await evaluate_plugin_call(
