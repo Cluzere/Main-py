@@ -26,6 +26,7 @@ Add `cryptography` to the host's `/home/container/requirements.txt` before enabl
 - `GITHUB_APP_SETUP_URL`: `https://clouzer-box.wispbyte.app/github/callback`.
 - `GITHUB_APP_PRIVATE_KEY_BASE64`: base64-encoded contents of the downloaded PEM private key. This avoids newline handling issues. Keep it secret.
 - `GITHUB_APP_INSTALLATIONS_FILE`: `/home/container/github_app_installations.json` so mappings survive process restarts and do not depend on the working directory.
+- `GITHUB_APP_PENDING_FILE` (optional): `/home/container/github_app_pending.json`. If omitted, the pending-state file is created beside the installations file. This persists the one-time Discord-to-GitHub callback state across a bot restart during the installation flow.
 
 Alternatively, use `GITHUB_APP_PRIVATE_KEY` with the PEM contents and preserved newlines instead of the base64 variable. Set only one private-key variable.
 

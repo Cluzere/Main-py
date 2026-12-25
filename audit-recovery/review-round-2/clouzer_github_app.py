@@ -84,6 +84,51 @@ def _store_path() -> Path:
     return Path(_env("GITHUB_APP_INSTALLATIONS_FILE") or "github_app_installations.json").expanduser().resolve()
 
 
+def _pending_path() -> Path:
+    configured = _env("GITHUB_APP_PENDING_FILE")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return _store_path().with_name("github_app_pending.json")
+
+
+def _load_pending_store() -> dict[str, dict[str, Any]]:
+    path = _pending_path()
+    if not path.exists():
+        return {}
+    if path.stat().st_size > 512 * 1024:
+        raise RuntimeError("Database sesi Connect GitHub melewati batas ukuran.")
+    with path.open("r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    if not isinstance(data, dict):
+        raise RuntimeError("Database sesi Connect GitHub rusak.")
+    valid = {}
+    for state, record in data.items():
+        if (isinstance(state, str) and isinstance(record, dict)
+                and str(record.get("discord_user_id", "")).isdigit()
+                and isinstance(record.get("created_at"), (int, float))):
+            valid[state] = record
+    return valid
+
+
+def _save_pending_store(data: dict[str, dict[str, Any]]) -> None:
+    path = _pending_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, path)
+    finally:
+        try:
+            if os.path.exists(temp):
+                os.unlink(temp)
+        except OSError:
+            pass
+
+
 def _load_store() -> dict[str, Any]:
     path = _store_path()
     if not path.exists():
@@ -126,13 +171,24 @@ async def create_github_install_url(discord_user_id: int) -> str:
     _private_key()  # Fail before redirect if App credentials are not ready.
     state = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode("ascii")
     async with PENDING_LOCK:
-        now = time.monotonic()
+        now_mono = time.monotonic()
         for key, (_, created) in list(PENDING.items()):
-            if now - created > 600:
+            if now_mono - created > 600:
                 PENDING.pop(key, None)
-        if len(PENDING) >= 500:
+        pending_store = await asyncio.to_thread(_load_pending_store)
+        now_wall = time.time()
+        pending_store = {
+            key: value for key, value in pending_store.items()
+            if now_wall - float(value.get("created_at", 0)) <= 600
+        }
+        if len(pending_store) >= 500:
             raise RuntimeError("Terlalu banyak sesi Connect GitHub yang aktif.")
-        PENDING[state] = (str(int(discord_user_id)), now)
+        pending_store[state] = {
+            "discord_user_id": str(int(discord_user_id)),
+            "created_at": now_wall,
+        }
+        await asyncio.to_thread(_save_pending_store, pending_store)
+        PENDING[state] = (str(int(discord_user_id)), now_mono)
     return f"https://github.com/apps/{slug}/installations/new?state={quote(state)}"
 
 
@@ -173,9 +229,21 @@ async def _github_callback(request: web.Request) -> web.Response:
     if not state or not installation_id.isdigit() or len(installation_id) > 20 or setup_action not in {"install", "update"}:
         return web.Response(text="Callback instalasi GitHub tidak lengkap.", status=400)
     async with PENDING_LOCK:
-        pending = PENDING.pop(state, None)
-    if not pending or time.monotonic() - pending[1] > 600:
-        return web.Response(text="Sesi Connect GitHub tidak valid atau kedaluwarsa. Ulangi dari Discord.", status=400)
+        pending_store = await asyncio.to_thread(_load_pending_store)
+        persisted = pending_store.pop(state, None)
+        if persisted is not None:
+            await asyncio.to_thread(_save_pending_store, pending_store)
+            created_at = float(persisted.get("created_at", 0))
+            pending_user_id = str(persisted.get("discord_user_id", ""))
+            pending = (pending_user_id, time.monotonic()) if time.time() - created_at <= 600 and pending_user_id.isdigit() else None
+        else:
+            # Backward compatibility for an in-flight session created before this release.
+            pending = PENDING.pop(state, None)
+            if pending and time.monotonic() - pending[1] > 600:
+                pending = None
+    if not pending:
+        return web.Response(text="Sesi Connect GitHub tidak valid atau kedaluwarsa. Buka /plugin, tekan Hubungkan GitHub, lalu selesaikan halaman GitHub.", status=400)
+    PENDING.pop(state, None)
     user_id = pending[0]
     try:
         # The App-authenticated installation lookup below verifies the installation.
