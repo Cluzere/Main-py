@@ -5037,7 +5037,8 @@ class ClouzerBot(commands.Bot):
         )
         heavy_ai = bool(
             (file_generation and not lightweight_file_request)
-            or prompt_chars >= 12000 or has_image_payload or has_file_payload or extra_input or additional_tools
+            or (not lightweight_file_request and prompt_chars >= 12000)
+            or has_image_payload or has_file_payload or extra_input or additional_tools
         )
         _diag_gwm_start = _diag_loop.time()
         async with self.workload_manager.slot("ai", heavy=heavy_ai):
