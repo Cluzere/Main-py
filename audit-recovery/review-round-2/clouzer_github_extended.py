@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import io
+import zipfile
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -114,7 +116,10 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     base=API if name in {"github_get_rate_limit","github_search_code"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
-        path=path.replace("{"+key+"}",_safe_segment(args[key],key))
+        if key=="path" and not args.get("path"):
+            path=path.replace("/{"+key+"}","")
+        else:
+            path=path.replace("{"+key+"}",_safe_segment(args[key],key))
     url=base+path
     query={}
     for key in optional:
@@ -136,19 +141,32 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         payload={k:args[k] for k in body_fields if k in args}
     req=getattr(session,method.lower())
     async with req(url,headers={**headers,**({"Content-Type":"application/json"} if payload else {})},
-                   json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),allow_redirects=False) as response:
+                   json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),
+                   allow_redirects=(name=="github_get_workflow_job_logs")) as response:
         raw=await response.content.read(MAX_RESPONSE_BYTES+1)
         if len(raw)>MAX_RESPONSE_BYTES:
             raise RuntimeError("Respons GitHub melewati batas 1 MB; persempit hasil dengan filter atau pagination.")
-        if response.status not in ({200} if method=="GET" else ({204} if method in {"DELETE"} or name=="github_dispatch_workflow" or name in {"github_cancel_workflow_run","github_rerun_workflow_run"} else {200,201})):
+        expected_status = ({200} if method=="GET" else
+                           ({200,204} if method=="DELETE" else
+                            ({204} if name=="github_dispatch_workflow" or name in {"github_cancel_workflow_run","github_rerun_workflow_run"} else {200,201})))
+        if response.status not in expected_status:
             try: detail=str(json.loads(raw.decode("utf-8")).get("message") or "")[:180]
             except Exception: detail=""
             raise RuntimeError(f"GitHub {name} gagal: HTTP {response.status}; request_id={_github_request_id(response)}"+(f"; {detail}" if detail else ""))
         if not raw:
             return {"success":True,"operation":name,"http_status":response.status}
-        data=_parse_github_json(raw,response,name)
         if name=="github_get_workflow_job_logs":
-            return {"logs":str(data)[:25000]}
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                    chunks=[]
+                    for item in archive.infolist()[:30]:
+                        if not item.is_dir() and item.file_size <= 2*1024*1024:
+                            chunks.append(archive.read(item).decode("utf-8",errors="replace"))
+                    joined="\n".join(chunks)
+                    return {"logs":joined[-25000:],"truncated":len(joined)>25000}
+            except (zipfile.BadZipFile, OSError):
+                return {"logs":raw.decode("utf-8",errors="replace")[-25000:]}
+        data=_parse_github_json(raw,response,name)
         if name=="github_get_repository_tree":
             if not isinstance(data,dict) or not isinstance(data.get("tree"),list):
                 raise RuntimeError("GitHub tree response tidak sesuai schema.")
