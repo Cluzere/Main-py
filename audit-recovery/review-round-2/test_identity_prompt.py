@@ -15,12 +15,24 @@ class ClouzerIdentityPromptTests(unittest.TestCase):
         self.assertNotIn("GPT 6.1 SOL", PROMPT)
         self.assertNotIn("gpt-6.1-sol", PROMPT)
 
-    def test_creator_is_clouzerd_and_distinct_from_model_provider(self):
-        self.assertIn("Kamu adalah Clouzer", PROMPT)
-        self.assertIn("clouzerd", PROMPT)
+    def test_creator_identity_uses_stable_discord_user_id(self):
+        self.assertIn("CREATOR_DISCORD_ID", PROMPT)
+        self.assertIn("jangan menentukan pencipta dari username/display name", PROMPT)
         self.assertIn("OpenAI", PROMPT)
-        self.assertIn("bukan pembuat bot atau platform Clouzer", PROMPT)
+        self.assertIn("bukan pembuat bot/platform", PROMPT)
         self.assertIn("Xingchi", PROMPT)
+        self.assertNotIn("clouzerd (username Discord pemilik bot)", PROMPT)
+
+    def test_discord_profile_context_uses_current_names_and_profile_media(self):
+        self.assertIn('CREATOR_DISCORD_ID = os.getenv("CREATOR_DISCORD_ID"', SOURCE)
+        self.assertIn("async def get_discord_profile_context", SOURCE)
+        self.assertIn("Username terkini:", SOURCE)
+        self.assertIn("display_avatar", SOURCE)
+        self.assertIn("banner", SOURCE)
+        self.assertIn("Bio/About Me: tidak tersedia", SOURCE)
+        self.assertIn("intents.members = DISCORD_PROFILE_CONTEXT_ENABLED", SOURCE)
+        self.assertIn("async def on_member_join", SOURCE)
+        self.assertIn("async def on_user_update", SOURCE)
 
     def test_thread_titles_do_not_claim_a_fixed_model(self):
         self.assertIn('thread_title = f"Clouzer AI | {interaction.user.display_name}"', SOURCE)
