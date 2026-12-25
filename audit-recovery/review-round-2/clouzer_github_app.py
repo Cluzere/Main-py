@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -295,7 +296,14 @@ async def request_github_approval(
 ) -> bool:
     """Ask the owning Discord user in DM; fail closed if DM delivery or response fails."""
     view = GitHubApprovalView(int(user.id))
-    safe_args = json.dumps(arguments, ensure_ascii=False, indent=2)
+    preview = dict(arguments)
+    if isinstance(preview.get("content"), str):
+        body = preview["content"]
+        preview["content"] = (
+            body[:700] + ("…" if len(body) > 700 else "")
+            + f" [total={len(body)} chars; sha256={hashlib.sha256(body.encode('utf-8')).hexdigest()}]"
+        )
+    safe_args = json.dumps(preview, ensure_ascii=False, indent=2)
     if len(safe_args) > 1400:
         safe_args = safe_args[:1390] + "…"
     embed = discord.Embed(
@@ -435,6 +443,16 @@ async def execute_github_tool(
     else:
         path = clean_path(arguments.get("path"))
         branch = clean_branch(arguments.get("branch"))
+        if tool_name == "github_create_branch" and branch == clean_branch(arguments.get("base_branch")):
+            raise ValueError("Branch kerja harus berbeda dari base branch.")
+        async with session.get(base, headers=headers, timeout=timeout, allow_redirects=False) as repo_response:
+            repo_raw = await repo_response.content.read(MAX_RESPONSE_BYTES + 1)
+            if repo_response.status != 200:
+                raise RuntimeError(f"GitHub gagal memeriksa default branch (HTTP {repo_response.status}).")
+            repo_info = json.loads(repo_raw.decode("utf-8"))
+        default_branch = repo_info.get("default_branch") if isinstance(repo_info, dict) else None
+        if not isinstance(default_branch, str) or branch == default_branch:
+            raise ValueError("Clouzer hanya boleh menulis ke branch kerja, bukan default branch repository.")
         content, message = arguments.get("content"), arguments.get("message")
         if not isinstance(content, str) or not content or len(content.encode("utf-8")) > MAX_FILE_BYTES:
             raise ValueError("Isi file wajib berupa teks UTF-8 maksimal 256 KB.")
