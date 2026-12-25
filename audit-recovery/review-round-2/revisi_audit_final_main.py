@@ -6527,86 +6527,163 @@ async def channel_perm_cmd(interaction: discord.Interaction, aksi: app_commands.
 
 
 async def handle_mode_command(interaction: discord.Interaction, mode: str, prompt: str | None):
-    if not bot.is_channel_allowed(interaction.channel, interaction.guild):
-        await interaction.response.send_message(get_permission_warning(interaction.guild), ephemeral=True)
-        return
-
-    clean_prompt = scrub_secrets(prompt).strip() if prompt and prompt.strip() else ""
-    if clean_prompt:
-        allowed, wait = bot.rate_limiter.acquire("chat", interaction.user.id)
-        if not allowed:
-            await interaction.response.send_message(rate_limit_text(wait), ephemeral=True)
-            return
-
     mode_badge = "🧠 **[Full Thinking]**" if mode == "full" else "⚡ **[Fast Mode]**"
     channel = interaction.channel
+    clean_prompt = scrub_secrets(prompt).strip() if prompt and prompt.strip() else ""
 
-    # Jangan defer(thinking=True) untuk perintah pengaturan mode. Akui interaksi
-    # setelah mode tersimpan agar Discord tidak menampilkan Thinking yang menggantung.
-    if interaction.guild is not None and not isinstance(channel, discord.Thread) and isinstance(channel, discord.TextChannel):
-        thread_title = f"Clouzer AI | {interaction.user.display_name}"[:100]
+    # Akui slash command dalam batas 3 detik Discord sebelum membuat thread/menulis disk.
+    # Pesan ephemeral awal diedit setelah mode tersimpan; tidak ada followup webhook terpisah.
+    try:
+        if not bot.is_channel_allowed(channel, interaction.guild):
+            await interaction.response.send_message(get_permission_warning(interaction.guild), ephemeral=True)
+            return
+
+        if clean_prompt:
+            allowed, wait = bot.rate_limiter.acquire("chat", interaction.user.id)
+            if not allowed:
+                await interaction.response.send_message(rate_limit_text(wait), ephemeral=True)
+                return
+
+        await interaction.response.send_message(
+            f"⏳ Menyiapkan mode **{mode.upper()}**…",
+            ephemeral=True,
+        )
+    except discord.HTTPException as exc:
+        body = str(getattr(exc, "text", "") or "")
+        if exc.status == 429 and ("1015" in body or "Cloudflare" in body):
+            logging.error(
+                "[DISCORD-CF-1015] slash acknowledgement blocked command=%s user_id=%s channel_id=%s; "
+                "no retry attempted because Cloudflare is blocking this host",
+                mode, interaction.user.id, getattr(channel, "id", None),
+            )
+        else:
+            logging.exception("[THREAD-MODE] gagal mengakui slash command mode=%s", mode)
+        return
+    except Exception:
+        logging.exception("[THREAD-MODE] gagal memulai command mode=%s", mode)
+        return
+
+    async def edit_ack(content: str):
         try:
+            await interaction.edit_original_response(content=content)
+        except discord.HTTPException as exc:
+            body = str(getattr(exc, "text", "") or "")
+            if exc.status == 429 and ("1015" in body or "Cloudflare" in body):
+                logging.error(
+                    "[DISCORD-CF-1015] response edit blocked command=%s user_id=%s; "
+                    "Cloudflare restriction cannot be bypassed by retrying",
+                    mode, interaction.user.id,
+                )
+            else:
+                logging.exception("[THREAD-MODE] gagal memperbarui acknowledgement mode=%s", mode)
+
+    try:
+        if interaction.guild is not None and not isinstance(channel, discord.Thread) and isinstance(channel, discord.TextChannel):
+            thread_title = f"Clouzer AI | {interaction.user.display_name}"[:100]
             thread = await channel.create_thread(
                 name=thread_title,
                 type=discord.ChannelType.public_thread,
                 auto_archive_duration=1440,
             )
-        except Exception as exc:
-            logging.exception("[THREAD-MODE] gagal membuat thread mode=%s channel_id=%s", mode, channel.id)
-            await interaction.response.send_message(
-                f"❌ Thread {mode.upper()} gagal dibuat ({type(exc).__name__}). Mode tidak diubah.",
-                ephemeral=True,
-            )
-            return
 
-        parent_state = bot.get_guild_state(interaction.guild, interaction.user.id, channel.id)
-        if thread.id not in parent_state["active_threads"]:
-            parent_state["active_threads"].append(thread.id)
-        bot.get_guild_state(interaction.guild, None, thread.id)["thread_modes"][str(thread.id)] = mode
+            parent_state = bot.get_guild_state(interaction.guild, interaction.user.id, channel.id)
+            mode_state = bot.get_guild_state(interaction.guild, None, thread.id)
+            added_thread = thread.id not in parent_state["active_threads"]
+            previous_mode = mode_state["thread_modes"].get(str(thread.id))
+            if added_thread:
+                parent_state["active_threads"].append(thread.id)
+            mode_state["thread_modes"][str(thread.id)] = mode
+            try:
+                await bot.save_memory()
+            except Exception:
+                if added_thread and thread.id in parent_state["active_threads"]:
+                    parent_state["active_threads"].remove(thread.id)
+                if previous_mode is None:
+                    mode_state["thread_modes"].pop(str(thread.id), None)
+                else:
+                    mode_state["thread_modes"][str(thread.id)] = previous_mode
+                logging.exception("[THREAD-MODE] gagal menyimpan mode thread_id=%s", thread.id)
+                await edit_ack(
+                    f"⚠️ Thread {thread.mention} sudah dibuat, tetapi mode gagal disimpan. "
+                    "Mode tidak diaktifkan; coba lagi di dalam thread."
+                )
+                return
+
+            await edit_ack(
+                f"{mode_badge} Thread dibuat: {thread.mention}. "
+                "Mode berlaku untuk semua peserta di thread ini."
+            )
+            target_channel = thread
+            if not clean_prompt:
+                try:
+                    await thread.send(
+                        f"{mode_badge} **Mode {mode.upper()} aktif.** "
+                        "Kirim pesan biasa di thread ini untuk mulai ngobrol."
+                    )
+                except discord.HTTPException:
+                    logging.exception("[THREAD-MODE] mode tersimpan tetapi pesan pembuka thread gagal dikirim")
+                return
+        else:
+            # Mode di thread adalah state bersama (user_id=0), bukan per pengguna.
+            mode_state = bot.get_guild_state(interaction.guild, None, getattr(channel, "id", 0))
+            previous_mode = mode_state["thread_modes"].get(str(getattr(channel, "id", 0)))
+            mode_state["thread_modes"][str(getattr(channel, "id", 0))] = mode
+            try:
+                await bot.save_memory()
+            except Exception:
+                if previous_mode is None:
+                    mode_state["thread_modes"].pop(str(getattr(channel, "id", 0)), None)
+                else:
+                    mode_state["thread_modes"][str(getattr(channel, "id", 0))] = previous_mode
+                logging.exception("[THREAD-MODE] gagal menyimpan mode=%s channel_id=%s", mode, getattr(channel, "id", None))
+                await edit_ack("❌ Mode tidak diubah karena penyimpanan gagal.")
+                return
+            await edit_ack(f"{mode_badge} Mode **{mode.upper()}** aktif untuk percakapan ini.")
+            target_channel = channel
+            if not clean_prompt:
+                return
+
+        # Jangan lanjut membuat beberapa request Discord setelah satu request diblokir.
+        # process_ai_turn punya status-message sendiri; kegagalan delivery dicatat di log.
         try:
-            await bot.save_memory()
-        except Exception:
-            logging.exception("[THREAD-MODE] gagal menyimpan mode thread_id=%s", thread.id)
-            await interaction.response.send_message(
-                f"⚠️ Thread {thread.mention} dibuat, tetapi mode gagal disimpan. Coba jalankan command lagi di dalam thread.",
-                ephemeral=True,
-            )
+            await target_channel.send(f"{mode_badge} **{interaction.user.display_name}:** {clean_prompt}")
+        except discord.HTTPException as exc:
+            body = str(getattr(exc, "text", "") or "")
+            if exc.status == 429 and ("1015" in body or "Cloudflare" in body):
+                logging.error(
+                    "[DISCORD-CF-1015] prompt echo blocked command=%s user_id=%s; "
+                    "AI turn skipped to avoid repeated requests during host restriction",
+                    mode, interaction.user.id,
+                )
+            else:
+                logging.exception("[THREAD-MODE] prompt echo failed command=%s", mode)
             return
 
-        await interaction.response.send_message(
-            f"{mode_badge} Thread dibuat: {thread.mention}. Mode berlaku untuk semua pesan di thread ini.",
-            ephemeral=True,
-        )
-        if clean_prompt:
-            await thread.send(f"{mode_badge} **{interaction.user.display_name}:** {clean_prompt}")
+        try:
             await bot.process_ai_turn(
-                target_channel=thread, guild=interaction.guild, user=interaction.user,
+                target_channel=target_channel, guild=interaction.guild, user=interaction.user,
                 clean_content=clean_prompt, image_data_urls=[],
             )
+        except discord.HTTPException as exc:
+            logging.exception(
+                "[THREAD-MODE] AI turn delivery failed command=%s status=%s; "
+                "provider completion and Discord delivery are separate",
+                mode, exc.status,
+            )
+        except Exception:
+            logging.exception("[THREAD-MODE] AI turn failed command=%s", mode)
+    except discord.HTTPException as exc:
+        body = str(getattr(exc, "text", "") or "")
+        if exc.status == 429 and ("1015" in body or "Cloudflare" in body):
+            logging.error(
+                "[DISCORD-CF-1015] Discord API blocked mode=%s user_id=%s channel_id=%s; "
+                "stopping this command without retry",
+                mode, interaction.user.id, getattr(channel, "id", None),
+            )
         else:
-            await thread.send(f"{mode_badge} **Mode {mode.upper()} aktif.** Kirim pesan biasa di thread ini untuk mulai ngobrol.")
-        return
-
-    # Di thread yang sudah ada, ubah mode thread bersama tanpa membuat thread bersarang.
-    mode_state = bot.get_guild_state(interaction.guild, None, channel.id)
-    mode_state["thread_modes"][str(channel.id)] = mode
-    try:
-        await bot.save_memory()
+            logging.exception("[THREAD-MODE] Discord HTTP failure mode=%s status=%s", mode, exc.status)
     except Exception:
-        logging.exception("[THREAD-MODE] gagal menyimpan mode=%s channel_id=%s", mode, channel.id)
-        await interaction.response.send_message("❌ Mode tidak diubah karena penyimpanan gagal.", ephemeral=True)
-        return
-
-    await interaction.response.send_message(
-        f"{mode_badge} Mode **{mode.upper()}** aktif untuk percakapan ini.",
-        ephemeral=True,
-    )
-    if clean_prompt:
-        await channel.send(f"{mode_badge} **{interaction.user.display_name}:** {clean_prompt}")
-        await bot.process_ai_turn(
-            target_channel=channel, guild=interaction.guild, user=interaction.user,
-            clean_content=clean_prompt, image_data_urls=[],
-        )
+        logging.exception("[THREAD-MODE] unexpected failure mode=%s user_id=%s", mode, interaction.user.id)
 
 @bot.tree.command(name="fast", description="Chat dengan mode cepat (/fast)")
 async def fast_cmd(interaction: discord.Interaction, prompt: str | None = None):
