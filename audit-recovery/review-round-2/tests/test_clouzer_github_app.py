@@ -55,11 +55,11 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             "query": {"state": state, "installation_id": "9001", "setup_action": "install"},
             "app": {"http": FakeSession()},
         })()
-        with patch.object(app, "_mint_installation_token", new=AsyncMock(return_value="short-token")), patch.object(app, "_jwt", return_value="app-jwt"):
+        with patch.object(app, "_mint_installation_token", new=AsyncMock(return_value="short-token")) as mint_token, patch.object(app, "_jwt", return_value="app-jwt"):
             response = await app._github_callback(request)
         self.assertEqual(response.status, 200)
         self.assertFalse(response.text.startswith("Callback"))
-        app._mint_installation_token.assert_not_awaited()
+        mint_token.assert_not_awaited()
         self.assertEqual((await app.github_installation_info(12345))["installation_id"], 9001)
         self.assertNotIn(state, app.PENDING)
 
