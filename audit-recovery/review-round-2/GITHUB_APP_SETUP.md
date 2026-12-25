@@ -21,7 +21,7 @@ The user clicks Connect in `/plugin`, selects a GitHub account or organization, 
 
 ## Wispbyte environment
 
-Set these variables in the hosting environment only after the App is registered:
+Add `cryptography` to the host's `/home/container/requirements.txt` before enabling GitHub App Connect. The signing code uses this library to create short-lived App JWTs. Then set these variables in the hosting environment only after the App is registered:
 
 - `GITHUB_APP_ID`: numeric App ID (not the Client ID).
 - `GITHUB_APP_SLUG`: URL slug shown on the GitHub App page.
