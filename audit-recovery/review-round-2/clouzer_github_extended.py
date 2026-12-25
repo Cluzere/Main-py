@@ -1,0 +1,163 @@
+"""Extended GitHub workspace tools for Clouzer.
+
+The module deliberately exposes a bounded REST surface. It never accepts arbitrary
+URLs, methods, or headers from the model. Writes are separately classified so the
+Discord dispatcher can require one-shot user approval.
+"""
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+from urllib.parse import quote, urlencode
+
+import aiohttp
+
+from clouzer_github_app import (
+    API, MAX_RESPONSE_BYTES, _headers, _github_request_id, _parse_github_json,
+    _installation_token_with_permissions,
+)
+
+# name: (permission profile, HTTP method, endpoint template, required args, optional args, body args)
+# Templates are internal constants; model input is always URL-encoded.
+OPS: dict[str, tuple] = {
+    "github_get_repository_tree": ({"contents":"read"}, "GET", "/git/trees/{ref}", ("repository","ref"), ("recursive",), ()),
+    "github_list_directory": ({"contents":"read"}, "GET", "/contents/{path}", ("repository",), ("path","ref"), ()),
+    "github_search_code": ({"contents":"read"}, "GET", "/search/code", ("query",), ("repository","per_page","page"), ()),
+    "github_list_commits": ({"contents":"read"}, "GET", "/commits", ("repository",), ("branch","per_page","page"), ()),
+    "github_get_commit": ({"contents":"read"}, "GET", "/commits/{ref}", ("repository","ref"), (), ()),
+    "github_compare_commits": ({"contents":"read"}, "GET", "/compare/{base}...{head}", ("repository","base","head"), (), ()),
+    "github_list_workflows": ({"actions":"read"}, "GET", "/actions/workflows", ("repository",), ("per_page","page"), ()),
+    "github_get_workflow": ({"actions":"read"}, "GET", "/actions/workflows/{workflow_id}", ("repository","workflow_id"), (), ()),
+    "github_dispatch_workflow": ({"actions":"write","contents":"read"}, "POST", "/actions/workflows/{workflow_id}/dispatches", ("repository","workflow_id","ref"), ("inputs",), ("ref","inputs")),
+    "github_list_workflow_runs": ({"actions":"read"}, "GET", "/actions/runs", ("repository",), ("branch","event","status","per_page","page"), ()),
+    "github_get_workflow_run": ({"actions":"read"}, "GET", "/actions/runs/{run_id}", ("repository","run_id"), (), ()),
+    "github_cancel_workflow_run": ({"actions":"write"}, "POST", "/actions/runs/{run_id}/cancel", ("repository","run_id"), (), ()),
+    "github_rerun_workflow_run": ({"actions":"write"}, "POST", "/actions/runs/{run_id}/rerun", ("repository","run_id"), (), ()),
+    "github_list_workflow_jobs": ({"actions":"read"}, "GET", "/actions/runs/{run_id}/jobs", ("repository","run_id"), ("per_page","page"), ()),
+    "github_get_workflow_job_logs": ({"actions":"read"}, "GET", "/actions/jobs/{job_id}/logs", ("repository","job_id"), (), ()),
+    "github_list_workflow_artifacts": ({"actions":"read"}, "GET", "/actions/runs/{run_id}/artifacts", ("repository","run_id"), ("per_page","page"), ()),
+    "github_list_pull_requests": ({"pull_requests":"read"}, "GET", "/pulls", ("repository",), ("state","head","base","per_page","page"), ()),
+    "github_get_pull_request": ({"pull_requests":"read"}, "GET", "/pulls/{number}", ("repository","number"), (), ()),
+    "github_get_pull_request_files": ({"pull_requests":"read"}, "GET", "/pulls/{number}/files", ("repository","number"), ("per_page","page"), ()),
+    "github_create_pull_request": ({"pull_requests":"write","contents":"read"}, "POST", "/pulls", ("repository","title","head","base"), ("body","draft","maintainer_can_modify"), ("title","head","base","body","draft","maintainer_can_modify")),
+    "github_update_pull_request": ({"pull_requests":"write"}, "PATCH", "/pulls/{number}", ("repository","number"), ("title","body","state","base","maintainer_can_modify"), ("title","body","state","base","maintainer_can_modify")),
+    "github_merge_pull_request": ({"pull_requests":"write","contents":"write"}, "PUT", "/pulls/{number}/merge", ("repository","number"), ("merge_method","commit_title","commit_message"), ("merge_method","commit_title","commit_message")),
+    "github_list_issues": ({"issues":"read"}, "GET", "/issues", ("repository",), ("state","labels","assignee","per_page","page"), ()),
+    "github_get_issue": ({"issues":"read"}, "GET", "/issues/{number}", ("repository","number"), (), ()),
+    "github_create_issue": ({"issues":"write"}, "POST", "/issues", ("repository","title"), ("body","labels","assignees","milestone"), ("title","body","labels","assignees","milestone")),
+    "github_update_issue": ({"issues":"write"}, "PATCH", "/issues/{number}", ("repository","number"), ("title","body","state","labels","assignees","milestone"), ("title","body","state","labels","assignees","milestone")),
+    "github_comment_issue": ({"issues":"write"}, "POST", "/issues/{number}/comments", ("repository","number","body"), ("",), ("body",)),
+    "github_list_releases": ({"contents":"read"}, "GET", "/releases", ("repository",), ("per_page","page"), ()),
+    "github_get_latest_release": ({"contents":"read"}, "GET", "/releases/latest", ("repository",), (), ()),
+    "github_create_release": ({"contents":"write"}, "POST", "/releases", ("repository","tag_name"), ("name","body","draft","prerelease","target_commitish"), ("tag_name","name","body","draft","prerelease","target_commitish")),
+    "github_list_tags": ({"contents":"read"}, "GET", "/tags", ("repository",), ("per_page","page"), ()),
+    "github_list_collaborators": ({"administration":"read"}, "GET", "/collaborators", ("repository",), ("per_page","page"), ()),
+    "github_get_rate_limit": ({"metadata":"read"}, "GET", "/rate_limit", (), (), ()),
+    "github_delete_file": ({"contents":"write"}, "DELETE", "/contents/{path}", ("repository","path","sha","message","branch"), (), ("message","sha","branch")),
+}
+
+WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET"}
+
+def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
+    _, method, endpoint, required, optional, body = spec
+    props: dict[str, Any] = {}
+    for key in set(required + tuple(x for x in optional if x)):
+        if key in {"recursive","draft","maintainer_can_modify","prerelease"}:
+            props[key] = {"type":"boolean"}
+        elif key in {"page","per_page","number","workflow_id","run_id","job_id","milestone"}:
+            props[key] = {"type":"integer","minimum":1}
+        elif key in {"inputs"}:
+            props[key] = {"type":"object","additionalProperties":{"type":"string"}}
+        elif key in {"labels","assignees"}:
+            props[key] = {"type":"array","items":{"type":"string"}}
+        else:
+            max_len = 10000 if key in {"body","query","message"} else 500
+            props[key] = {"type":"string","minLength":1,"maxLength":max_len}
+    return {"type":"function","name":name,
+            "description":f"GitHub {method} {endpoint}. Gunakan untuk operasi {name.removeprefix('github_').replace('_',' ')}. Operasi tulis perlu persetujuan eksplisit.",
+            "parameters":{"type":"object","properties":props,"required":list(required)}}
+
+def extended_github_tools() -> list[dict[str, Any]]:
+    return [_schema_for(name, spec) for name, spec in OPS.items()]
+
+def is_extended_github_tool(name: str) -> bool:
+    return name in OPS
+
+def github_tool_permission(name: str) -> str:
+    return "write" if name in WRITE_TOOLS else "read"
+
+def _repo_base(value: Any) -> str:
+    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",value) or ".." in value:
+        raise ValueError("Nama repository harus owner/repository yang valid.")
+    owner, repo = value.split("/",1)
+    return f"{API}/repos/{quote(owner,safe='')}/{quote(repo,safe='')}"
+
+def _safe_segment(value: Any, label: str) -> str:
+    if isinstance(value,bool) or not isinstance(value,(str,int)) or not str(value).strip():
+        raise ValueError(f"{label} tidak valid.")
+    raw=str(value).strip()
+    if len(raw)>500 or any(ord(ch)<32 for ch in raw) or raw in {".",".."}:
+        raise ValueError(f"{label} tidak valid.")
+    return quote(raw,safe="/-" if label=="path" else "-._")
+
+async def execute_extended_github_tool(discord_user_id: int, name: str, args: dict[str,Any], session: aiohttp.ClientSession) -> dict[str,Any]:
+    spec=OPS[name]
+    permissions, method, endpoint, required, optional, body_fields=spec
+    if not isinstance(args,dict) or set(args)-set(required)-{x for x in optional if x}:
+        raise ValueError("Argumen GitHub memuat field yang tidak diizinkan.")
+    missing=[key for key in required if key not in args or args[key] is None or args[key]==""]
+    if missing:
+        raise ValueError("Argumen wajib belum ada: "+", ".join(missing))
+    token=await _installation_token_with_permissions(discord_user_id,session,permissions)
+    headers=_headers(token)
+    base=API if name=="github_get_rate_limit" else _repo_base(args.get("repository"))
+    path=endpoint
+    for key in re.findall(r"\{([a-z_]+)\}",endpoint):
+        path=path.replace("{"+key+"}",_safe_segment(args[key],key))
+    url=base+path
+    query={}
+    for key in optional:
+        if not key or key in body_fields or key not in args or args[key] is None: continue
+        value=args[key]
+        if isinstance(value,bool): value="1" if value else "0"
+        if isinstance(value,(str,int)): query[key]=str(value)
+    if name=="github_search_code":
+        q=str(args["query"])
+        if args.get("repository"): q += " repo:"+str(args["repository"])
+        query["q"]=q
+    if query: url += "?"+urlencode(query)
+    payload={key:args[key] for key in body_fields if key in args and key}
+    if method=="POST" and name=="github_dispatch_workflow":
+        payload={"ref":args["ref"],"inputs":args.get("inputs") or {}}
+    if method=="POST" and name=="github_create_pull_request":
+        payload={k:v for k,v in payload.items() if v is not None}
+    if method=="DELETE":
+        payload={k:args[k] for k in body_fields if k in args}
+    req=getattr(session,method.lower())
+    async with req(url,headers={**headers,**({"Content-Type":"application/json"} if payload else {})},
+                   json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),allow_redirects=False) as response:
+        raw=await response.content.read(MAX_RESPONSE_BYTES+1)
+        if len(raw)>MAX_RESPONSE_BYTES:
+            raise RuntimeError("Respons GitHub melewati batas 1 MB; persempit hasil dengan filter atau pagination.")
+        if response.status not in ({200} if method=="GET" else ({204} if method in {"DELETE"} or name=="github_dispatch_workflow" or name in {"github_cancel_workflow_run","github_rerun_workflow_run"} else {200,201})):
+            try: detail=str(json.loads(raw.decode("utf-8")).get("message") or "")[:180]
+            except Exception: detail=""
+            raise RuntimeError(f"GitHub {name} gagal: HTTP {response.status}; request_id={_github_request_id(response)}"+(f"; {detail}" if detail else ""))
+        if not raw:
+            return {"success":True,"operation":name,"http_status":response.status}
+        data=_parse_github_json(raw,response,name)
+        if name=="github_get_workflow_job_logs":
+            return {"logs":str(data)[:25000]}
+        if name=="github_get_repository_tree":
+            if not isinstance(data,dict) or not isinstance(data.get("tree"),list):
+                raise RuntimeError("GitHub tree response tidak sesuai schema.")
+            return {"sha":data.get("sha"),"truncated":data.get("truncated",False),
+                    "entries":[{"path":x.get("path"),"type":x.get("type"),"size":x.get("size"),"sha":x.get("sha")} for x in data["tree"][:500] if isinstance(x,dict)]}
+        if name=="github_list_directory":
+            if not isinstance(data,list):
+                raise RuntimeError("Path bukan direktori; gunakan github_read_file untuk file.")
+            return {"entries":[{"name":x.get("name"),"path":x.get("path"),"type":x.get("type"),"size":x.get("size"),"sha":x.get("sha")} for x in data[:200] if isinstance(x,dict)]}
+        if isinstance(data,(dict,list)):
+            return {"operation":name,"data":data}
+        return {"operation":name,"data":str(data)[:25000]}
