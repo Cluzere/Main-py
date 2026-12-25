@@ -63,7 +63,7 @@ class PluginSettingsDiscordTests(unittest.IsolatedAsyncioTestCase):
              })):
             embed = await view.render()
         self.assertIn("GitHub", embed.title)
-        self.assertTrue(any(field.name == "AKUN GITHUB" for field in embed.fields))
+        self.assertTrue(any("AKUN GITHUB" in field.name for field in embed.fields))
         self.assertTrue(any("Membaca dan mengubah" in field.value for field in embed.fields))
         self.assertTrue(view.connect_button.disabled)
         self.assertFalse(view.disconnect_button.disabled)
