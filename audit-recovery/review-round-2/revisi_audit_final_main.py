@@ -84,7 +84,7 @@ _provider_is_local_http = _provider_url.scheme.lower() == "http" and _provider_i
 if (not _provider_host or _provider_url.username or _provider_url.password
         or not (_provider_is_https or _provider_is_local_http)):
     raise RuntimeError("XINGCHI_BASE_URL wajib HTTPS; HTTP hanya diizinkan untuk localhost/loopback tanpa kredensial URL.")
-XINGCHI_MODEL = os.getenv("XINGCHI_MODEL", "gpt-6.1-sol")
+XINGCHI_MODEL = os.getenv("XINGCHI_MODEL", "gpt-6.3-astra")
 XINGCHI_AUDIO_MODEL = os.getenv("XINGCHI_AUDIO_MODEL", "whisper-1").strip()
 
 CF_COOLDOWN_SECONDS = float(os.getenv("CF_COOLDOWN_SECONDS", "45"))
