@@ -24,6 +24,7 @@ TOKEN_URL = "https://github.com/login/oauth/access_token"
 API_USER_URL = "https://api.github.com/user"
 _pending: dict[str, tuple[str, float]] = {}
 _pending_lock = asyncio.Lock()
+_store_lock = asyncio.Lock()
 
 
 def _env(name: str) -> str:
@@ -122,27 +123,28 @@ async def github_is_connected(discord_user_id: int) -> bool:
 
 
 async def disconnect_github(discord_user_id: int) -> bool:
-    data = await asyncio.to_thread(_load_store)
-    record = data.get(str(int(discord_user_id)))
-    if not record:
-        return False
-    encrypted = str(record.get("token") or "")
-    token = _fernet().decrypt(encrypted.encode("ascii")).decode("utf-8") if encrypted else ""
-    client_id, client_secret = _env("GITHUB_CLIENT_ID"), _env("GITHUB_CLIENT_SECRET")
-    if token and client_id and client_secret:
-        timeout = aiohttp.ClientTimeout(total=15)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.delete(
-                f"https://api.github.com/applications/{client_id}/grant",
-                auth=aiohttp.BasicAuth(client_id, client_secret),
-                json={"access_token": token},
-                headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
-            ) as response:
-                if response.status not in (204, 404):
-                    raise RuntimeError("GitHub belum mengonfirmasi pencabutan akses. Token lokal tetap dipertahankan.")
-    data.pop(str(int(discord_user_id)), None)
-    await asyncio.to_thread(_save_store, data)
-    return True
+    async with _store_lock:
+        data = await asyncio.to_thread(_load_store)
+        record = data.get(str(int(discord_user_id)))
+        if not record:
+            return False
+        encrypted = str(record.get("token") or "")
+        token = _fernet().decrypt(encrypted.encode("ascii")).decode("utf-8") if encrypted else ""
+        client_id, client_secret = _env("GITHUB_CLIENT_ID"), _env("GITHUB_CLIENT_SECRET")
+        if token and client_id and client_secret:
+            timeout = aiohttp.ClientTimeout(total=15)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.delete(
+                    f"https://api.github.com/applications/{client_id}/grant",
+                    auth=aiohttp.BasicAuth(client_id, client_secret),
+                    json={"access_token": token},
+                    headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+                ) as response:
+                    if response.status not in (204, 404):
+                        raise RuntimeError("GitHub belum mengonfirmasi pencabutan akses. Token lokal tetap dipertahankan.")
+        data.pop(str(int(discord_user_id)), None)
+        await asyncio.to_thread(_save_store, data)
+        return True
 
 
 async def _github_callback(request: web.Request) -> web.Response:
@@ -183,14 +185,15 @@ async def _github_callback(request: web.Request) -> web.Response:
                 log.warning("GitHub identity verification failed (HTTP %s).", response.status)
                 return web.Response(text="Identitas akun GitHub tidak dapat diverifikasi.", status=502)
         encrypted = _fernet().encrypt(access_token.encode("utf-8")).decode("ascii")
-        data = await asyncio.to_thread(_load_store)
-        data[user_id] = {
-            "token": encrypted,
-            "github_user_id": int(profile["id"]),
-            "login": str(profile.get("login") or "")[:100],
-            "connected_at": int(time.time()),
-        }
-        await asyncio.to_thread(_save_store, data)
+        async with _store_lock:
+            data = await asyncio.to_thread(_load_store)
+            data[user_id] = {
+                "token": encrypted,
+                "github_user_id": int(profile["id"]),
+                "login": str(profile.get("login") or "")[:100],
+                "connected_at": int(time.time()),
+            }
+            await asyncio.to_thread(_save_store, data)
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError, RuntimeError):
         log.exception("GitHub OAuth callback failed.")
         return web.Response(text="Koneksi GitHub gagal diproses. Periksa konfigurasi dan coba lagi.", status=502)
