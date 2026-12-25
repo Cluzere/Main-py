@@ -63,6 +63,8 @@ class PluginPlatformTests(unittest.IsolatedAsyncioTestCase):
         await self.platform.register(1001, manifest("public-tool"))
         with self.assertRaises(PluginPermissionError):
             await self.platform.install(2002, "public-tool")
+        with self.assertRaises(PluginPermissionError):
+            await self.platform.approve_publication("public-tool", reviewer_id=1001)
         with patch.dict("os.environ", {"PLUGIN_REVIEWER_IDS": "9000"}):
             await self.platform.approve_publication("public-tool", reviewer_id=9000)
         await self.platform.install(2002, "public-tool")
