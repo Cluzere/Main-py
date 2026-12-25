@@ -10,6 +10,7 @@ import json
 import re
 import io
 import zipfile
+import asyncio
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -39,6 +40,8 @@ OPS: dict[str, tuple] = {
     "github_list_workflow_jobs": ({"actions":"read"}, "GET", "/actions/runs/{run_id}/jobs", ("repository","run_id"), ("per_page","page"), ()),
     "github_get_workflow_job_logs": ({"actions":"read"}, "GET", "/actions/jobs/{job_id}/logs", ("repository","job_id"), (), ()),
     "github_list_workflow_artifacts": ({"actions":"read"}, "GET", "/actions/runs/{run_id}/artifacts", ("repository","run_id"), ("per_page","page"), ()),
+    "github_download_workflow_artifact": ({"actions":"read"}, "GET", "/actions/artifacts/{artifact_id}/zip", ("repository","artifact_id"), (), ()),
+    "github_wait_for_workflow_run": ({"actions":"read"}, "GET", "/actions/runs/{run_id}", ("repository","run_id"), ("timeout_seconds",), ()),
     "github_list_pull_requests": ({"pull_requests":"read"}, "GET", "/pulls", ("repository",), ("state","head","base","per_page","page"), ()),
     "github_get_pull_request": ({"pull_requests":"read"}, "GET", "/pulls/{number}", ("repository","number"), (), ()),
     "github_get_pull_request_files": ({"pull_requests":"read"}, "GET", "/pulls/{number}/files", ("repository","number"), ("per_page","page"), ()),
@@ -113,6 +116,30 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         raise ValueError("Argumen wajib belum ada: "+", ".join(missing))
     token=await _installation_token_with_permissions(discord_user_id,session,permissions)
     headers=_headers(token)
+    if name=="github_wait_for_workflow_run":
+        timeout_seconds=args.get("timeout_seconds",180)
+        if isinstance(timeout_seconds,bool) or not isinstance(timeout_seconds,int) or not 15<=timeout_seconds<=300:
+            raise ValueError("timeout_seconds harus antara 15 dan 300.")
+        base=_repo_base(args["repository"])
+        deadline=asyncio.get_running_loop().time()+timeout_seconds
+        last={}
+        while asyncio.get_running_loop().time()<deadline:
+            async with session.get(base+"/actions/runs/"+_safe_segment(args["run_id"],"run_id"),
+                                   headers=headers,timeout=aiohttp.ClientTimeout(total=25),
+                                   allow_redirects=False) as response:
+                raw=await response.content.read(MAX_RESPONSE_BYTES+1)
+                if response.status!=200:
+                    raise RuntimeError(f"GitHub gagal membaca workflow run (HTTP {response.status}; request_id={_github_request_id(response)}).")
+                last=_parse_github_json(raw,response,name)
+            if not isinstance(last,dict):
+                raise RuntimeError("GitHub workflow run response tidak sesuai schema.")
+            if last.get("status")=="completed":
+                return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
+                        "html_url":last.get("html_url"),"workflow_name":last.get("name"),"head_branch":last.get("head_branch"),
+                        "head_sha":last.get("head_sha"),"completed":True}
+            await asyncio.sleep(8)
+        return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
+                "html_url":last.get("html_url"),"completed":False,"timed_out":True}
     base=API if name in {"github_get_rate_limit","github_search_code"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
@@ -127,6 +154,9 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         value=args[key]
         if isinstance(value,bool): value="1" if value else "0"
         if isinstance(value,(str,int)): query[key]=str(value)
+    if name=="github_list_commits" and args.get("branch"):
+        query["sha"]=str(args["branch"])
+        query.pop("branch",None)
     if name=="github_search_code":
         q=str(args["query"])
         if args.get("repository"): q += " repo:"+str(args["repository"])
@@ -142,7 +172,12 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     req=getattr(session,method.lower())
     async with req(url,headers={**headers,**({"Content-Type":"application/json"} if payload else {})},
                    json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),
-                   allow_redirects=(name=="github_get_workflow_job_logs")) as response:
+                   allow_redirects=(name in {"github_get_workflow_job_logs","github_download_workflow_artifact"})) as response:
+        if name=="github_download_workflow_artifact":
+            if response.status!=200:
+                raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
+            return {"artifact_id":args["artifact_id"],"download_url":str(response.url),
+                    "expires":"temporary GitHub Actions artifact URL","note":"Tautan sementara; unduh ZIP yang berisi artifact build."}
         raw=await response.content.read(MAX_RESPONSE_BYTES+1)
         if len(raw)>MAX_RESPONSE_BYTES:
             raise RuntimeError("Respons GitHub melewati batas 1 MB; persempit hasil dengan filter atau pagination.")
