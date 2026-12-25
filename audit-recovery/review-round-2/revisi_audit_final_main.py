@@ -30,6 +30,7 @@ _SCRIPT_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_MODULE_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_MODULE_DIR)
 from clouzer_workload import WorkloadManager, WorkloadQueueFull
+from clouzer_progress import file_generation_timeout_values, github_tool_progress_text
 from clouzer_file_creation import (
     detect_requested_file_format,
     create_document_file,
@@ -5142,19 +5143,9 @@ class ClouzerBot(commands.Bot):
         # A plain text file must not inherit the old 15-minute deadline.
         # Complex office/PDF output keeps a larger but still bounded budget.
         if file_generation:
-            simple_text_formats = {"txt", "md", "csv", "json", "yaml", "xml", "html", "rtf"}
-            if str(file_format or "").lower() in simple_text_formats:
-                timeout = aiohttp.ClientTimeout(
-                    total=min(120.0, FILE_GENERATION_TIMEOUT_SECONDS),
-                    connect=15, sock_connect=15,
-                    sock_read=min(45.0, FILE_GENERATION_SOCK_READ_SECONDS),
-                )
-            else:
-                timeout = aiohttp.ClientTimeout(
-                    total=FILE_GENERATION_TIMEOUT_SECONDS,
-                    connect=20, sock_connect=20,
-                    sock_read=FILE_GENERATION_SOCK_READ_SECONDS,
-                )
+            timeout = aiohttp.ClientTimeout(**file_generation_timeout_values(
+                file_format, FILE_GENERATION_TIMEOUT_SECONDS, FILE_GENERATION_SOCK_READ_SECONDS
+            ))
         else:
             timeout = aiohttp.ClientTimeout(total=300, sock_read=180) if mode == "full" else aiohttp.ClientTimeout(total=180, sock_read=120)
 
@@ -6050,28 +6041,19 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
                 if github_calls:
                     github_outputs = []
-                    github_progress_labels = {
-                        "github_get_repository_tree": "Membaca struktur repository",
-                        "github_list_directory": "Membuka direktori repository",
-                        "github_read_file": "Membaca file di GitHub",
-                        "github_search_code": "Mencari kode di GitHub",
-                        "github_search_branches": "Memeriksa branch GitHub",
-                        "github_search_commits": "Memeriksa riwayat commit GitHub",
-                        "github_list_workflows": "Memeriksa daftar workflow",
-                        "github_get_workflow": "Membaca konfigurasi workflow",
-                        "github_dispatch_workflow": "Menjalankan workflow GitHub",
-                        "github_list_workflow_runs": "Memeriksa proses CI/workflow",
-                        "github_get_workflow_run": "Membaca status workflow",
-                        "github_list_workflow_jobs": "Memeriksa job CI",
-                        "github_get_workflow_job_logs": "Membaca log CI",
-                        "github_download_workflow_artifact": "Mengunduh artifact workflow",
-                        "github_wait_for_workflow_run": "Menunggu workflow selesai",
-                        "github_create_branch": "Membuat branch GitHub",
-                        "github_create_file": "Menyiapkan file baru di GitHub",
-                        "github_update_file": "Memperbarui file di GitHub",
-                        "github_create_pull_request": "Membuat pull request",
-                        "github_merge_pull_request": "Menggabungkan pull request",
-                    }
+                    for github_index, github_call in enumerate(github_calls, 1):
+                        call_id = github_call.get("call_id")
+                        try:
+                            progress_args = json.loads(github_call.get("arguments") or "{}")
+                        except Exception:
+                            progress_args = {}
+                        await edit_turn_status_message(
+                            status_msg,
+                            stage="github_tool_started",
+                            content=github_tool_progress_text(
+                                github_call.get("name"), progress_args, github_index, len(github_calls)
+                            ),
+                        )
                     for github_index, github_call in enumerate(github_calls, 1):
                         call_id = github_call.get("call_id")
                         tool_label = github_progress_labels.get(github_call.get("name"), "Menjalankan operasi GitHub")
