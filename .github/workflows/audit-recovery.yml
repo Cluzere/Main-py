@@ -8,6 +8,12 @@ on:
       - "audit-recovery/review-round-2/main_final_hardened_candidate.py"
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/clouzer_file_creation.py"
+      - "audit-recovery/review-round-2/clouzer_github_app.py"
+      - "audit-recovery/review-round-2/clouzer_github_extended.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_permissions.py"
+      - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
+      - "audit-recovery/review-round-2/clouzer_box_oauth.py"
+      - "audit-recovery/review-round-2/tests/**"
       - "audit-recovery/review-round-2/test_*.py"
       - ".github/workflows/audit-recovery.yml"
   workflow_dispatch:
