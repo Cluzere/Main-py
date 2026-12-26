@@ -12,7 +12,7 @@ from aiohttp import web
 
 CLIPBOARD_TTL_SECONDS = 300
 CLIPBOARD_MAX_ENTRIES = 32
-CLIPBOARD_MAX_TEXT_CHARS = 150_000
+CLIPBOARD_MAX_TEXT_CHARS = 200_000
 CLIPBOARD_MAX_TOTAL_CHARS = 1_000_000
 DEFAULT_PUBLIC_BASE_URL = "https://clouzer-box.wispbyte.app"
 
@@ -36,7 +36,7 @@ class ClipboardStore:
         if not isinstance(payload, str) or not payload.strip():
             raise ValueError("Clipboard payload must be a non-empty string.")
         if len(payload) > CLIPBOARD_MAX_TEXT_CHARS:
-            raise ValueError("Clipboard payload exceeds the 150,000-character limit.")
+            raise ValueError("Clipboard payload exceeds the 200,000-character limit.")
         self._purge_expired()
         while self._items and (
             len(self._items) >= CLIPBOARD_MAX_ENTRIES
