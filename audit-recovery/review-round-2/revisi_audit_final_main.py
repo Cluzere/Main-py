@@ -31,6 +31,7 @@ if _SCRIPT_MODULE_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_MODULE_DIR)
 from clouzer_workload import WorkloadManager, WorkloadQueueFull
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
+from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
 from clouzer_file_creation import (
     detect_requested_file_format,
     create_document_file,
@@ -5176,6 +5177,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
 - Jangan tampilkan chain-of-thought atau monolog penalaran internal. Sajikan hasil analisis yang terstruktur, alasan yang bisa diperiksa, tingkat kepastian, dan kesimpulan akhir secara jelas.
 """
         tools: list[dict] = [{"type": "web_search"}]
+        if allow_tools or file_generation:
+            tools.append(activity_tool_definition())
+            instructions = str(instructions or "") + """\n\nAKTIVITAS LIVE UNTUK PENGGUNA:\n- Kamu boleh memakai tool clouzer_report_activity untuk mengirim pembaruan progres alami dalam bahasa pengguna.\n- Gunakan hanya saat benar-benar ada pekerjaan multi-langkah atau jeda yang berarti; jangan gunakan untuk percakapan sederhana.\n- Tulis kalimat spesifik berdasarkan tugas, file, nama repository, format, atau tahap yang sedang kamu kerjakan. Variasikan kalimat secara alami; jangan mengulang pola/template yang sama.\n- Narasikan tindakan yang sedang dimulai, bukan hasil yang belum terjadi. Jangan mengklaim file sudah terbaca, pustaka sudah dipilih, build berhasil, atau operasi selesai sebelum tool/validasi membuktikannya.\n- Maksimal satu pembaruan per tahap bermakna. Setelah mengirimnya, lanjutkan pekerjaan; jangan berhenti hanya untuk memberi status."""
         if allow_image_tool:
             tools.append({
                 "type": "function",
@@ -5252,8 +5256,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             "model": XINGCHI_MODEL,
             "instructions": instructions,
             "input": input_items,
-            "tools": tools if allow_tools else [],
-            "tool_choice": (tool_choice if tool_choice is not None else "auto") if allow_tools else "none",
+            "tools": tools if (allow_tools or file_generation) else [],
+            "tool_choice": (tool_choice if tool_choice is not None else "auto") if (allow_tools or file_generation) else "none",
             "reasoning": {"effort": effort},
             "max_output_tokens": max_tokens,
             "stream": True,
@@ -6068,13 +6072,59 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         file_format=requested_file_format,
                     )
 
+                activity_calls = [fc for fc in function_calls if fc.get("name") == ACTIVITY_TOOL_NAME]
+                activity_history = []
+                for activity_call in activity_calls:
+                    try:
+                        activity_args = json.loads(activity_call.get("arguments") or "{}")
+                    except Exception:
+                        activity_args = {}
+                    activity_message = normalize_activity_message(
+                        activity_args.get("message") if isinstance(activity_args, dict) else None
+                    )
+                    activity_displayed = False
+                    if activity_message:
+                        activity_displayed = await edit_turn_status_message(
+                            status_msg,
+                            stage="model_authored_activity",
+                            content=activity_message,
+                        )
+                    activity_call_id = activity_call.get("call_id")
+                    if activity_call_id:
+                        activity_history.extend([
+                            activity_call,
+                            {
+                                "type": "function_call_output",
+                                "call_id": activity_call_id,
+                                "output": activity_tool_output(activity_displayed),
+                            },
+                        ])
+                function_calls = [
+                    fc for fc in function_calls if fc.get("name") != ACTIVITY_TOOL_NAME
+                ]
+                # If the model only emitted a status update, continue once with tools
+                # disabled so the user gets the actual answer/content rather than a status.
+                if activity_calls and not function_calls:
+                    reply_text, function_calls = await self.run_responses_ai(
+                        payload_messages,
+                        status_msg,
+                        mode=mode,
+                        allow_tools=not bool(requested_file_format),
+                        allow_image_tool=allow_img_tool,
+                        extra_input=activity_history,
+                        file_generation=bool(requested_file_format),
+                        file_format=requested_file_format,
+                        additional_tools=turn_plugin_tools,
+                        tool_choice="none",
+                    )
+
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
                 github_tool_names = {tool["name"] for tool in github_tools()}
                 github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
                 if github_calls:
                     github_tool_names = {tool["name"] for tool in turn_plugin_tools}
                     pending_github_calls = list(github_calls)
-                    github_history = []
+                    github_history = list(activity_history)
                     github_total_calls = 0
                     github_round = 0
                     github_last_error = None
