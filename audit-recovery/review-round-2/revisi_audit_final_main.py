@@ -2249,13 +2249,44 @@ class AIResponseView(discord.ui.View):
                         )
                         if follow_text:
                             new_reply = follow_text
-                        next_calls = await _consume_regen_activity(next_calls)
+                        next_calls_raw = list(next_calls or [])
+                        activity_before = len(activity_history)
+                        next_calls = await _consume_regen_activity(next_calls_raw)
+                        if len(activity_history) > activity_before:
+                            github_history.extend(activity_history[activity_before:])
                         pending_github_calls = [
                             fc for fc in (next_calls or []) if fc.get("name") in github_tool_names
                         ]
                         function_calls.extend(
                             fc for fc in (next_calls or []) if fc.get("name") not in github_tool_names
                         )
+                        # A status-only response is not the final answer. Continue with the
+                        # same conversation/tool outputs until the model chooses an action
+                        # or returns actual user-facing text.
+                        for _status_retry in range(3):
+                            had_activity_only = (
+                                any(fc.get("name") == ACTIVITY_TOOL_NAME for fc in next_calls_raw)
+                                and not pending_github_calls and not follow_text
+                            )
+                            if not had_activity_only:
+                                break
+                            follow_text, next_calls_raw = await self.bot_instance.run_responses_ai(
+                                original_messages, interaction.message, mode,
+                                allow_tools=True, allow_image_tool=allow_image_tool,
+                                extra_input=github_history, additional_tools=turn_plugin_tools,
+                            )
+                            if follow_text:
+                                new_reply = follow_text
+                            activity_before = len(activity_history)
+                            next_calls = await _consume_regen_activity(next_calls_raw)
+                            if len(activity_history) > activity_before:
+                                github_history.extend(activity_history[activity_before:])
+                            pending_github_calls = [
+                                fc for fc in (next_calls or []) if fc.get("name") in github_tool_names
+                            ]
+                            function_calls.extend(
+                                fc for fc in (next_calls or []) if fc.get("name") not in github_tool_names
+                            )
                     if pending_github_calls:
                         new_reply = ((new_reply + "\n\n") if new_reply else "") + (
                             "⚠️ Regenerate berhenti pada batas langkah GitHub; hasil tidak dinyatakan lengkap."
