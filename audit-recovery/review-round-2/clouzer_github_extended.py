@@ -128,8 +128,23 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
             props[key] = {"type":"string","minLength":1,"maxLength":200}
         elif key in {"inputs"}:
             props[key] = {"type":"object","additionalProperties":{"type":"string"}}
+        elif key == "tree":
+            props[key] = {"type":"array","items":{"type":"object","properties":{
+                "path":{"type":"string"},"mode":{"type":"string","enum":["100644","100755","040000","160000","120000"]},
+                "type":{"type":"string","enum":["blob","tree","commit"]},"sha":{"type":"string"},"content":{"type":"string"}
+            },"required":["path","mode","type"]}}
+        elif key == "parents":
+            props[key] = {"type":"array","items":{"type":"string","minLength":40,"maxLength":40}}
         elif key in {"labels","assignees","reviewers","team_reviewers"}:
             props[key] = {"type":"array","items":{"type":"string"}}
+        elif key == "force":
+            props[key] = {"type":"boolean"}
+        elif key == "lock_reason":
+            props[key] = {"type":"string","enum":["off-topic","too heated","resolved","spam"]}
+        elif key == "direction":
+            props[key] = {"type":"string","enum":["asc","desc"]}
+        elif key == "sort":
+            props[key] = {"type":"string","enum":["created","updated","comments"]}
         else:
             max_len = 10000 if key in {"body","query","message"} else 500
             props[key] = {"type":"string","minLength":1,"maxLength":max_len}
@@ -224,7 +239,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             await asyncio.sleep(8)
         return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
                 "html_url":last.get("html_url"),"completed":False,"timed_out":True}
-    base=API if name in {"github_get_rate_limit","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
+    base=API if name in {"github_get_rate_limit","github_get_profile","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
         if key=="path" and not args.get("path"):
@@ -248,6 +263,8 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     if name=="github_list_commits" and args.get("branch"):
         query["sha"]=str(args["branch"])
         query.pop("branch",None)
+    if name == "github_fetch_commit_workflow_runs":
+        query["head_sha"] = str(args["head_sha"])
     if name in {"github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"}:
         q=str(args["query"])
         if args.get("repository"): q += " repo:"+str(args["repository"])
@@ -264,10 +281,16 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         payload={k:v for k,v in payload.items() if v is not None}
     if method=="DELETE":
         payload={k:args[k] for k in body_fields if k in args}
+    if name in {"github_get_pr_diff","github_fetch_pr_patch"}:
+        headers = {**headers, "Accept": "application/vnd.github.diff" if name == "github_get_pr_diff" else "application/vnd.github.patch"}
     req=getattr(session,method.lower())
     async with req(url,headers={**headers,**({"Content-Type":"application/json"} if payload else {})},
                    json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),
                    allow_redirects=(name in {"github_get_workflow_job_logs","github_download_workflow_artifact"})) as response:
+        if name in {"github_get_pr_diff","github_fetch_pr_patch"}:
+            if response.status != 200:
+                raise RuntimeError(f"GitHub gagal mengambil diff PR (HTTP {response.status}; request_id={_github_request_id(response)}).")
+            return {"operation":name,"diff":raw.decode("utf-8",errors="replace"),"truncated":False}
         if name=="github_download_workflow_artifact":
             if response.status!=200:
                 raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
