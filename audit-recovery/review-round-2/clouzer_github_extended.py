@@ -95,13 +95,13 @@ OPS: dict[str, tuple] = {
     "github_dismiss_pull_request_review": ({"pull_requests":"write"}, "PUT", "/pulls/{number}/reviews/{review_id}/dismissals", ("repository","number","review_id","message"), (), ("message",)),
     "github_reply_to_review_comment": ({"pull_requests":"write"}, "POST", "/pulls/{number}/comments/{comment_id}/replies", ("repository","number","comment_id","body"), (), ("body",)),
     "github_update_review_comment": ({"pull_requests":"write"}, "PATCH", "/pulls/comments/{comment_id}", ("repository","comment_id","body"), (), ("body",)),
-    "github_add_reaction_to_pr": ({"pull_requests":"write"}, "POST", "/pulls/{number}/reactions", ("repository","number","content"), (), ("content",)),
+    "github_add_reaction_to_pr": ({"issues":"write"}, "POST", "/issues/{number}/reactions", ("repository","number","content"), (), ("content",)),
     "github_add_reaction_to_issue_comment": ({"issues":"write"}, "POST", "/issues/comments/{comment_id}/reactions", ("repository","comment_id","content"), (), ("content",)),
     "github_add_reaction_to_pr_review_comment": ({"pull_requests":"write"}, "POST", "/pulls/comments/{comment_id}/reactions", ("repository","comment_id","content"), (), ("content",)),
     "github_remove_issue_assignees": ({"issues":"write"}, "DELETE", "/issues/{number}/assignees", ("repository","number","assignees"), (), ("assignees",)),
     "github_add_issue_assignees": ({"issues":"write"}, "POST", "/issues/{number}/assignees", ("repository","number","assignees"), (), ("assignees",)),
     "github_remove_issue_label": ({"issues":"write"}, "DELETE", "/issues/{number}/labels/{label}", ("repository","number","label"), (), ()),
-    "github_lock_issue_conversation": ({"issues":"write"}, "PUT", "/issues/{number}/lock", ("repository","number"), ("lock_reason",), ("lock_reason",)),
+    "github_lock_issue_conversation": ({"issues":"write"}, "PUT", "/issues/{number}/lock", ("repository","number"), ("lock_reason",), ()),
     "github_unlock_issue_conversation": ({"issues":"write"}, "DELETE", "/issues/{number}/lock", ("repository","number"), (), ()),
     "github_update_issue_comment": ({"issues":"write"}, "PATCH", "/issues/comments/{comment_id}", ("repository","comment_id","body"), (), ("body",)),
     "github_rerun_workflow_job": ({"actions":"write"}, "POST", "/actions/jobs/{job_id}/rerun", ("repository","job_id"), (), ()),
@@ -112,6 +112,13 @@ OPS: dict[str, tuple] = {
     "github_list_recent_issues": ({"issues":"read"}, "GET", "/issues", ("repository",), ("state","sort","direction","per_page","page"), ()),
     "github_fetch_issue_comments": ({"issues":"read"}, "GET", "/issues/{number}/comments", ("repository","number"), ("per_page","page"), ()),
     "github_fetch_pr_comments": ({"pull_requests":"read"}, "GET", "/pulls/{number}/comments", ("repository","number"), ("per_page","page"), ()),
+
+    "github_get_pr_reactions": ({"issues":"read"}, "GET", "/issues/{number}/reactions", ("repository","number"), ("per_page","page"), ()),
+    "github_get_issue_comment_reactions": ({"issues":"read"}, "GET", "/issues/comments/{comment_id}/reactions", ("repository","comment_id"), ("per_page","page"), ()),
+    "github_get_pr_review_comment_reactions": ({"pull_requests":"read"}, "GET", "/pulls/comments/{comment_id}/reactions", ("repository","comment_id"), ("per_page","page"), ()),
+    "github_remove_reaction_from_issue_comment": ({"issues":"write"}, "DELETE", "/reactions/{reaction_id}", ("repository","reaction_id"), (), ()),
+    "github_remove_reaction_from_pr": ({"issues":"write"}, "DELETE", "/reactions/{reaction_id}", ("repository","reaction_id"), (), ()),
+    "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/reactions/{reaction_id}", ("repository","reaction_id"), (), ()),
 
 WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET"}
 
@@ -287,10 +294,6 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     async with req(url,headers={**headers,**({"Content-Type":"application/json"} if payload else {})},
                    json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),
                    allow_redirects=(name in {"github_get_workflow_job_logs","github_download_workflow_artifact"})) as response:
-        if name in {"github_get_pr_diff","github_fetch_pr_patch"}:
-            if response.status != 200:
-                raise RuntimeError(f"GitHub gagal mengambil diff PR (HTTP {response.status}; request_id={_github_request_id(response)}).")
-            return {"operation":name,"diff":raw.decode("utf-8",errors="replace"),"truncated":False}
         if name=="github_download_workflow_artifact":
             if response.status!=200:
                 raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
@@ -303,6 +306,10 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                 f"Respons GitHub melewati batas {response_limit // (1024 * 1024)} MB; "
                 "persempit hasil dengan filter atau pagination."
             )
+        if name in {"github_get_pr_diff","github_fetch_pr_patch"}:
+            if response.status != 200:
+                raise RuntimeError(f"GitHub gagal mengambil diff PR (HTTP {response.status}; request_id={_github_request_id(response)}).")
+            return {"operation":name,"diff":raw.decode("utf-8",errors="replace"),"truncated":False}
         expected_status = ({200} if method=="GET" else
                            ({200,204} if method=="DELETE" else
                             ({204} if name=="github_dispatch_workflow" or name in {"github_cancel_workflow_run","github_rerun_workflow_run"} else {200,201})))
