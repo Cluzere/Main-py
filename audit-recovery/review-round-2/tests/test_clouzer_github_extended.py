@@ -388,7 +388,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
     def test_runtime_keeps_github_tools_enabled_for_multi_step_continuation(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
-        start = source.index("                if github_calls:")
+        routing_anchor = source.index("STATUS INTEGRASI GITHUB")
+        start = source.index("                if github_calls:", routing_anchor)
         end = source.index("                unsupported_calls = ", start)
         block = source[start:end]
         self.assertIn("while pending_github_calls", block)
