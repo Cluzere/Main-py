@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from clouzer_github_read import CHUNK_CHARS, read_complete_github_file
+from clouzer_github_read import (\n    CHUNK_CHARS,\n    read_complete_github_file,\n    github_read_request_metadata,\n    select_github_read_recovery_tools,\n)
 
 
 class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
