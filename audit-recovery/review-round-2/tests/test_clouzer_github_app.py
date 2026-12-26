@@ -176,14 +176,44 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["sha"], second["sha"])
         self.assertEqual(session.get_count, 2)
 
+    async def test_read_file_segment_returns_verified_partial_range(self):
+        import base64
+        import json
+        payload = {
+            "type":"file","encoding":"base64",
+            "content":base64.b64encode(b"a"*3000).decode("ascii"),
+            "sha":"c"*40,
+        }
+        class FakeResponse:
+            status=200
+            headers={"Content-Type":"application/json","X-GitHub-Request-Id":"SEGMENT1"}
+            async def read(self): return json.dumps(payload).encode("utf-8")
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self,*args): return False
+        class FakeSession:
+            def get(self,*args,**kwargs): return FakeContext()
+        with patch.object(app,"_installation_token",new=AsyncMock(return_value="installation-token")):
+            result=await app.execute_github_tool(
+                12345,"github_read_file_segment",
+                {"repository":"owner/repo","path":"large.md","ref":"main","offset":1000,"max_chars":1000},
+                FakeSession()
+            )
+        self.assertEqual(result["content"],"a"*1000)
+        self.assertEqual(result["offset"],1000)
+        self.assertEqual(result["next_offset"],2000)
+        self.assertEqual(result["total_chars"],3000)
+        self.assertFalse(result["complete"])
+        self.assertTrue(result["segment_only"])
+
     async def test_read_and_write_github_tools_are_exposed(self):
         tools = app.github_tools()
         names = {tool["name"] for tool in tools}
-        self.assertEqual(len(tools), 109)
+        self.assertEqual(len(tools), 110)
         self.assertEqual(len(names), len(tools), "GitHub tool names must be unique")
         self.assertTrue({
             "github_list_repositories", "github_get_repository", "github_list_branches",
-            "github_read_file", "github_create_branch", "github_create_file", "github_update_file",
+            "github_read_file", "github_read_file_segment", "github_create_branch", "github_create_file", "github_update_file",
             "github_get_repository_tree", "github_list_directory", "github_dispatch_workflow",
             "github_fetch_blob", "github_create_blob", "github_create_tree", "github_create_commit",
             "github_update_ref", "github_list_pull_request_review_threads", "github_enable_auto_merge",
