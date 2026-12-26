@@ -76,7 +76,6 @@ OPS: dict[str, tuple] = {
     "github_list_collaborators": ({"administration":"read"}, "GET", "/collaborators", ("repository",), ("per_page","page"), ()),
     "github_get_rate_limit": ({"metadata":"read"}, "GET", "/rate_limit", (), (), ()),
     "github_delete_file": ({"contents":"write"}, "DELETE", "/contents/{path}", ("repository","path","sha","message","branch"), (), ("message","sha","branch")),
-}
 
 
     # Additional GitHub workspace capabilities: Git Data API, PR review operations,
@@ -129,6 +128,7 @@ OPS: dict[str, tuple] = {
     "github_remove_reaction_from_issue_comment": ({"issues":"write"}, "DELETE", "/issues/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
     "github_remove_reaction_from_pr": ({"issues":"write"}, "DELETE", "/issues/{number}/reactions/{reaction_id}", ("repository","number","reaction_id"), (), ()),
     "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/pulls/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
+}
 
 WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET"}
 
