@@ -1587,7 +1587,7 @@ class ViewStateStore:
         self._copy_targets[mid] = {"owner_id": int(owner_id), "channel_id": int(channel_id),
                                    "message_ids": [int(first_message_id)] + [int(x) for x in chunk_message_ids][:100]}
         self._copy_targets.move_to_end(mid)
-        while len(self._copy_targets) > 50000:
+        while len(self._copy_targets) > 50000 or sum(len(x["message_ids"]) for x in self._copy_targets.values()) > 100000:
             self._copy_targets.popitem(last=False)
         self._dirty = True
 
@@ -1739,7 +1739,7 @@ class ViewStateStore:
                             clean = [int(x) for x in ids if str(x).isdigit()][:101]
                             if clean:
                                 self._copy_targets[int(raw_mid)] = {"owner_id": owner, "channel_id": channel, "message_ids": clean}
-            while len(self._copy_targets) > 50000:
+            while len(self._copy_targets) > 50000 or sum(len(x["message_ids"]) for x in self._copy_targets.values()) > 100000:
                 self._copy_targets.popitem(last=False)
             self._enforce_limits()
         except Exception as exc:
@@ -2364,6 +2364,7 @@ class AIResponseView(discord.ui.View):
             await reply_ephemeral(interaction, "⚠️ Tombol ini hanya bisa digunakan oleh pemilik jawaban.")
             return
         try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
             channel = self.bot_instance.get_channel(target["channel_id"])
             if channel is None:
                 channel = await self.bot_instance.fetch_channel(target["channel_id"])
@@ -2381,7 +2382,7 @@ class AIResponseView(discord.ui.View):
             view = discord.ui.View(timeout=300)
             view.add_item(discord.ui.Button(label="Buka Clipboard", style=discord.ButtonStyle.link,
                                             url=clipboard_public_url(token), emoji="📋"))
-            await interaction.response.send_message("📋 **Teks lengkap siap disalin.** Data sementara hanya dibuat saat tombol dipakai dan dihapus setelah disalin atau setelah 5 menit.", view=view, ephemeral=True)
+            await interaction.followup.send("📋 **Teks lengkap siap disalin.** Data sementara hanya dibuat saat tombol dipakai dan dihapus setelah disalin atau setelah 5 menit.", view=view, ephemeral=True)
         except discord.NotFound:
             await reply_ephemeral(interaction, "⚠️ Sebagian pesan sumber sudah dihapus dari Discord.")
         except Exception:
