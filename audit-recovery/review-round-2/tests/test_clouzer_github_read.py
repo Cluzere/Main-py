@@ -84,7 +84,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_missing_next_offset(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "abc", "offset": 0, "next_offset": None,
-                    "total_chars": 5, "sha": "sha", "complete": False}
+                    "total_chars": 5, "sha": "sha", "complete": False, "truncated": True}
         with self.assertRaisesRegex(RuntimeError, "next_offset"):
             await read_complete_github_file(
                 execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
