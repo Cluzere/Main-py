@@ -6171,7 +6171,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 additional_tools=recovery_tools,
                                 tool_choice=(
                                     {"type": "function", "name": "github_read_file"}
-                                    if requested_file_paths else "required"
+                                    if requested_file_paths and all(
+                                        "/" in requested_path for requested_path in requested_file_paths
+                                    ) else "required"
                                 ),
                                 plugin_tools_only=True,
                             )
