@@ -440,6 +440,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"required" if plugin_tools_only else "auto"', source)
         self.assertIn('{"type": "function", "name": "github_read_file"}', source)
         self.assertIn("github_requested_file_matches(requested_path, actual_path)", source)
+        self.assertIn("explicit_requested_paths", source)
+        self.assertIn("github_discovery_seen or explicit_requested_paths", source)
         self.assertIn('result.get("complete") is True', source)
 
 
