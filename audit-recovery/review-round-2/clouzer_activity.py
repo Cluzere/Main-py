@@ -65,7 +65,7 @@ def normalize_activity_message(value: object, service: object = None) -> str | N
     """Validate model-authored progress and apply the matching service identity."""
     if not isinstance(value, str):
         return None
-    message = re.sub(r"\\s+", " ", value).strip().strip("*_ ")
+    message = re.sub(r"\s+", " ", value).strip().strip("*_ ")
     if len(message) < 12:
         return None
     if len(message) > MAX_ACTIVITY_CHARS:
