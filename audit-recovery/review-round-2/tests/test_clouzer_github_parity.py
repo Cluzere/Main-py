@@ -27,7 +27,7 @@ class GitHubParityCatalogTests(unittest.TestCase):
             "github_rerun_workflow_job", "github_fetch_workflow_job_steps",
             "github_fetch_commit_workflow_runs", "github_get_profile", "github_fetch", "github_download_user_content",
             "github_list_repositories_by_installation", "github_search_installed_repositories_v2",
-            "github_search_installed_repositories_streaming",
+            "github_search_installed_repositories_streaming", "github_search_repositories",
         }
         self.assertTrue(required.issubset(set(names)))
 
