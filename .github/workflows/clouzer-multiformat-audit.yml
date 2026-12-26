@@ -4,10 +4,12 @@ on:
   push:
     branches:
       - audit-recovery-gpt-2026-11-23
+      - fix/github-read-generation-routing-2026-12-27
     paths:
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/clouzer_file_creation.py"
       - "audit-recovery/review-round-2/clouzer_github_app.py"
+      - "audit-recovery/review-round-2/clouzer_github_read.py"
       - "audit-recovery/review-round-2/clouzer_github_extended.py"
       - "audit-recovery/review-round-2/clouzer_plugin_permissions.py"
       - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
@@ -40,6 +42,7 @@ jobs:
             audit-recovery/review-round-2/revisi_audit_final_main.py \
             audit-recovery/review-round-2/clouzer_file_creation.py \
             audit-recovery/review-round-2/clouzer_github_app.py \
+            audit-recovery/review-round-2/clouzer_github_read.py \
             audit-recovery/review-round-2/clouzer_github_extended.py \
             audit-recovery/review-round-2/clouzer_plugin_permissions.py \
             audit-recovery/review-round-2/clouzer_plugin_settings.py \
