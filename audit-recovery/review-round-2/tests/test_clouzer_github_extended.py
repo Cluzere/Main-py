@@ -402,24 +402,34 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
     def test_github_read_orchestration_scopes_requested_files_to_latest_user_turn(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
-        start = source.index("                if github_calls:")
-        end = source.index("                unsupported_calls = ", start)
-        block = source[start:end]
-        self.assertIn("for message in reversed(payload_messages)", block)
-        self.assertIn("latest_user_message = next(", block)
-        self.assertIn('message.get("role") == "user"', block)
-        self.assertIn('github_user_request_text = str(latest_user_message.get("content") or "")', block)
-        self.assertNotIn('for message in payload_messages\n                        if isinstance(message, dict) and message.get("role") == "user"', block)
+        self.assertIn("github_read_request_metadata(", source)
+        self.assertIn("latest_user_message = next(", source)
+        self.assertIn("for message in reversed(payload_messages)", source)
+        self.assertIn('message.get("role") == "user"', source)
+        self.assertIn('github_user_request_text = str(latest_user_message.get("content") or "")', source)
+        self.assertIn("requested_file_basenames", source)
 
+    def test_runtime_recovers_when_model_skips_github_tool_calls(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        self.assertIn("select_github_read_recovery_tools(turn_plugin_tools)", source)
+        self.assertIn("if github_read_intent and turn_plugin_tools and not github_calls:", source)
+        self.assertIn('tool_choice="required"', source)
+        self.assertIn("plugin_tools_only=True", source)
+        self.assertIn('tool_choice="auto"', source)
+        self.assertIn("GITHUB-READ-ROUTING", source)
 
     def test_runtime_can_force_github_read_file_after_discovery(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
         self.assertIn("tool_choice: str | dict | None = None", source)
-        self.assertIn('"tool_choice": (tool_choice if tool_choice is not None else "auto") if (allow_tools or file_generation) else "none"', source)
+        self.assertIn("plugin_tools_only: bool = False", source)
+        self.assertIn('"tools": list(additional_tools or []) if plugin_tools_only', source)
+        self.assertIn('"required" if plugin_tools_only else "auto"', source)
         self.assertIn('{"type": "function", "name": "github_read_file"}', source)
         self.assertIn("requested_file_basenames - github_read_completed_paths", source)
         self.assertIn('result.get("complete") is True', source)
+
 
     async def test_github_read_file_schema_exposes_chunk_controls(self):
         tool = next(x for x in app._base_github_tools() if x["name"] == "github_read_file")
