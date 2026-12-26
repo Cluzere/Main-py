@@ -31,6 +31,13 @@ if _SCRIPT_MODULE_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_MODULE_DIR)
 from clouzer_workload import WorkloadManager, WorkloadQueueFull
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
+from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
+from clouzer_github_read import (
+    read_complete_github_file,
+    github_read_request_metadata,
+    github_requested_file_matches,
+    select_github_read_recovery_tools,
+)
 from clouzer_file_creation import (
     detect_requested_file_format,
     create_document_file,
@@ -44,6 +51,7 @@ from clouzer_file_creation import (
     embed_pptx_visuals,
 )
 from clouzer_box_oauth import start_box_oauth_server, box_api_request
+from clouzer_clipboard import create_clipboard_payload, clipboard_public_url
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools, request_github_approval
 from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call, is_plugin_enabled
@@ -192,7 +200,7 @@ RATE_DAILY_LIMIT_PER_USER = _env_int("RATE_DAILY_LIMIT_PER_USER", 400, minimum=0
 # Pemilik bot dapat membuka akses secara eksplisit dengan DIAGNOSTIC_ADMIN_ONLY=0.
 DIAGNOSTIC_ADMIN_ONLY = _env_bool("DIAGNOSTIC_ADMIN_ONLY", True)
 
-# Penyimpanan state tombol (Regenerate / DM) supaya tetap hidup setelah restart.
+# Penyimpanan state tombol (Regenerate / DM / Salin Teks) supaya tetap hidup setelah restart.
 VIEW_STATE_FILE = os.path.join(BASE_DIR, "view_state.json")
 VIEW_STATE_MAX_ENTRIES = _env_int("VIEW_STATE_MAX_ENTRIES", 2000, minimum=10)
 VIEW_STATE_MAX_SNAPSHOTS = _env_int("VIEW_STATE_MAX_SNAPSHOTS", 100, minimum=1)
@@ -1505,6 +1513,7 @@ class ViewStateStore:
         self.retention_seconds = float(retention_seconds)
         self._clock = clock
         self._entries: "OrderedDict[int, dict]" = OrderedDict()
+        self._copy_targets: "OrderedDict[int, dict]" = OrderedDict()
         self._dirty = False
         self._save_lock = asyncio.Lock()
         self._load()
@@ -1572,6 +1581,23 @@ class ViewStateStore:
             self._entries.move_to_end(new_mid)
             self._dirty = True
             self._enforce_limits()
+        copy_target = self._copy_targets.pop(old_mid, None)
+        if copy_target is not None:
+            self._copy_targets[new_mid] = copy_target
+            self._copy_targets.move_to_end(new_mid)
+            self._dirty = True
+
+    def register_copy_target(self, control_message_id: int, *, owner_id: int, channel_id: int, first_message_id: int, chunk_message_ids: list[int]) -> None:
+        mid = int(control_message_id)
+        self._copy_targets[mid] = {"owner_id": int(owner_id), "channel_id": int(channel_id),
+                                   "message_ids": [int(first_message_id)] + [int(x) for x in chunk_message_ids][:100]}
+        self._copy_targets.move_to_end(mid)
+        while len(self._copy_targets) > 50000 or sum(len(x["message_ids"]) for x in self._copy_targets.values()) > 100000:
+            self._copy_targets.popitem(last=False)
+        self._dirty = True
+
+    def get_copy_target(self, message_id: int) -> dict | None:
+        return self._copy_targets.get(int(message_id))
 
     async def save(self) -> None:
         if not self._dirty:
@@ -1634,7 +1660,7 @@ class ViewStateStore:
                 "first_message_id": int(entry.get("first_message_id") or 0),
                 "ts": entry["ts"],
             }
-        return {"version": 1, "entries": entries}
+        return {"version": 1, "entries": entries, "copy_targets": {str(mid): item for mid, item in self._copy_targets.items()}}
 
     def _write_atomic(self, payload: dict) -> None:
         tmp_path = f"{self.path}.tmp"
@@ -1709,6 +1735,27 @@ class ViewStateStore:
                 }))
             for _, mid, entry in sorted(loaded, key=lambda item: item[0]):
                 self._entries[mid] = entry
+            raw_targets = data.get("copy_targets", {})
+            if isinstance(raw_targets, dict):
+                for raw_mid, raw in raw_targets.items():
+                    if str(raw_mid).isdigit() and isinstance(raw, dict):
+                        owner, channel, ids = raw.get("owner_id"), raw.get("channel_id"), raw.get("message_ids")
+                        if isinstance(owner, int) and isinstance(channel, int) and isinstance(ids, list):
+                            clean = [int(x) for x in ids if str(x).isdigit()][:101]
+                            if clean:
+                                self._copy_targets[int(raw_mid)] = {"owner_id": owner, "channel_id": channel, "message_ids": clean}
+            # One-time migration: preserve copy access for still-retained legacy view states.
+            for raw_id, raw in raw_entries.items():
+                if not str(raw_id).isdigit() or not isinstance(raw, dict) or int(raw_id) in self._copy_targets:
+                    continue
+                owner, channel = raw.get("owner_id"), raw.get("channel_id")
+                first = raw.get("first_message_id")
+                extras = raw.get("chunk_message_ids", [])
+                if isinstance(owner, int) and isinstance(channel, int) and isinstance(first, int) and first > 0:
+                    ids = [first] + [int(x) for x in extras if str(x).isdigit()] if isinstance(extras, list) else [first]
+                    self._copy_targets[int(raw_id)] = {"owner_id": owner, "channel_id": channel, "message_ids": ids[:101]}
+            while len(self._copy_targets) > 50000 or sum(len(x["message_ids"]) for x in self._copy_targets.values()) > 100000:
+                self._copy_targets.popitem(last=False)
             self._enforce_limits()
         except Exception as exc:
             # Jangan mengosongkan state lalu menimpa file yang rusak pada save berikutnya.
@@ -2301,11 +2348,14 @@ class AIResponseView(discord.ui.View):
                     control_message = sent
                 if len(regenerated_chunks) == 1:
                     await first_message.edit(content=regenerated_chunks[0], view=self)
-                state["response_text"] = regenerated_text
+                state["response_text"] = ""
                 state["chunk_message_ids"] = new_chunk_ids
                 state["first_message_id"] = first_message_id
                 state["channel_id"] = int(getattr(channel, "id", 0) or 0)
                 self.bot_instance.view_states.rekey(interaction.message.id, control_message.id)
+                self.bot_instance.view_states.register_copy_target(control_message.id, owner_id=int(state["owner_id"]),
+                    channel_id=int(getattr(channel, "id", 0) or 0),
+                    first_message_id=first_message_id, chunk_message_ids=new_chunk_ids)
                 await self.bot_instance.view_states.save()
             else:
                 await interaction.edit_original_response(content=regenerated_chunks[0], view=self)
@@ -2316,6 +2366,43 @@ class AIResponseView(discord.ui.View):
                 await interaction.message.edit(content=err_content, view=self)
             else:
                 await interaction.edit_original_response(content=err_content, view=self)
+
+    @discord.ui.button(label="📋 Salin Teks", style=discord.ButtonStyle.secondary, custom_id="ai_copy_text")
+    async def copy_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        """Ambil ulang semua blok dari Discord; Wispbyte hanya menyimpan ID pesan."""
+        message = interaction.message
+        target = self.bot_instance.view_states.get_copy_target(message.id) if message else None
+        if not target:
+            await reply_ephemeral(interaction, "⌛ Indeks salin tidak ditemukan. Pesan ini mungkin dibuat sebelum fitur permanen aktif.")
+            return
+        if interaction.user.id != target["owner_id"]:
+            await reply_ephemeral(interaction, "⚠️ Tombol ini hanya bisa digunakan oleh pemilik jawaban.")
+            return
+        try:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            channel = self.bot_instance.get_channel(target["channel_id"])
+            if channel is None:
+                channel = await self.bot_instance.fetch_channel(target["channel_id"])
+            chunks = []
+            for mid in target["message_ids"]:
+                source = await channel.fetch_message(mid)
+                if source.author.id != self.bot_instance.user.id:
+                    raise RuntimeError("Sumber jawaban bukan pesan bot.")
+                chunks.append(source.content or "")
+            text_value = scrub_secrets(scrub_base64_text("\n".join(chunks))).strip()
+            if not text_value:
+                await reply_ephemeral(interaction, "⚠️ Isi jawaban di Discord sudah tidak tersedia atau kosong.")
+                return
+            token = create_clipboard_payload(text_value)
+            view = discord.ui.View(timeout=300)
+            view.add_item(discord.ui.Button(label="Buka Clipboard", style=discord.ButtonStyle.link,
+                                            url=clipboard_public_url(token), emoji="📋"))
+            await interaction.followup.send("📋 **Teks lengkap siap disalin.** Data sementara hanya dibuat saat tombol dipakai dan dihapus setelah disalin atau setelah 5 menit.", view=view, ephemeral=True)
+        except discord.NotFound:
+            await reply_ephemeral(interaction, "⚠️ Sebagian pesan sumber sudah dihapus dari Discord.")
+        except Exception:
+            logging.exception("Gagal mengambil ulang teks Discord untuk clipboard")
+            await reply_ephemeral(interaction, "⚠️ Gagal mengambil teks dari Discord. Coba lagi nanti.")
 
     @discord.ui.button(label="\U0001f4cb Kirim Teks via DM", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
     async def dm_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -5009,6 +5096,7 @@ class ClouzerBot(commands.Bot):
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
         tool_choice: str | dict | None = None,
+        plugin_tools_only: bool = False,
     ) -> tuple[str, list[dict]]:
         """GWM admission precedes quota consumption and provider concurrency."""
         _diag_loop = asyncio.get_running_loop()
@@ -5073,6 +5161,7 @@ class ClouzerBot(commands.Bot):
                             allow_tools=allow_tools, allow_image_tool=allow_image_tool, extra_input=extra_input,
                             additional_tools=additional_tools,
                             tool_choice=tool_choice,
+                            plugin_tools_only=plugin_tools_only,
                             _diag_timing=attempt_diag,
                             file_generation=file_generation,
                             file_format=file_format,
@@ -5133,6 +5222,7 @@ class ClouzerBot(commands.Bot):
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
         tool_choice: str | dict | None = None,
+        plugin_tools_only: bool = False,
     ) -> tuple[str, list[dict]]:
         url = f"{XINGCHI_BASE_URL}/responses"
         headers = {
@@ -5175,7 +5265,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
 - Berikan kesimpulan setelah evaluasi, lalu jelaskan alasan utama, risiko/pengecualian, dan langkah konkret yang relevan.
 - Jangan tampilkan chain-of-thought atau monolog penalaran internal. Sajikan hasil analisis yang terstruktur, alasan yang bisa diperiksa, tingkat kepastian, dan kesimpulan akhir secara jelas.
 """
-        tools: list[dict] = [{"type": "web_search"}]
+        tools: list[dict] = [{"type": "web_search"}] if allow_tools else []
+        if allow_tools or file_generation:
+            tools.append(activity_tool_definition())
+            instructions = str(instructions or "") + """\n\nAKTIVITAS LIVE UNTUK PENGGUNA:\n- WAJIB gunakan tool clouzer_report_activity sebelum memulai operasi eksternal atau proses multi-langkah yang memerlukan waktu, agar pengguna tahu apa yang sedang kamu kerjakan. Tulis progres alami dan spesifik dalam bahasa pengguna; jangan gunakan untuk chat sederhana atau langkah internal yang sangat cepat.\n- Gunakan hanya saat benar-benar ada pekerjaan multi-langkah atau jeda yang berarti; jangan gunakan untuk percakapan sederhana.\n- Tulis kalimat spesifik berdasarkan tugas, file, nama repository, format, atau tahap yang sedang kamu kerjakan. Variasikan kalimat secara alami; jangan mengulang pola/template yang sama.\n- Narasikan tindakan yang sedang dimulai, bukan hasil yang belum terjadi. Jangan mengklaim file sudah terbaca, pustaka sudah dipilih, build berhasil, atau operasi selesai sebelum tool/validasi membuktikannya.\n- Maksimal satu pembaruan per tahap bermakna. Setelah mengirimnya, lanjutkan pekerjaan; jangan berhenti hanya untuk memberi status."""
         if allow_image_tool:
             tools.append({
                 "type": "function",
@@ -5248,12 +5341,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 else:
                     raise ValueError(f"Tipe item lanjutan tidak didukung: {item_type!r}")
 
+        if plugin_tools_only and not additional_tools:
+            raise RuntimeError("Pemulihan GitHub read-only tidak memiliki tool yang tersedia.")
         payload = {
             "model": XINGCHI_MODEL,
             "instructions": instructions,
             "input": input_items,
-            "tools": tools if allow_tools else [],
-            "tool_choice": (tool_choice if tool_choice is not None else "auto") if allow_tools else "none",
+            "tools": list(additional_tools or []) if plugin_tools_only else (tools if (allow_tools or file_generation) else []),
+            "tool_choice": (tool_choice if tool_choice is not None else ("required" if plugin_tools_only else "auto")) if (allow_tools or file_generation or plugin_tools_only) else "none",
             "reasoning": {"effort": effort},
             "max_output_tokens": max_tokens,
             "stream": True,
@@ -5884,6 +5979,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             _turn_diag["status_send_seconds"] = _turn_loop.time() - _status_send_started
             _main_response_started = _turn_loop.time()
 
+            # Initialize before the PPTX-only fast path; GitHub routing below is shared.
+            turn_plugin_tools = []
+            github_turn_status = "not_checked"
             try:
                 try:
                     if pptx_visual_followup and existing_pptx_bytes:
@@ -6068,32 +6166,149 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         file_format=requested_file_format,
                     )
 
+                activity_calls = [fc for fc in function_calls if fc.get("name") == ACTIVITY_TOOL_NAME]
+                activity_history = []
+                for activity_call in activity_calls:
+                    try:
+                        activity_args = json.loads(activity_call.get("arguments") or "{}")
+                    except Exception:
+                        activity_args = {}
+                    activity_message = normalize_activity_message(
+                        activity_args.get("message") if isinstance(activity_args, dict) else None
+                    )
+                    activity_displayed = False
+                    if activity_message:
+                        activity_displayed = await edit_turn_status_message(
+                            status_msg,
+                            stage="model_authored_activity",
+                            content=activity_message,
+                        )
+                    activity_call_id = activity_call.get("call_id")
+                    if activity_call_id:
+                        activity_history.extend([
+                            activity_call,
+                            {
+                                "type": "function_call_output",
+                                "call_id": activity_call_id,
+                                "output": activity_tool_output(activity_displayed),
+                            },
+                        ])
+                function_calls = [
+                    fc for fc in function_calls if fc.get("name") != ACTIVITY_TOOL_NAME
+                ]
+                # A status-only first response must continue with tools enabled. Disabling
+                # tools here previously made GitHub execution impossible on this exact path.
+                if activity_calls and not function_calls and not str(reply_text or "").strip():
+                    reply_text, function_calls = await self.run_responses_ai(
+                        payload_messages,
+                        status_msg,
+                        mode=mode,
+                        allow_tools=not bool(requested_file_format),
+                        allow_image_tool=allow_img_tool,
+                        extra_input=activity_history,
+                        file_generation=bool(requested_file_format),
+                        file_format=requested_file_format,
+                        additional_tools=turn_plugin_tools,
+                        tool_choice="auto",
+                    )
+
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
-                github_tool_names = {tool["name"] for tool in github_tools()}
+                github_tool_names = {tool["name"] for tool in turn_plugin_tools}
                 github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
+                latest_user_message = next(
+                    (
+                        message for message in reversed(payload_messages)
+                        if isinstance(message, dict) and message.get("role") == "user"
+                    ),
+                    {},
+                )
+                github_user_request_text = str(latest_user_message.get("content") or "")
+                github_read_intent, requested_file_paths = github_read_request_metadata(
+                    github_user_request_text
+                )
+                github_route_failure = None
+
+                # If the model answers without invoking a GitHub function, recover with a
+                # required call against a minimal read-only GitHub catalog. This closes the
+                # gap where system instructions alone were expected to guarantee tool use.
+                if github_read_intent and turn_plugin_tools and not github_calls:
+                    recovery_tools = select_github_read_recovery_tools(turn_plugin_tools)
+                    if not recovery_tools:
+                        github_route_failure = "Katalog GitHub tidak menyediakan tool baca yang diperlukan."
+                    else:
+                        logging.warning(
+                            "[GITHUB-READ-ROUTING] user_id=%s intent=true initial_calls=0 recovery=required_read_only tools=%s",
+                            user.id,
+                            [tool.get("name") for tool in recovery_tools],
+                        )
+                        try:
+                            recovery_text, recovery_calls = await self.run_responses_ai(
+                                payload_messages,
+                                status_msg,
+                                mode=mode,
+                                allow_tools=False,
+                                allow_image_tool=False,
+                                extra_input=activity_history,
+                                additional_tools=recovery_tools,
+                                tool_choice=(
+                                    {"type": "function", "name": "github_read_file"}
+                                    if requested_file_paths and all(
+                                        "/" in requested_path for requested_path in requested_file_paths
+                                    ) else "required"
+                                ),
+                                plugin_tools_only=True,
+                            )
+                            if recovery_text:
+                                reply_text = recovery_text
+                            recovered_github_calls = [
+                                call for call in (recovery_calls or [])
+                                if call.get("name") in github_tool_names
+                            ]
+                            function_calls.extend(
+                                call for call in (recovery_calls or [])
+                                if call.get("name") not in github_tool_names
+                            )
+                            github_calls = recovered_github_calls
+                            logging.info(
+                                "[GITHUB-READ-ROUTING] user_id=%s recovery_calls=%d github_calls=%d",
+                                user.id, len(recovery_calls or []), len(recovered_github_calls),
+                            )
+                            if not github_calls:
+                                github_route_failure = (
+                                    "Provider tidak mengembalikan function_call GitHub meskipun tool_choice=required."
+                                )
+                        except Exception as recovery_exc:
+                            github_route_failure = (
+                                type(recovery_exc).__name__ + ": " + str(recovery_exc)[:240]
+                            )
+                            logging.exception(
+                                "[GITHUB-READ-ROUTING] forced read-only tool recovery failed user_id=%s",
+                                user.id,
+                            )
+
+                if github_read_intent and not turn_plugin_tools:
+                    status_reasons = {
+                        "discord_user_not_connected": "akun Discord ini belum terhubung ke GitHub",
+                        "plugin_disabled": "plugin GitHub sedang dinonaktifkan",
+                        "connected_but_tool_catalog_empty": "koneksi tercatat aktif tetapi katalog tool GitHub kosong",
+                        "status_check_error": "status integrasi GitHub gagal diverifikasi",
+                        "not_checked": "pemeriksaan GitHub tidak dijalankan pada jalur giliran ini",
+                    }
+                    github_route_failure = status_reasons.get(
+                        github_turn_status, "tool GitHub tidak tersedia untuk giliran ini"
+                    )
+                    logging.warning(
+                        "[GITHUB-READ-ROUTING] user_id=%s no_tools status=%s",
+                        user.id, github_turn_status,
+                    )
+
                 if github_calls:
-                    github_tool_names = {tool["name"] for tool in turn_plugin_tools}
                     pending_github_calls = list(github_calls)
-                    github_history = []
+                    github_history = list(activity_history)
                     github_total_calls = 0
                     github_round = 0
                     github_last_error = None
-                    github_user_request_text = "\n".join(
-                        str(message.get("content") or "")
-                        for message in payload_messages
-                        if isinstance(message, dict) and message.get("role") == "user"
-                    )
-                    github_read_intent = bool(re.search(
-                        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\b|master[\s_-]*memory",
-                        github_user_request_text, re.I,
-                    ))
-                    requested_file_basenames = {
-                        os.path.basename(match.group(0)).casefold()
-                        for match in re.finditer(
-                            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
-                            github_user_request_text, re.I,
-                        )
-                    }
+                    # Read intent and named files were resolved before tool recovery.
                     github_discovery_seen = False
                     github_read_seen = False
                     github_read_incomplete = False
@@ -6102,7 +6317,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     # Keep the model/tool exchange alive until the model has no more GitHub
                     # calls. Force github_read_file after discovery when the user asked for
                     # content, and force further chunks until complete=true.
-                    while pending_github_calls and github_round < 8 and github_total_calls < 48:
+                    while pending_github_calls and github_round < 64 and github_total_calls < 320:
                         github_round += 1
                         round_outputs = []
                         for github_index, github_call in enumerate(pending_github_calls, 1):
@@ -6119,7 +6334,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 stage="github_tool_started",
                                 content=github_tool_progress_text(
                                     github_call.get("name"), progress_args,
-                                    github_total_calls, min(48, github_total_calls + len(pending_github_calls) - github_index)
+                                    github_total_calls, min(320, github_total_calls + len(pending_github_calls) - github_index)
                                 ),
                             )
                             try:
@@ -6147,17 +6362,49 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             "Pengguna tidak menyetujui tindakan ini atau permintaan izin kedaluwarsa. "
                                             "Tidak ada perubahan GitHub yang dijalankan."
                                         )
-                                result = await execute_github_tool(
-                                    user.id, github_call["name"], github_args, self.http_session
-                                )
+                                if github_call["name"] == "github_read_file":
+                                    async def _github_read_progress(progress):
+                                        total = max(1, int(progress.get("total_chars") or 1))
+                                        done = min(total, int(progress.get("read_chars") or 0))
+                                        percent = min(100, int(done * 100 / total))
+                                        await edit_turn_status_message(
+                                            status_msg,
+                                            stage="github_file_read_chunk",
+                                            content=(
+                                                "🐙 *Membaca isi GitHub: "
+                                                + str(progress.get("path") or github_args.get("path") or "file")
+                                                + " — potongan " + str(progress.get("chunk") or 1)
+                                                + ", " + str(percent) + "%...*"
+                                            ),
+                                        )
+                                    result = await read_complete_github_file(
+                                        execute_github_tool,
+                                        user.id,
+                                        github_args,
+                                        self.http_session,
+                                        progress_callback=_github_read_progress,
+                                    )
+                                else:
+                                    result = await execute_github_tool(
+                                        user.id, github_call["name"], github_args, self.http_session
+                                    )
+                                if github_call.get("name") == "github_read_file":
+                                    serialized_read_result = json.dumps(
+                                        {"success": True, "data": result}, ensure_ascii=False
+                                    )
+                                    if len(serialized_read_result) > 500000:
+                                        raise RuntimeError(
+                                            "File berhasil diambil dari GitHub, tetapi terlalu besar untuk dikirim utuh "
+                                            "ke konteks analisis dalam satu respons (batas aman 500.000 karakter). "
+                                            "Tidak akan ditandai complete untuk peringkasan."
+                                        )
                                 if github_call["name"] in {"github_get_repository_tree", "github_list_directory"}:
                                     github_discovery_seen = True
                                 if github_call["name"] == "github_read_file":
                                     github_read_seen = True
-                                    read_path = str(github_args.get("path") or "")
-                                    read_basename = os.path.basename(read_path).casefold()
+                                    read_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
                                     if isinstance(result, dict) and result.get("complete") is True:
-                                        github_read_completed_paths.add(read_basename)
+                                        github_read_completed_paths.add(read_path)
                                         github_read_incomplete = False
                                     else:
                                         github_read_incomplete = True
@@ -6174,7 +6421,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             except Exception as plugin_exc:
                                 github_last_error = type(plugin_exc).__name__
                                 if github_call.get("name") == "github_read_file":
-                                    failed_path = os.path.basename(str(github_args.get("path") or "")).casefold()
+                                    failed_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
                                     if failed_path:
                                         github_read_failed_paths.add(failed_path)
                                 logging.exception(
@@ -6191,7 +6438,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     {
                                         "type": "function_call_output",
                                         "call_id": call_id,
-                                        "output": result_text[:30000],
+                                        "output": result_text[:500000] if github_call.get("name") == "github_read_file" else result_text[:30000],
                                     },
                                 ])
                         github_history.extend(round_outputs)
@@ -6204,17 +6451,22 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             ),
                         )
                         try:
-                            remaining_requested_files = (
-                                requested_file_basenames
-                                - github_read_completed_paths
-                                - github_read_failed_paths
+                            remaining_requested_files = {
+                                requested_path for requested_path in requested_file_paths
+                                if not any(
+                                    github_requested_file_matches(requested_path, actual_path)
+                                    for actual_path in github_read_completed_paths | github_read_failed_paths
+                                )
+                            }
+                            explicit_requested_paths = bool(requested_file_paths) and all(
+                                "/" in requested_path for requested_path in requested_file_paths
                             )
                             force_content_read = bool(
                                 github_read_intent
                                 and (
-                                    bool(remaining_requested_files)
+                                    (bool(remaining_requested_files) and (github_discovery_seen or explicit_requested_paths))
                                     or github_read_incomplete
-                                    or (github_discovery_seen and not github_read_seen and not requested_file_basenames)
+                                    or (github_discovery_seen and not github_read_seen and not requested_file_paths)
                                 )
                             )
                             plugin_follow_text, next_calls = await self.run_responses_ai(
@@ -6264,7 +6516,13 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             user.id, github_last_error, github_round, github_total_calls,
                         )
                     if github_read_intent:
-                        not_completed = requested_file_basenames - github_read_completed_paths
+                        not_completed = {
+                            requested_path for requested_path in requested_file_paths
+                            if not any(
+                                github_requested_file_matches(requested_path, actual_path)
+                                for actual_path in github_read_completed_paths
+                            )
+                        }
                         if not_completed:
                             logging.error(
                                 "[GITHUB-READ-ORCHESTRATION] user_id=%s incomplete_files=%s completed=%d",
@@ -6273,6 +6531,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             reply_text = (
                                 (reply_text + "\n\n") if reply_text else ""
                             ) + "⚠️ Pembacaan belum lengkap. File yang belum terverifikasi selesai: " + ", ".join(sorted(not_completed)) + "."
+                        if not requested_file_paths and not github_read_completed_paths:
+                            logging.error(
+                                "[GITHUB-READ-ORCHESTRATION] user_id=%s no_content_file_verified=true rounds=%d calls=%d",
+                                user.id, github_round, github_total_calls,
+                            )
+                            reply_text = (
+                                (reply_text + "\n\n") if reply_text else ""
+                            ) + "⚠️ Belum ada file GitHub yang berhasil dibaca sampai complete=true. Rangkuman ditahan agar tidak mengarang isi file."
                     if not github_last_error and not pending_github_calls:
                         logging.info(
                             "[GITHUB-READ-ORCHESTRATION] user_id=%s verified_complete_files=%d rounds=%d calls=%d",
@@ -6291,6 +6557,11 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     function_calls = [
                         fc for fc in function_calls if fc.get("name") not in github_tool_names
                     ]
+
+                if github_read_intent and not github_calls and github_route_failure:
+                    reply_text = (
+                        (reply_text + "\n\n") if reply_text else ""
+                    ) + "⚠️ Permintaan baca GitHub terdeteksi, tetapi pemanggilan tool tidak berhasil: " + github_route_failure
 
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
                 if unsupported_calls:
@@ -6896,11 +7167,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 try:
                     button_state = self.view_states.get(status_msg.id)
                     if button_state is not None:
-                        button_state["response_text"] = reply_text
+                        button_state["response_text"] = ""
                         button_state["chunk_message_ids"] = chunk_message_ids
                         button_state["first_message_id"] = int(status_msg.id)
                         button_state["channel_id"] = int(getattr(target_channel, "id", 0) or 0)
                         self.view_states.rekey(status_msg.id, control_message.id)
+                        self.view_states.register_copy_target(control_message.id, owner_id=user.id,
+                            channel_id=int(getattr(target_channel, "id", 0) or 0),
+                            first_message_id=int(status_msg.id), chunk_message_ids=chunk_message_ids)
                         await self.view_states.save()
                 except Exception:
                     logging.exception("Gagal menyimpan gabungan chunk jawaban (%s)", scope_key)

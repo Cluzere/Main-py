@@ -9,6 +9,7 @@ on:
       - "audit-recovery/review-round-2/clouzer_github_extended.py"
       - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
       - "audit-recovery/review-round-2/clouzer_box_oauth.py"
+      - "audit-recovery/review-round-2/clouzer_clipboard.py"
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/clouzer_progress.py"
       - "audit-recovery/review-round-2/tests/**"
@@ -24,7 +25,9 @@ on:
       - "audit-recovery/review-round-2/clouzer_plugin_permissions.py"
       - "audit-recovery/review-round-2/clouzer_plugin_settings.py"
       - "audit-recovery/review-round-2/clouzer_github_app.py"
+      - "audit-recovery/review-round-2/clouzer_github_read.py"
       - "audit-recovery/review-round-2/clouzer_box_oauth.py"
+      - "audit-recovery/review-round-2/clouzer_clipboard.py"
       - "audit-recovery/review-round-2/clouzer_github_extended.py"
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/tests/**"
@@ -44,4 +47,4 @@ jobs:
       - name: Run plugin platform unit tests
         run: python -m unittest discover -s audit-recovery/review-round-2/tests -p "test_clouzer_*.py" -v
       - name: Compile plugin settings UI
-        run: python -m py_compile audit-recovery/review-round-2/clouzer_plugin_settings.py audit-recovery/review-round-2/clouzer_plugin_platform.py audit-recovery/review-round-2/clouzer_plugin_permissions.py audit-recovery/review-round-2/clouzer_github_app.py audit-recovery/review-round-2/clouzer_github_extended.py audit-recovery/review-round-2/clouzer_box_oauth.py audit-recovery/review-round-2/clouzer_progress.py audit-recovery/review-round-2/revisi_audit_final_main.py
+        run: python -m py_compile audit-recovery/review-round-2/clouzer_plugin_settings.py audit-recovery/review-round-2/clouzer_plugin_platform.py audit-recovery/review-round-2/clouzer_plugin_permissions.py audit-recovery/review-round-2/clouzer_github_app.py audit-recovery/review-round-2/clouzer_github_read.py audit-recovery/review-round-2/clouzer_github_extended.py audit-recovery/review-round-2/clouzer_box_oauth.py audit-recovery/review-round-2/clouzer_clipboard.py audit-recovery/review-round-2/clouzer_progress.py audit-recovery/review-round-2/clouzer_activity.py audit-recovery/review-round-2/revisi_audit_final_main.py

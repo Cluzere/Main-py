@@ -1,0 +1,194 @@
+"""Deterministic, validated chunk reader for GitHub text files."""
+from __future__ import annotations
+
+from typing import Any, Awaitable, Callable
+
+
+CHUNK_CHARS = 300_000
+MAX_CHUNKS = 128
+
+
+async def read_complete_github_file(
+    execute_tool: Callable[..., Awaitable[dict[str, Any]]],
+    discord_user_id: int,
+    arguments: dict[str, Any],
+    session: Any,
+    *,
+    progress_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+) -> dict[str, Any]:
+    """Read every chunk sequentially and return only after EOF is verified.
+
+    The model chooses the repository/path/ref, but it does not control pagination.
+    Each response must prove its exact offset, length, stable blob SHA and total size.
+    """
+    if not isinstance(arguments, dict):
+        raise ValueError("Argumen pembacaan GitHub harus berupa objek.")
+    repository = arguments.get("repository")
+    path = arguments.get("path")
+    if not isinstance(repository, str) or not repository.strip():
+        raise ValueError("Repository GitHub tidak valid.")
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Path file GitHub tidak valid.")
+    start_offset = arguments.get("offset", 0)
+    if isinstance(start_offset, bool) or not isinstance(start_offset, int) or start_offset < 0:
+        raise ValueError("Offset awal pembacaan GitHub tidak valid.")
+    if start_offset != 0:
+        raise ValueError("Pembacaan file lengkap harus dimulai dari offset 0; pagination dikelola internal.")
+
+    ref = arguments.get("ref")
+    offset = start_offset
+    chunks: list[str] = []
+    expected_sha: str | None = None
+    expected_total: int | None = None
+    first_result: dict[str, Any] | None = None
+    chunk_count = 0
+
+    while chunk_count < MAX_CHUNKS:
+        request = {
+            "repository": repository,
+            "path": path,
+            "offset": offset,
+            "max_chars": CHUNK_CHARS,
+        }
+        if ref is not None:
+            request["ref"] = ref
+        result = await execute_tool(discord_user_id, "github_read_file", request, session)
+        if not isinstance(result, dict):
+            raise RuntimeError("GitHub mengembalikan hasil pembacaan dengan format tidak valid.")
+        content = result.get("content")
+        returned_offset = result.get("offset")
+        total_chars = result.get("total_chars")
+        next_offset = result.get("next_offset")
+        sha = result.get("sha")
+        complete = result.get("complete")
+        if not isinstance(content, str):
+            raise RuntimeError("GitHub tidak mengembalikan konten teks untuk potongan file.")
+        if isinstance(returned_offset, bool) or returned_offset != offset:
+            raise RuntimeError("Offset respons GitHub tidak cocok; pembacaan dihentikan agar tidak ada bagian terlewat.")
+        if isinstance(total_chars, bool) or not isinstance(total_chars, int) or total_chars < 0:
+            raise RuntimeError("Ukuran total file dari GitHub tidak valid.")
+        if not isinstance(sha, str) or not sha:
+            raise RuntimeError("GitHub tidak mengembalikan blob SHA untuk verifikasi konsistensi.")
+        if expected_sha is None:
+            expected_sha = sha
+            expected_total = total_chars
+            first_result = dict(result)
+        elif sha != expected_sha or total_chars != expected_total:
+            raise RuntimeError("File GitHub berubah saat sedang dibaca; hasil parsial tidak akan dianggap lengkap.")
+        if len(content) == 0 and not complete:
+            raise RuntimeError("GitHub mengembalikan potongan kosong sebelum akhir file.")
+        chunks.append(content)
+        chunk_count += 1
+        read_chars = sum(len(part) for part in chunks)
+        if progress_callback is not None:
+            await progress_callback({
+                "repository": repository,
+                "path": path,
+                "chunk": chunk_count,
+                "read_chars": read_chars,
+                "total_chars": total_chars,
+                "complete": complete is True,
+            })
+        if complete is True:
+            if next_offset is not None:
+                raise RuntimeError("GitHub menandai file selesai tetapi masih mengirim next_offset.")
+            if offset + len(content) != total_chars:
+                raise RuntimeError("Panjang konten akhir tidak cocok dengan total_chars; file belum terverifikasi lengkap.")
+            final = first_result or {}
+            final.update({
+                "content": "".join(chunks),
+                "offset": start_offset,
+                "next_offset": None,
+                "complete": True,
+                "truncated": False,
+                "chunks_read": chunk_count,
+                "total_chars": total_chars,
+                "sha": expected_sha,
+            })
+            return final
+        if complete is not False:
+            raise RuntimeError("Flag complete dari GitHub tidak valid.")
+        if isinstance(next_offset, bool) or not isinstance(next_offset, int):
+            raise RuntimeError("GitHub tidak memberikan next_offset untuk file yang belum lengkap.")
+        if next_offset <= offset or next_offset > total_chars:
+            raise RuntimeError("next_offset GitHub tidak maju atau melewati ukuran file.")
+        if offset + len(content) != next_offset:
+            raise RuntimeError("Panjang potongan tidak cocok dengan next_offset; ada risiko bagian file terlewat.")
+        offset = next_offset
+
+    raise RuntimeError(f"Pembacaan GitHub melewati batas aman {MAX_CHUNKS} potongan; file tidak dinyatakan lengkap.")
+
+
+# Only these GitHub functions are exposed during a forced read-recovery pass.
+# This prevents a required tool call from selecting a mutation or unrelated action.
+GITHUB_READ_RECOVERY_TOOLS = frozenset({
+    "github_list_repositories",
+    "github_get_repository_tree",
+    "github_list_directory",
+    "github_read_file",
+})
+
+
+def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
+    """Identify positive GitHub read intent and only the files positively requested."""
+    import re
+
+    text = request_text if isinstance(request_text, str) else str(request_text or "")
+    # Remove explicitly negated clauses before intent/path extraction. This matters
+    # when a user says "read A.md, but do not read B.md" in the same request.
+    positive_text = re.sub(
+        r"\b(?:jangan|tidak|dilarang|do not|don't|never)\b.*?(?=,|[.;\n]|\b(?:tapi|tetapi|but|however|melainkan)\b|$)",
+        " ",
+        text,
+        flags=re.I,
+    )
+    repository_path_mentioned = bool(re.search(
+        r"\b[A-Za-z0-9_.-]*[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*[A-Za-z][A-Za-z0-9_.-]*\b",
+        positive_text,
+    ))
+    has_github_target = bool(re.search(
+        r"\b(github|repo|repository|branch)\b|master[\s_-]*memory",
+        positive_text,
+        re.I,
+    )) or repository_path_mentioned
+    has_content_target = bool(re.search(
+        r"\b(repo|repository|file|berkas|isi|content|source|kode)\b|master[\s_-]*memory|[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
+        positive_text,
+        re.I,
+    )) or repository_path_mentioned
+    has_read_action = bool(re.search(
+        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load|cek|periksa|lihat|open|fetch|ambil|akses|retrieve|summarize|summarise|ringkas|rangkum|review)\b",
+        positive_text,
+        re.I,
+    ))
+    read_intent = has_github_target and has_content_target and has_read_action
+    requested_files = {
+        match.group(0).replace("\\", "/").strip("/").casefold()
+        for match in re.finditer(
+            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
+            positive_text,
+            re.I,
+        )
+    }
+    return read_intent, requested_files
+
+
+def github_requested_file_matches(requested_path: str, actual_path: str) -> bool:
+    """Match a requested basename or repository-relative suffix to an actual file path."""
+    import os
+
+    requested = str(requested_path or "").replace("\\", "/").strip("/").casefold()
+    actual = str(actual_path or "").replace("\\", "/").strip("/").casefold()
+    if not requested or not actual:
+        return False
+    if "/" in requested:
+        return actual == requested or actual.endswith("/" + requested)
+    return os.path.basename(actual) == requested
+
+
+def select_github_read_recovery_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return a minimal read-only catalog for deterministic tool-call recovery."""
+    return [
+        tool for tool in tools
+        if isinstance(tool, dict) and tool.get("name") in GITHUB_READ_RECOVERY_TOOLS
+    ]

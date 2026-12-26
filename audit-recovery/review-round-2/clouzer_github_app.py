@@ -535,8 +535,8 @@ def _base_github_tools() -> list[dict[str, Any]]:
          "description": "List branch pada repository yang diizinkan.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201)}, "required": ["repository"]}},
         {"type": "function", "name": "github_read_file",
-         "description": "Baca isi file GitHub secara lengkap per potongan. Setelah tree/list, WAJIB panggil tool ini untuk membaca konten. Gunakan offset dari next_offset sampai selesai; jangan menyimpulkan isi file dari metadata. Mengembalikan blob SHA untuk update yang aman.",
-         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100), "offset": {"type": "integer", "minimum": 0, "maximum": 20971520}, "max_chars": {"type": "integer", "minimum": 1000, "maximum": 12000}}, "required": ["repository", "path"]}},
+         "description": "Baca isi file GitHub. Orkestrator Clouzer akan mengambil semua potongan secara otomatis, mengikuti next_offset secara internal, lalu memverifikasi offset, blob SHA, total karakter, dan complete=true sebelum hasil dianggap lengkap. Jangan mengarang status selesai dari metadata. Mengembalikan blob SHA untuk update yang aman.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100), "offset": {"type": "integer", "minimum": 0, "maximum": 20971520}, "max_chars": {"type": "integer", "minimum": 1000, "maximum": 300000}}, "required": ["repository", "path"]}},
         {"type": "function", "name": "github_create_branch",
          "description": "Buat branch kerja dari base_branch. Jangan menulis langsung ke branch produksi.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "branch": text_arg("Nama branch baru.", 200), "base_branch": text_arg("Branch sumber.", 100)}, "required": ["repository", "branch", "base_branch"]}},
@@ -682,7 +682,7 @@ async def execute_github_tool(
     async with request_method(url, headers={**headers, **({"Content-Type": "application/json"} if payload is not None else {})},
                               json=payload, timeout=timeout, allow_redirects=False) as response:
         response_limit = (MAX_FILE_BYTES * 2) if tool_name == "github_read_file" else MAX_RESPONSE_BYTES
-        raw = await response.content.read(response_limit + 1)
+        raw = await response.read() if tool_name == "github_read_file" else await response.content.read(response_limit + 1)
         if len(raw) > response_limit:
             raise RuntimeError("Respons GitHub melewati batas ukuran yang didukung API.")
         expected = {200} if method == "GET" or tool_name == "github_update_file" else {201}
@@ -741,7 +741,7 @@ async def execute_github_tool(
                 raise RuntimeError("GitHub tidak memberikan blob SHA untuk membaca file besar.")
             async with session.get(base + "/git/blobs/" + blob_sha, headers=headers,
                                    timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as blob_response:
-                blob_raw = await blob_response.content.read(MAX_FILE_BYTES * 2 + 1)
+                blob_raw = await blob_response.read()
                 if len(blob_raw) > MAX_FILE_BYTES * 2:
                     raise RuntimeError("Blob GitHub terlalu besar untuk diproses dalam satu sesi.")
                 if blob_response.status != 200:
@@ -760,8 +760,8 @@ async def execute_github_tool(
         max_chars = arguments.get("max_chars", 12000)
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset > len(decoded):
             raise ValueError("Offset pembacaan file tidak valid.")
-        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 1000 <= max_chars <= 12000:
-            raise ValueError("Ukuran potongan file harus 1.000–12.000 karakter.")
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 1000 <= max_chars <= 300000:
+            raise ValueError("Ukuran potongan file harus 1.000–300.000 karakter.")
         end_offset = min(len(decoded), offset + max_chars)
         return {"repository": arguments["repository"], "path": arguments["path"],
                 "content": decoded[offset:end_offset], "sha": data.get("sha"),

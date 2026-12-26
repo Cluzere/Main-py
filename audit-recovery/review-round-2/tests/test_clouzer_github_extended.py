@@ -1,3 +1,4 @@
+import ast
 import json
 import sys
 import unittest
@@ -21,6 +22,20 @@ class FakeResponse:
         self.status = status
         self.headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "TEST-REQ"}
         self.content = FakeContent(raw if raw is not None else json.dumps(payload or {}).encode())
+    async def read(self):
+        return self.content.raw
+
+
+class PartialBodyResponse(FakeResponse):
+    """Simulate a streaming body where content.read(n) returns only an early chunk."""
+    def __init__(self, raw):
+        super().__init__(raw=raw)
+        self.full_raw = raw
+        self.content = FakeContent(raw[:8192])
+        self.read_called = False
+    async def read(self):
+        self.read_called = True
+        return self.full_raw
 
 
 class FakeContext:
@@ -279,6 +294,64 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(session.url.endswith("/actions/jobs/321/logs"))
 
 
+    async def test_github_read_file_consumes_complete_http_body_before_json_parse(self):
+        import base64
+        file_content = ("MASTER MEMORY CONTENT LINE\\n" * 3000).encode("utf-8")
+        contents_payload = {
+            "type": "file",
+            "encoding": "base64",
+            "content": base64.b64encode(file_content).decode("ascii"),
+            "sha": "d" * 40,
+        }
+        raw = json.dumps(contents_payload).encode("utf-8")
+        response = PartialBodyResponse(raw)
+        session = FakeSession(response)
+        with (
+            patch.object(app, "_installation_token", new=AsyncMock(return_value="token")),
+            patch.object(app, "_headers", return_value={}),
+        ):
+            result = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory",
+                 "path": "MASTER_MEMORY_PLUGIN.md", "ref": "main", "max_chars": 12000},
+                session,
+            )
+        self.assertTrue(response.read_called)
+        self.assertEqual(result["total_chars"], len(file_content.decode("utf-8")))
+        self.assertEqual(result["content"], file_content.decode("utf-8")[:12000])
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["next_offset"], 12000)
+
+    async def test_github_read_file_blob_fallback_consumes_complete_http_body(self):
+        import base64
+        file_content = ("BLOB MASTER MEMORY CONTENT\\n" * 3000).encode("utf-8")
+        file_response = FakeResponse(payload={
+            "type": "file", "encoding": "none", "content": "",
+            "sha": "e" * 40,
+        })
+        blob_payload = {
+            "encoding": "base64",
+            "content": base64.b64encode(file_content).decode("ascii"),
+        }
+        blob_response = PartialBodyResponse(json.dumps(blob_payload).encode("utf-8"))
+        class SequencedSession:
+            def __init__(self): self.responses = [file_response, blob_response]
+            def get(self, url, **kwargs): return FakeContext(self.responses.pop(0))
+        session = SequencedSession()
+        with (
+            patch.object(app, "_installation_token", new=AsyncMock(return_value="token")),
+            patch.object(app, "_headers", return_value={}),
+        ):
+            result = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory",
+                 "path": "MEMORY_MASTER.md", "ref": "main", "max_chars": 12000},
+                session,
+            )
+        self.assertTrue(blob_response.read_called)
+        self.assertEqual(result["total_chars"], len(file_content.decode("utf-8")))
+        self.assertEqual(result["content"], file_content.decode("utf-8")[:12000])
+
     async def test_large_master_memory_file_is_read_in_complete_chunks(self):
         import base64
         content = ("MASTER MEMORY LINE\\n" * 16000).encode("utf-8")
@@ -319,28 +392,121 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         end = source.index("                unsupported_calls = ", start)
         block = source[start:end]
         self.assertIn("while pending_github_calls", block)
-        self.assertIn("github_round < 8", block)
-        self.assertIn("github_total_calls < 48", block)
+        self.assertIn("github_round < 64", block)
+        self.assertIn("github_total_calls < 320", block)
+        self.assertIn("github_total_calls < 320", block)
         self.assertIn("allow_tools=True", block)
         self.assertIn("additional_tools=turn_plugin_tools", block)
         self.assertIn("extra_input=github_history", block)
         self.assertIn("next_offset", source[source.index("STATUS INTEGRASI GITHUB"):start])
 
+    def test_github_read_orchestration_scopes_requested_files_to_latest_user_turn(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        self.assertIn("github_read_request_metadata(", source)
+        self.assertIn("latest_user_message = next(", source)
+        self.assertIn("for message in reversed(payload_messages)", source)
+        self.assertIn('message.get("role") == "user"', source)
+        self.assertIn('github_user_request_text = str(latest_user_message.get("content") or "")', source)
+        self.assertIn("requested_file_paths", source)
+
+    def test_github_routing_state_is_initialized_before_pptx_fast_path(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        init_at = source.index("turn_plugin_tools = []")
+        pptx_at = source.index("if pptx_visual_followup and existing_pptx_bytes:")
+        self.assertLess(init_at, pptx_at)
+
+    def test_runtime_recovers_when_model_skips_github_tool_calls(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        self.assertIn("select_github_read_recovery_tools(turn_plugin_tools)", source)
+        self.assertIn("if github_read_intent and turn_plugin_tools and not github_calls:", source)
+        self.assertIn('"/" in requested_path for requested_path in requested_file_paths', source)
+        self.assertIn('else "required"', source)
+        self.assertIn('{"type": "function", "name": "github_read_file"}', source)
+        self.assertIn("plugin_tools_only=True", source)
+        self.assertIn('tool_choice="auto"', source)
+        self.assertIn("GITHUB-READ-ROUTING", source)
+        self.assertIn("if github_read_intent and not turn_plugin_tools:", source)
+        self.assertIn("if not requested_file_paths and not github_read_completed_paths:", source)
+        self.assertIn("Rangkuman ditahan agar tidak mengarang isi file.", source)
+        self.assertIn("status_reasons = {", source)
+
     def test_runtime_can_force_github_read_file_after_discovery(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
         self.assertIn("tool_choice: str | dict | None = None", source)
-        self.assertIn('"tool_choice": (tool_choice if tool_choice is not None else "auto") if allow_tools else "none"', source)
+        self.assertIn("plugin_tools_only: bool = False", source)
+        self.assertIn('"tools": list(additional_tools or []) if plugin_tools_only', source)
+        self.assertIn('"required" if plugin_tools_only else "auto"', source)
         self.assertIn('{"type": "function", "name": "github_read_file"}', source)
-        self.assertIn("requested_file_basenames - github_read_completed_paths", source)
+        self.assertIn("github_requested_file_matches(requested_path, actual_path)", source)
+        self.assertIn("explicit_requested_paths", source)
+        self.assertIn("github_discovery_seen or explicit_requested_paths", source)
         self.assertIn('result.get("complete") is True', source)
+
+
+    def test_responses_impl_accepts_plugin_tools_only_forwarded_by_wrapper(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        methods = {
+            node.name: node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        wrapper = methods["run_responses_ai"]
+        implementation = methods["_run_responses_ai_impl"]
+        implementation_parameters = {
+            arg.arg for arg in implementation.args.args + implementation.args.kwonlyargs
+        }
+        self.assertIn("plugin_tools_only", implementation_parameters)
+        self.assertTrue(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_run_responses_ai_impl"
+            and any(keyword.arg == "plugin_tools_only" for keyword in node.keywords)
+            for node in ast.walk(wrapper)
+        ))
+        self.assertTrue(any(
+            isinstance(node, ast.Name)
+            and node.id == "plugin_tools_only"
+            and isinstance(node.ctx, ast.Load)
+            for node in ast.walk(implementation)
+        ))
 
     async def test_github_read_file_schema_exposes_chunk_controls(self):
         tool = next(x for x in app._base_github_tools() if x["name"] == "github_read_file")
         props = tool["parameters"]["properties"]
         self.assertIn("offset", props)
         self.assertIn("max_chars", props)
+        self.assertEqual(props["max_chars"]["maximum"], 300000)
         self.assertIn("next_offset", tool["description"])
+
+    async def test_read_file_accepts_automatic_300k_chunk_size(self):
+        import base64
+        content = ("x" * 150000).encode("utf-8")
+        payload = {
+            "type": "file",
+            "encoding": "base64",
+            "content": base64.b64encode(content).decode("ascii"),
+            "sha": "d" * 40,
+        }
+        session = FakeSession(FakeResponse(payload=payload))
+        with (
+            patch.object(app, "_installation_token", new=AsyncMock(return_value="token")),
+            patch.object(app, "_headers", return_value={}),
+        ):
+            result = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory", "path": "MASTER_MEMORY_CLASHER_AI.md",
+                 "ref": "main", "max_chars": 300000},
+                session,
+            )
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["content"], content.decode("utf-8"))
+        self.assertIsNone(result["next_offset"])
 
 
 if __name__ == "__main__":

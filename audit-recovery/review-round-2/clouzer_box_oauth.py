@@ -23,6 +23,7 @@ from urllib.parse import urlencode
 
 import aiohttp
 from aiohttp import web
+from clouzer_clipboard import register_clipboard_routes
 
 log = logging.getLogger("clouzer.box_oauth")
 
@@ -176,6 +177,7 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         raise RuntimeError("BOX_REDIRECT_URI must be the exact HTTPS callback URL ending in /callback.")
 
     app = web.Application(client_max_size=16 * 1024)
+    register_clipboard_routes(app)
     app["http"] = aiohttp.ClientSession()
     app.on_cleanup.append(_close_http_session)
     app.router.add_get("/health", _health)
