@@ -140,6 +140,14 @@ def detect_requested_file_format(prompt: str) -> str | None:
                 match = pattern.search(segment)
                 if not match or match.start() < action.end():
                     continue
+                if fmt == "md" and not re.search(
+                    r"\b(?:file|dokumen|berkas|lampiran|attachment|simpan|ekspor|export|unduh|download)\b",
+                    segment,
+                    re.I,
+                ):
+                    # Markdown is also a chat formatting convention; only create
+                    # an attachment when the user explicitly asks for a file/artifact.
+                    continue
                 between = segment[action.end():match.start()]
                 # A filename mentioned as an input/source is not an output format.
                 if re.search(r"\b(?:dari|from|berdasarkan|sumber|source)\b", between, re.I):
