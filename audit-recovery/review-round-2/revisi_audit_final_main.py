@@ -2170,6 +2170,7 @@ class AIResponseView(discord.ui.View):
                     pending_github_calls = list(github_calls)
                     github_round = 0
                     github_total_calls = 0
+                    github_read_context_chars = 0
                     while pending_github_calls and github_round < 64 and github_total_calls < 320:
                         github_round += 1
                         round_outputs = []
@@ -2221,6 +2222,13 @@ class AIResponseView(discord.ui.View):
                                         progress_callback=_regen_read_progress,
                                     )
                                     read_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
+                                    read_chars = len(result.get("content") or "")
+                                    if github_read_context_chars + read_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Konten GitHub pada Regenerate melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter; file ini tidak diteruskan ke model."
+                                        )
+                                    github_read_context_chars += read_chars
                                     if result.get("complete") is True:
                                         github_read_completed_paths.add(read_path)
                                 else:
