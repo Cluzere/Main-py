@@ -571,6 +571,9 @@ def _base_github_tools() -> list[dict[str, Any]]:
     def text_arg(description: str, maximum: int = 500) -> dict[str, Any]:
         return {"type": "string", "minLength": 1, "maxLength": maximum, "description": description}
     return [
+        {"type": "function", "name": "github_get_user_login",
+         "description": "Return the GitHub account login bound to this Discord user's GitHub App installation.",
+         "parameters": {"type": "object", "properties": {}, "required": []}},
         {"type": "function", "name": "github_list_repositories",
          "description": "List repository yang dipilih untuk instalasi GitHub App Clouzer.",
          "parameters": {"type": "object", "properties": {"page": {"type": "integer", "minimum": 1, "maximum": 10}}, "required": []}},
@@ -604,6 +607,12 @@ async def execute_github_tool(
     discord_user_id: int, tool_name: str, arguments: dict[str, Any], session: aiohttp.ClientSession
 ) -> dict[str, Any]:
     from clouzer_github_extended import is_extended_github_tool, execute_extended_github_tool
+    if tool_name == "github_get_user_login":
+        info = await github_installation_info(discord_user_id)
+        if not info or not info.get("account_login"):
+            raise RuntimeError("GitHub belum terhubung untuk akun Discord ini.")
+        return {"login": str(info["account_login"]), "account_type": info.get("account_type"),
+                "account_id": info.get("account_id")}
     if is_extended_github_tool(tool_name):
         return await execute_extended_github_tool(discord_user_id, tool_name, arguments, session)
     read_args = {
