@@ -141,7 +141,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         payload = {
             "type": "file",
             "encoding": "base64",
-            "content": base64.b64encode(b"abcdef").decode("ascii"),
+            "content": base64.b64encode(b"a" * 1500).decode("ascii"),
             "sha": "a" * 40,
         }
 
@@ -163,15 +163,15 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
 
         session = FakeSession()
         args = {"repository": "owner/repo", "path": "README.md", "ref": "main",
-                "offset": 0, "max_chars": 3}
+                "offset": 0, "max_chars": 1000}
         with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
             first = await app.execute_github_tool(12345, "github_read_file", args, session)
             second = await app.execute_github_tool(
-                12345, "github_read_file", {**args, "offset": 3}, session
+                12345, "github_read_file", {**args, "offset": 1000}, session
             )
-        self.assertEqual(first["content"], "abc")
+        self.assertEqual(first["content"], "a" * 1000)
         self.assertFalse(first["cache_hit"])
-        self.assertEqual(second["content"], "def")
+        self.assertEqual(second["content"], "a" * 500)
         self.assertTrue(second["cache_hit"])
         self.assertEqual(first["sha"], second["sha"])
         self.assertEqual(session.get_count, 2)
