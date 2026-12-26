@@ -2169,10 +2169,12 @@ class AIResponseView(discord.ui.View):
                     github_history = list(activity_history)
                     pending_github_calls = list(github_calls)
                     github_round = 0
-                    while pending_github_calls and github_round < 32:
+                    github_total_calls = 0
+                    while pending_github_calls and github_round < 64 and github_total_calls < 320:
                         github_round += 1
                         round_outputs = []
                         for github_call in pending_github_calls:
+                            github_total_calls += 1
                             call_id = github_call.get("call_id")
                             github_args = {}
                             try:
