@@ -73,6 +73,14 @@ class ClipboardStore:
         return len(self._items), self._total_chars
 
 
+_CLIPBOARD_STORE = ClipboardStore()
+
+
+def create_clipboard_payload(payload: str) -> str:
+    """Create a bounded temporary payload used by the Discord copy button."""
+    return _CLIPBOARD_STORE.put(payload)
+
+
 def clipboard_public_base_url() -> str:
     """Resolve the existing Wispbyte HTTPS hostname; no second hosting service is used."""
     candidates = [
@@ -151,7 +159,7 @@ async def _clipboard_copied(request: web.Request) -> web.Response:
 
 
 def register_clipboard_routes(app: web.Application) -> None:
-    app["clipboard_store"] = ClipboardStore()
+    app["clipboard_store"] = _CLIPBOARD_STORE
     app.router.add_get("/clipboard/{token}", _clipboard_page)
     app.router.add_get("/clipboard/{token}/content", _clipboard_content)
     app.router.add_post("/clipboard/{token}/copied", _clipboard_copied)
