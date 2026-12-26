@@ -6,7 +6,7 @@ from typing import Any, Awaitable, Callable
 
 CHUNK_CHARS = 32_000
 MAX_CHUNKS = 16
-MAX_READ_CHARS = 480_000
+MAX_READ_CHARS = 450_000
 
 
 async def read_complete_github_file(
