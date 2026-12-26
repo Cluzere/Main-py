@@ -5,11 +5,14 @@ on:
     branches:
       - audit-recovery-gpt-2026-11-23
       - audit-7z-diagnostics-fix
+      - fix/github-read-generation-routing-2026-12-27
     paths:
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/clouzer_workload.py"
       - "audit-recovery/review-round-2/test_*.py"
       - "audit-recovery/review-round-2/clouzer_file_creation.py"
+      - "audit-recovery/review-round-2/clouzer_github_app.py"
+      - "audit-recovery/review-round-2/clouzer_github_read.py"
       - ".github/workflows/audit-candidate-check.yml"
       - "tests/test_audit_candidate_*.py"
       - "audit-recovery/review-round-2/test_*.py"
