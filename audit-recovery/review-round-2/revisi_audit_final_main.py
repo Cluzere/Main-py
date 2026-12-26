@@ -32,6 +32,7 @@ if _SCRIPT_MODULE_DIR not in sys.path:
 from clouzer_workload import WorkloadManager, WorkloadQueueFull
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
 from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
+from clouzer_github_read import read_complete_github_file
 from clouzer_file_creation import (
     detect_requested_file_format,
     create_document_file,
@@ -6203,9 +6204,32 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             "Pengguna tidak menyetujui tindakan ini atau permintaan izin kedaluwarsa. "
                                             "Tidak ada perubahan GitHub yang dijalankan."
                                         )
-                                result = await execute_github_tool(
-                                    user.id, github_call["name"], github_args, self.http_session
-                                )
+                                if github_call["name"] == "github_read_file":
+                                    async def _github_read_progress(progress):
+                                        total = max(1, int(progress.get("total_chars") or 1))
+                                        done = min(total, int(progress.get("read_chars") or 0))
+                                        percent = min(100, int(done * 100 / total))
+                                        await edit_turn_status_message(
+                                            status_msg,
+                                            stage="github_file_read_chunk",
+                                            content=(
+                                                "🐙 *Membaca isi GitHub: "
+                                                + str(progress.get("path") or github_args.get("path") or "file")
+                                                + " — potongan " + str(progress.get("chunk") or 1)
+                                                + ", " + str(percent) + "%...*"
+                                            ),
+                                        )
+                                    result = await read_complete_github_file(
+                                        execute_github_tool,
+                                        user.id,
+                                        github_args,
+                                        self.http_session,
+                                        progress_callback=_github_read_progress,
+                                    )
+                                else:
+                                    result = await execute_github_tool(
+                                        user.id, github_call["name"], github_args, self.http_session
+                                    )
                                 if github_call["name"] in {"github_get_repository_tree", "github_list_directory"}:
                                     github_discovery_seen = True
                                 if github_call["name"] == "github_read_file":
@@ -6247,7 +6271,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     {
                                         "type": "function_call_output",
                                         "call_id": call_id,
-                                        "output": result_text[:30000],
+                                        "output": result_text[:500000] if github_call.get("name") == "github_read_file" else result_text[:30000],
                                     },
                                 ])
                         github_history.extend(round_outputs)
