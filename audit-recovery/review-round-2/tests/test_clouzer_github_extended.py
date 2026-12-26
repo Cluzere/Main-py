@@ -407,7 +407,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("for message in reversed(payload_messages)", source)
         self.assertIn('message.get("role") == "user"', source)
         self.assertIn('github_user_request_text = str(latest_user_message.get("content") or "")', source)
-        self.assertIn("requested_file_basenames", source)
+        self.assertIn("requested_file_paths", source)
 
     def test_runtime_recovers_when_model_skips_github_tool_calls(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
@@ -427,7 +427,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"tools": list(additional_tools or []) if plugin_tools_only', source)
         self.assertIn('"required" if plugin_tools_only else "auto"', source)
         self.assertIn('{"type": "function", "name": "github_read_file"}', source)
-        self.assertIn("requested_file_basenames - github_read_completed_paths", source)
+        self.assertIn("github_requested_file_matches(requested_path, actual_path)", source)
         self.assertIn('result.get("complete") is True', source)
 
 
