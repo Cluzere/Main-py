@@ -6102,7 +6102,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     # Keep the model/tool exchange alive until the model has no more GitHub
                     # calls. Force github_read_file after discovery when the user asked for
                     # content, and force further chunks until complete=true.
-                    while pending_github_calls and github_round < 8 and github_total_calls < 48:
+                    while pending_github_calls and github_round < 64 and github_total_calls < 320:
                         github_round += 1
                         round_outputs = []
                         for github_index, github_call in enumerate(pending_github_calls, 1):
@@ -6119,7 +6119,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 stage="github_tool_started",
                                 content=github_tool_progress_text(
                                     github_call.get("name"), progress_args,
-                                    github_total_calls, min(48, github_total_calls + len(pending_github_calls) - github_index)
+                                    github_total_calls, min(320, github_total_calls + len(pending_github_calls) - github_index)
                                 ),
                             )
                             try:
