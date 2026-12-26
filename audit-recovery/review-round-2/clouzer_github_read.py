@@ -32,6 +32,8 @@ async def read_complete_github_file(
     start_offset = arguments.get("offset", 0)
     if isinstance(start_offset, bool) or not isinstance(start_offset, int) or start_offset < 0:
         raise ValueError("Offset awal pembacaan GitHub tidak valid.")
+    if start_offset != 0:
+        raise ValueError("Pembacaan file lengkap harus dimulai dari offset 0; pagination dikelola internal.")
 
     ref = arguments.get("ref")
     offset = start_offset
