@@ -51,6 +51,7 @@ from clouzer_file_creation import (
     embed_pptx_visuals,
 )
 from clouzer_box_oauth import start_box_oauth_server, box_api_request
+from clouzer_clipboard import create_clipboard_payload, clipboard_public_url
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools, request_github_approval
 from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call, is_plugin_enabled
@@ -2326,7 +2327,7 @@ class AIResponseView(discord.ui.View):
 
     @discord.ui.button(label="\U0001f4cb Salin Teks", style=discord.ButtonStyle.secondary, custom_id="ai_copy_text")
     async def copy_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        """Tampilkan salinan jawaban secara ephemeral agar pengguna dapat menyalinnya."""
+        """Open a short-lived, single-use clipboard page hosted by the existing Wispbyte listener."""
         state = await self._authorize(interaction)
         if state is None:
             return
@@ -2341,17 +2342,26 @@ class AIResponseView(discord.ui.View):
         if not safe_content:
             await reply_ephemeral(interaction, "⚠️ Tidak ada teks jawaban yang bisa disalin dari pesan ini.")
             return
-
-        chunks = split_discord_chunks(safe_content, limit=DISCORD_MSG_CHUNK_LIMIT)
         try:
-            # Semua bagian dikirim ephemeral: tidak memenuhi channel dan tidak membuka DM.
-            await interaction.response.defer(ephemeral=True)
-            for index, chunk in enumerate(chunks, start=1):
-                heading = f"📋 **Salinan teks ({index}/{len(chunks)})**\n\n" if len(chunks) > 1 else "📋 **Salinan teks:**\n\n"
-                await interaction.followup.send(f"{heading}{chunk}", ephemeral=True)
+            token = create_clipboard_payload(safe_content)
+            url = clipboard_public_url(token)
+            view = discord.ui.View(timeout=300)
+            view.add_item(discord.ui.Button(
+                label="Buka Clipboard",
+                style=discord.ButtonStyle.link,
+                url=url,
+                emoji="📋",
+            ))
+            await interaction.response.send_message(
+                "📋 **Teks siap disalin.** Buka halaman ini lalu tekan **Salin Semua**. "
+                "Data sementara akan dihapus otomatis setelah penyalinan berhasil, "
+                "atau kedaluwarsa dalam 5 menit.",
+                view=view,
+                ephemeral=True,
+            )
         except Exception:
-            logging.exception("Gagal menampilkan salinan teks secara ephemeral")
-            await reply_ephemeral(interaction, "⚠️ Gagal menampilkan salinan teks. Coba tekan tombolnya lagi.")
+            logging.exception("Gagal membuat sesi clipboard sementara")
+            await reply_ephemeral(interaction, "⚠️ Halaman clipboard belum tersedia. Coba lagi nanti.")
 
     @discord.ui.button(label="\U0001f4cb Kirim Teks via DM", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
     async def dm_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
