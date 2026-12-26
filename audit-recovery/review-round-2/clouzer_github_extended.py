@@ -129,6 +129,10 @@ OPS: dict[str, tuple] = {
 
     "github_fetch": ({"contents":"read"}, "GET", "/__safe_fetch__", ("url",), ("max_bytes",), ()),
     "github_download_user_content": ({"contents":"read"}, "GET", "/__safe_download__", ("url",), ("max_bytes",), ()),
+
+    "github_list_repositories_by_installation": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("per_page","page"), ()),
+    "github_search_installed_repositories_v2": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("query","limit","page","owner_prefix","include_archived"), ()),
+    "github_search_installed_repositories_streaming": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("query","limit","next_token"), ()),
 }
 
 WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET"}
@@ -233,6 +237,52 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         token_permissions["workflows"] = "write"
     token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
     headers=_headers(token)
+    if name in {"github_list_repositories_by_installation","github_search_installed_repositories_v2",
+                "github_search_installed_repositories_streaming"}:
+        page = args.get("page",1)
+        limit = args.get("limit",args.get("per_page",100))
+        if name == "github_search_installed_repositories_streaming" and args.get("next_token"):
+            try: page = int(args["next_token"])
+            except (TypeError,ValueError): raise ValueError("next_token repository tidak valid.")
+        if isinstance(page,bool) or not isinstance(page,int) or page < 1:
+            raise ValueError("page repository harus integer positif.")
+        if isinstance(limit,bool) or not isinstance(limit,int) or not 1 <= limit <= 100:
+            raise ValueError("limit repository harus integer 1–100.")
+        matches=[]
+        scanned=0
+        max_pages=10 if name != "github_list_repositories_by_installation" else 1
+        for page_index in range(page,page+max_pages):
+            list_url=API+f"/installation/repositories?per_page=100&page={page_index}"
+            async with session.get(list_url,headers=headers,timeout=aiohttp.ClientTimeout(total=25),
+                                   allow_redirects=False) as response:
+                raw=await response.content.read(MAX_RESPONSE_BYTES+1)
+                if len(raw)>MAX_RESPONSE_BYTES:
+                    raise RuntimeError("Daftar repository instalasi melewati batas respons.")
+                if response.status!=200:
+                    raise RuntimeError(f"GitHub gagal membaca repository instalasi (HTTP {response.status}; request_id={_github_request_id(response)}).")
+                data=_parse_github_json(raw,response,name)
+            if not isinstance(data,dict) or not isinstance(data.get("repositories"),list):
+                raise RuntimeError("GitHub mengembalikan daftar repository dengan schema tidak valid.")
+            items=data["repositories"]
+            scanned += len(items)
+            for item in items:
+                if not isinstance(item,dict): continue
+                full_name=str(item.get("full_name") or "")
+                owner=str((item.get("owner") or {}).get("login") or "")
+                query=str(args.get("query") or "").casefold()
+                owner_prefix=str(args.get("owner_prefix") or "").casefold()
+                haystack=(full_name+" "+str(item.get("description") or "")+" "+owner).casefold()
+                if query and query not in haystack: continue
+                if owner_prefix and not owner.casefold().startswith(owner_prefix): continue
+                if args.get("include_archived") is False and item.get("archived") is True: continue
+                matches.append({"full_name":full_name,"name":item.get("name"),"private":item.get("private"),
+                                "default_branch":item.get("default_branch"),"description":item.get("description"),
+                                "owner":owner,"archived":item.get("archived")})
+                if len(matches)>=limit: break
+            if len(matches)>=limit or len(items)<100: break
+        return {"repositories":matches[:limit],"count":len(matches[:limit]),"scanned":scanned,
+                "next_token":str(page+1) if scanned >= 100 and name == "github_search_installed_repositories_streaming" else None,
+                "page":page}
     if name in {"github_fetch","github_download_user_content"}:
         parsed = urlsplit(str(args["url"]))
         allowed_hosts = (
