@@ -119,7 +119,6 @@ OPS: dict[str, tuple] = {
 
     "github_get_users_recent_prs_in_repo": ({"pull_requests":"read"}, "GET", "/pulls", ("repository",), ("state","sort","direction","per_page","page"), ()),
     "github_list_user_orgs": ({"metadata":"read"}, "GET", "/users/{username}/orgs", ("username",), ("per_page","page"), ()),
-    "github_list_user_org_memberships": ({"metadata":"read"}, "GET", "/users/{username}/orgs", ("username",), ("per_page","page"), ()),
     "github_list_installations": ({"metadata":"read"}, "GET", "/app/installations", (), ("per_page","page"), ()),
     "github_list_installed_accounts": ({"metadata":"read"}, "GET", "/app/installations", (), ("per_page","page"), ()),
 
