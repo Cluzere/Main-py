@@ -117,7 +117,7 @@ def detect_requested_file_format(prompt: str) -> str | None:
         r"\b(?:bisa|dapat|mampu|sudah|udah)\b", low
     ))
     clauses = re.split(
-        r"[.!?;\n]+|\b(?:tapi|tetapi|namun|melainkan|but|however)\b|,"
+        r"[!?;\n]+|\.(?=\s|$)|\b(?:tapi|tetapi|namun|melainkan|but|however)\b|,"
         r"\s*(?=(?:jangan|jgn|tidak|bukan|dilarang|tanpa|hindari|never|do not|don't|"
         r"membuatkan|membuat|buatkan|bikinkan|bikin|buat|menyusun|menyusun|susun|menghasilkan|hasilkan|jadikan|simpan|mengekspor|ekspor|export|generate|create)\b)",
         value,
