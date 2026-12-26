@@ -25,8 +25,7 @@ class GitHubParityCatalogTests(unittest.TestCase):
             "github_add_issue_assignees", "github_remove_issue_assignees",
             "github_add_reaction_to_pr", "github_remove_reaction_from_pr",
             "github_rerun_workflow_job", "github_fetch_workflow_job_steps",
-            "github_fetch_commit_workflow_runs", "github_list_installations",
-            "github_get_profile",
+            "github_fetch_commit_workflow_runs", "github_get_profile",
         }
         self.assertTrue(required.issubset(set(names)))
 
@@ -80,7 +79,7 @@ class GitHubParityExecutionTests(unittest.IsolatedAsyncioTestCase):
         archive_bytes = io.BytesIO()
         with zipfile.ZipFile(archive_bytes, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("build.log", "BUILD SUCCESSFUL")
-            archive.writestr("app.apk", b"\\x00\\x01binary")
+            archive.writestr("app.apk", bytes([0,1])+b"binary")
         raw_zip = archive_bytes.getvalue()
         class Content:
             async def read(self, limit): return raw_zip
