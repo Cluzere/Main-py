@@ -1,7 +1,7 @@
 # Clouzer GitHub Plugin — Parity Audit
 
 **Reference inventory:** 89 GitHub operations exposed by the ChatGPT GitHub connector in this audit session.  
-**Clouzer catalog:** 109 unique operations after this branch's changes (101 extended workspace operations + 8 base account/file operations).  
+**Clouzer catalog:** 110 unique operations after this branch's changes (101 extended workspace operations + 9 base account/file operations).  
 **Working branch:** `feat/github-parity-audit-20261227`  
 **Pull request:** #58 — https://github.com/Cluzere/Main-py/pull/58
 
@@ -38,7 +38,7 @@ This maps every ChatGPT connector operation to the Clouzer operation that provid
 | `fetch_blob` | github_fetch_blob — equivalent |
 | `fetch_commit` | github_get_commit — equivalent |
 | `fetch_commit_workflow_runs` | github_fetch_commit_workflow_runs — equivalent |
-| `fetch_file` | github_read_file — offset-based chunk reader; no direct line-range parameters |
+| `fetch_file` | github_read_file + github_read_file_segment — full verified chunk read plus explicit partial offsets; no direct line-range parameters |
 | `fetch_issue` | github_get_issue — equivalent |
 | `fetch_issue_comments` | github_fetch_issue_comments — equivalent |
 | `fetch_pr` | github_get_pull_request — equivalent |
@@ -111,7 +111,7 @@ This maps every ChatGPT connector operation to the Clouzer operation that provid
 - Actions support includes workflow listing, dispatch, run polling, job/step/log inspection, artifact listing/download, and reruns. Artifact ZIP extraction is bounded; text files are previewed and binary files are returned as metadata plus a temporary URL.
 - Generic fetch is GET-only and restricted to HTTPS GitHub hosts/routes. Redirects and arbitrary hosts are rejected.
 - User attachment download validates the source PR/issue, follows only allowlisted GitHub-owned redirects, and is capped at 1 MB.
-- Verified file reads use sequential chunks, stable blob SHA, exact offset/length checks and EOF verification. Reader ceiling is 1,500,000 characters; default model-context budget is 700,000 characters and is separately configurable up to 1,500,000.
+- Verified file reads use sequential chunks, stable blob SHA, exact offset/length checks and EOF verification. Full-reader ceiling is 1,500,000 characters; default model-context budget is 700,000 characters and is separately configurable up to 1,500,000. Larger files can be inspected through explicit verified segments without claiming full-file completion.
 - The old 450,000-character ceiling is removed. A 504,730-character master-memory-sized file is covered by regression tests.
 - Global installation enumeration is intentionally withheld from ordinary Discord users because it would expose other users' connected accounts. Private organization memberships and repository affiliation filters require user OAuth context and are not falsely claimed as supported.
 
