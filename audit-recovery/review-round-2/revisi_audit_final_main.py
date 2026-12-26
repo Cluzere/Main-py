@@ -199,7 +199,7 @@ RATE_DAILY_LIMIT_PER_USER = _env_int("RATE_DAILY_LIMIT_PER_USER", 400, minimum=0
 # Pemilik bot dapat membuka akses secara eksplisit dengan DIAGNOSTIC_ADMIN_ONLY=0.
 DIAGNOSTIC_ADMIN_ONLY = _env_bool("DIAGNOSTIC_ADMIN_ONLY", True)
 
-# Penyimpanan state tombol (Regenerate / DM) supaya tetap hidup setelah restart.
+# Penyimpanan state tombol (Regenerate / DM / Salin Teks) supaya tetap hidup setelah restart.
 VIEW_STATE_FILE = os.path.join(BASE_DIR, "view_state.json")
 VIEW_STATE_MAX_ENTRIES = _env_int("VIEW_STATE_MAX_ENTRIES", 2000, minimum=10)
 VIEW_STATE_MAX_SNAPSHOTS = _env_int("VIEW_STATE_MAX_SNAPSHOTS", 100, minimum=1)
@@ -2323,6 +2323,35 @@ class AIResponseView(discord.ui.View):
                 await interaction.message.edit(content=err_content, view=self)
             else:
                 await interaction.edit_original_response(content=err_content, view=self)
+
+    @discord.ui.button(label="\U0001f4cb Salin Teks", style=discord.ButtonStyle.secondary, custom_id="ai_copy_text")
+    async def copy_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        """Tampilkan salinan jawaban secara ephemeral agar pengguna dapat menyalinnya."""
+        state = await self._authorize(interaction)
+        if state is None:
+            return
+
+        msg_content = state.get("response_text")
+        if not msg_content and interaction.message is not None:
+            msg_content = interaction.message.content
+        if not msg_content and interaction.message is not None and interaction.message.embeds:
+            msg_content = interaction.message.embeds[0].description or ""
+
+        safe_content = scrub_secrets(scrub_base64_text(str(msg_content or ""))).strip()
+        if not safe_content:
+            await reply_ephemeral(interaction, "⚠️ Tidak ada teks jawaban yang bisa disalin dari pesan ini.")
+            return
+
+        chunks = split_discord_chunks(safe_content, limit=DISCORD_MSG_CHUNK_LIMIT)
+        try:
+            # Semua bagian dikirim ephemeral: tidak memenuhi channel dan tidak membuka DM.
+            await interaction.response.defer(ephemeral=True)
+            for index, chunk in enumerate(chunks, start=1):
+                heading = f"📋 **Salinan teks ({index}/{len(chunks)})**\n\n" if len(chunks) > 1 else "📋 **Salinan teks:**\n\n"
+                await interaction.followup.send(f"{heading}{chunk}", ephemeral=True)
+        except Exception:
+            logging.exception("Gagal menampilkan salinan teks secara ephemeral")
+            await reply_ephemeral(interaction, "⚠️ Gagal menampilkan salinan teks. Coba tekan tombolnya lagi.")
 
     @discord.ui.button(label="\U0001f4cb Kirim Teks via DM", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
     async def dm_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
