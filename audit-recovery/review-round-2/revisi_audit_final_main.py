@@ -6451,6 +6451,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             reply_text = (
                                 (reply_text + "\n\n") if reply_text else ""
                             ) + "⚠️ Pembacaan belum lengkap. File yang belum terverifikasi selesai: " + ", ".join(sorted(not_completed)) + "."
+                        if not requested_file_paths and not github_read_completed_paths:
+                            logging.error(
+                                "[GITHUB-READ-ORCHESTRATION] user_id=%s no_content_file_verified=true rounds=%d calls=%d",
+                                user.id, github_round, github_total_calls,
+                            )
+                            reply_text = (
+                                (reply_text + "\n\n") if reply_text else ""
+                            ) + "⚠️ Belum ada file GitHub yang berhasil dibaca sampai complete=true. Rangkuman ditahan agar tidak mengarang isi file."
                     if not github_last_error and not pending_github_calls:
                         logging.info(
                             "[GITHUB-READ-ORCHESTRATION] user_id=%s verified_complete_files=%d rounds=%d calls=%d",

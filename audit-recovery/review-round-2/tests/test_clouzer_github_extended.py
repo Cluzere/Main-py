@@ -429,6 +429,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('tool_choice="auto"', source)
         self.assertIn("GITHUB-READ-ROUTING", source)
         self.assertIn("if github_read_intent and not turn_plugin_tools:", source)
+        self.assertIn("if not requested_file_paths and not github_read_completed_paths:", source)
+        self.assertIn("Rangkuman ditahan agar tidak mengarang isi file.", source)
         self.assertIn("status_reasons = {", source)
 
     def test_runtime_can_force_github_read_file_after_discovery(self):

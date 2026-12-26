@@ -49,6 +49,16 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(x["max_chars"] == CHUNK_CHARS for x in calls))
         self.assertEqual(progress[-1]["read_chars"], len(source))
 
+    async def test_complete_read_rejects_nonzero_start_offset(self):
+        async def execute(user_id, tool_name, args, session):
+            self.fail("Reader must reject a nonzero starting offset before calling GitHub")
+        with self.assertRaisesRegex(ValueError, "dimulai dari offset 0"):
+            await read_complete_github_file(
+                execute, 42,
+                {"repository": "owner/repo", "path": "memory.md", "offset": 12},
+                object(),
+            )
+
     async def test_rejects_non_advancing_offset(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "abc", "offset": 0, "next_offset": 0,
@@ -86,6 +96,13 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(intent)
         self.assertEqual(files, {"master_memory_clasher_ai.md"})
+
+    def test_detects_original_master_memory_request_without_filename(self):
+        intent, files = github_read_request_metadata(
+            "Coba baca isi master memory clasher. Lu rangkum ke gua"
+        )
+        self.assertTrue(intent)
+        self.assertEqual(files, set())
 
     def test_github_status_check_does_not_trigger_repository_read(self):
         intent, files = github_read_request_metadata("Cek status GitHub dan branch main")
