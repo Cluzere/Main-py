@@ -6482,13 +6482,39 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             )
                             if plugin_follow_text:
                                 reply_text = plugin_follow_text
+                            # Activity narration may be returned alongside (or before) the next
+                            # connector call. Display it and preserve its function-call pair.
+                            next_calls = list(next_calls or [])
+                            next_activity_calls = [
+                                fc for fc in next_calls if fc.get("name") == ACTIVITY_TOOL_NAME
+                            ]
+                            for activity_call in next_activity_calls:
+                                try:
+                                    activity_args = json.loads(activity_call.get("arguments") or "{}")
+                                except Exception:
+                                    activity_args = {}
+                                activity_message = normalize_activity_message(
+                                    activity_args.get("message") if isinstance(activity_args, dict) else None,
+                                    activity_args.get("service") if isinstance(activity_args, dict) else None,
+                                )
+                                displayed = bool(activity_message) and await edit_turn_status_message(
+                                    status_msg, stage="model_authored_activity",
+                                    content=activity_message,
+                                )
+                                if activity_call.get("call_id"):
+                                    github_history.extend([
+                                        activity_call,
+                                        {"type": "function_call_output", "call_id": activity_call["call_id"],
+                                         "output": activity_tool_output(bool(displayed))},
+                                    ])
+                            next_calls = [
+                                fc for fc in next_calls if fc.get("name") != ACTIVITY_TOOL_NAME
+                            ]
                             pending_github_calls = [
-                                fc for fc in (next_calls or [])
-                                if fc.get("name") in github_tool_names
+                                fc for fc in next_calls if fc.get("name") in github_tool_names
                             ]
                             function_calls = [
-                                fc for fc in (next_calls or [])
-                                if fc.get("name") not in github_tool_names
+                                fc for fc in next_calls if fc.get("name") not in github_tool_names
                             ]
                         except Exception:
                             logging.exception(
