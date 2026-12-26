@@ -155,6 +155,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on", "y"}
 
 MAX_VISION_IMAGES_PER_TURN = _env_int_capped("MAX_VISION_IMAGES_PER_TURN", 10, minimum=1, maximum=10)
+MAX_GITHUB_READ_CONTEXT_CHARS = _env_int_capped("MAX_GITHUB_READ_CONTEXT_CHARS", 450_000, minimum=32_000, maximum=450_000)
 
 
 def _env_id_set(name: str) -> frozenset[int]:
@@ -6309,6 +6310,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_read_incomplete = False
                     github_read_completed_paths = set()
                     github_read_failed_paths = set()
+                    github_read_context_chars = 0
                     # Keep the model/tool exchange alive until the model has no more GitHub
                     # calls. Force github_read_file after discovery when the user asked for
                     # content, and force further chunks until complete=true.
@@ -6379,6 +6381,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         self.http_session,
                                         progress_callback=_github_read_progress,
                                     )
+                                    read_content_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
+                                    if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Total konten GitHub yang diminta melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter. File ini tidak ditambahkan "
+                                            "ke konteks dan tidak dihitung selesai; pecah permintaan menjadi beberapa giliran."
+                                        )
+                                    github_read_context_chars += read_content_chars
                                 else:
                                     result = await execute_github_tool(
                                         user.id, github_call["name"], github_args, self.http_session
