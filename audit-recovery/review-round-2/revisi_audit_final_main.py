@@ -5142,6 +5142,7 @@ class ClouzerBot(commands.Bot):
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
         tool_choice: str | dict | None = None,
+        plugin_tools_only: bool = False,
     ) -> tuple[str, list[dict]]:
         url = f"{XINGCHI_BASE_URL}/responses"
         headers = {
