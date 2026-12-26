@@ -18,7 +18,7 @@ import aiohttp
 
 from clouzer_github_app import (
     API, MAX_RESPONSE_BYTES, _headers, _github_request_id, _parse_github_json,
-    _installation_token_with_permissions,
+    _installation_token_with_permissions, _jwt,
 )
 
 # name: (permission profile, HTTP method, endpoint template, required args, optional args, body args)
@@ -116,6 +116,12 @@ OPS: dict[str, tuple] = {
     "github_get_pr_reactions": ({"issues":"read"}, "GET", "/issues/{number}/reactions", ("repository","number"), ("per_page","page"), ()),
     "github_get_issue_comment_reactions": ({"issues":"read"}, "GET", "/issues/comments/{comment_id}/reactions", ("repository","comment_id"), ("per_page","page"), ()),
     "github_get_pr_review_comment_reactions": ({"pull_requests":"read"}, "GET", "/pulls/comments/{comment_id}/reactions", ("repository","comment_id"), ("per_page","page"), ()),
+
+    "github_get_users_recent_prs_in_repo": ({"pull_requests":"read"}, "GET", "/pulls", ("repository",), ("state","sort","direction","per_page","page"), ()),
+    "github_list_user_orgs": ({"metadata":"read"}, "GET", "/users/{username}/orgs", ("username",), ("per_page","page"), ()),
+    "github_list_user_org_memberships": ({"metadata":"read"}, "GET", "/users/{username}/orgs", ("username",), ("per_page","page"), ()),
+    "github_list_installations": ({"metadata":"read"}, "GET", "/app/installations", (), ("per_page","page"), ()),
+    "github_list_installed_accounts": ({"metadata":"read"}, "GET", "/app/installations", (), ("per_page","page"), ()),
     "github_remove_reaction_from_issue_comment": ({"issues":"write"}, "DELETE", "/issues/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
     "github_remove_reaction_from_pr": ({"issues":"write"}, "DELETE", "/issues/{number}/reactions/{reaction_id}", ("repository","number","reaction_id"), (), ()),
     "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/pulls/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
@@ -199,8 +205,12 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     token_permissions = dict(permissions)
     if name == "github_delete_file" and str(args.get("path") or "").lstrip("/").startswith(".github/workflows/"):
         token_permissions["workflows"] = "write"
-    token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
-    headers=_headers(token)
+    if name in {"github_list_installations","github_list_installed_accounts"}:
+        token = _jwt()
+        headers = _headers(token)
+    else:
+        token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
+        headers=_headers(token)
     if name in {"github_delete_file", "github_delete_branch"}:
         repository_url = _repo_base(args["repository"])
         async with session.get(
@@ -246,7 +256,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             await asyncio.sleep(8)
         return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
                 "html_url":last.get("html_url"),"completed":False,"timed_out":True}
-    base=API if name in {"github_get_rate_limit","github_get_profile","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
+    base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_list_user_org_memberships","github_list_installations","github_list_installed_accounts","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
         if key=="path" and not args.get("path"):
