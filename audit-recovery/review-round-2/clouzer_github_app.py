@@ -576,7 +576,12 @@ def _base_github_tools() -> list[dict[str, Any]]:
          "parameters": {"type": "object", "properties": {}, "required": []}},
         {"type": "function", "name": "github_list_repositories",
          "description": "List repository yang dipilih untuk instalasi GitHub App Clouzer.",
-         "parameters": {"type": "object", "properties": {"page": {"type": "integer", "minimum": 1, "maximum": 10}}, "required": []}},
+         "parameters": {"type": "object", "properties": {
+             "page": {"type": "integer", "minimum": 1},
+             "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+             "page_offset": {"type": "integer", "minimum": 0},
+             "owner": text_arg("Filter repository by owner login.", 100)
+         }, "required": []}},
         {"type": "function", "name": "github_get_repository",
          "description": "Baca metadata repository yang diizinkan.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201)}, "required": ["repository"]}},
@@ -616,7 +621,7 @@ async def execute_github_tool(
     if is_extended_github_tool(tool_name):
         return await execute_extended_github_tool(discord_user_id, tool_name, arguments, session)
     read_args = {
-        "github_list_repositories": {"page"}, "github_get_repository": {"repository"},
+        "github_list_repositories": {"page","page_size","page_offset","owner"}, "github_get_repository": {"repository"},
         "github_list_branches": {"repository"}, "github_read_file": {"repository", "path", "ref", "offset", "max_chars"},
     }
     write_args = {
@@ -673,10 +678,21 @@ async def execute_github_tool(
     base = None if tool_name == "github_list_repositories" else repo_base(arguments.get("repository"))
     method, url, payload = "GET", "", None
     if tool_name == "github_list_repositories":
-        page = arguments.get("page", 1)
-        if isinstance(page, bool) or not isinstance(page, int):
-            raise ValueError("Nomor halaman repository harus integer.")
-        url = f"{API}/installation/repositories?per_page=100&page={max(1, min(page, 10))}"
+        page_size = arguments.get("page_size", 100)
+        page_offset = arguments.get("page_offset")
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 100:
+            raise ValueError("page_size harus integer 1–100.")
+        if page_offset is not None:
+            if isinstance(page_offset, bool) or not isinstance(page_offset, int) or page_offset < 0:
+                raise ValueError("page_offset harus integer non-negatif.")
+            page = page_offset // page_size + 1
+            trim = page_offset % page_size
+        else:
+            page = arguments.get("page", 1)
+            trim = 0
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            raise ValueError("Nomor halaman repository harus integer positif.")
+        url = f"{API}/installation/repositories?per_page={page_size}&page={page}"
     elif tool_name == "github_get_repository":
         url = base
     elif tool_name == "github_list_branches":
@@ -854,8 +870,15 @@ async def execute_github_tool(
                 "cache_hit": False}
     if tool_name == "github_list_repositories":
         items = data.get("repositories", []) if isinstance(data, dict) else []
-        return {"repositories": [{"full_name": x.get("full_name"), "private": x.get("private"),
-                                  "default_branch": x.get("default_branch")} for x in items[:100] if isinstance(x, dict)]}
+        items = items[trim:]
+        owner_filter = str(arguments.get("owner") or "").casefold()
+        if owner_filter:
+            items = [item for item in items if str((item.get("owner") or {}).get("login") or "").casefold() == owner_filter]
+        return {"repositories": [{"full_name": item.get("full_name"), "private": item.get("private"),
+                                  "default_branch": item.get("default_branch"), "description": item.get("description"),
+                                  "owner": (item.get("owner") or {}).get("login")} for item in items[:page_size] if isinstance(item, dict)],
+                "page": page, "page_size": page_size, "total_count": data.get("total_count") if isinstance(data, dict) else None,
+                "has_more": len(items) >= page_size}
     if tool_name == "github_list_branches":
         return {"branches": [{"name": x.get("name"), "protected": x.get("protected")}
                              for x in data[:100] if isinstance(x, dict)]}
