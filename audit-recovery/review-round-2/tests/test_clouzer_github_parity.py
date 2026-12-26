@@ -26,6 +26,8 @@ class GitHubParityCatalogTests(unittest.TestCase):
             "github_add_reaction_to_pr", "github_remove_reaction_from_pr",
             "github_rerun_workflow_job", "github_fetch_workflow_job_steps",
             "github_fetch_commit_workflow_runs", "github_get_profile", "github_fetch", "github_download_user_content",
+            "github_list_repositories_by_installation", "github_search_installed_repositories_v2",
+            "github_search_installed_repositories_streaming",
         }
         self.assertTrue(required.issubset(set(names)))
 
@@ -102,6 +104,35 @@ class GitHubParityExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_path["build.log"]["text"], "BUILD SUCCESSFUL")
         self.assertNotIn("text", by_path["app.apk"])
         self.assertEqual(by_path["app.apk"]["size_bytes"], 8)
+
+    async def test_installed_repository_search_is_scoped_and_filters_results(self):
+        class Content:
+            async def read(self, limit):
+                return json.dumps({"repositories":[
+                    {"full_name":"Cluzere/Main-py","name":"Main-py","private":True,
+                     "default_branch":"main","description":"Clouzer bot","owner":{"login":"Cluzere"}},
+                    {"full_name":"Cluzere/Other","name":"Other","private":True,
+                     "default_branch":"main","description":"Other repo","owner":{"login":"Cluzere"}},
+                ]}).encode()
+        class Response:
+            status = 200
+            headers = {}
+            content = Content()
+        class Context:
+            async def __aenter__(self): return Response()
+            async def __aexit__(self, *args): return False
+        class Session:
+            def get(self, url, **kwargs):
+                self.url = url
+                return Context()
+        session=Session()
+        with patch.object(gh, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result=await gh.execute_extended_github_tool(
+                123,"github_search_installed_repositories_v2",
+                {"query":"main-py","limit":5,"page":1},session
+            )
+        self.assertEqual([item["full_name"] for item in result["repositories"]],["Cluzere/Main-py"])
+        self.assertIn("/installation/repositories?",session.url)
 
     async def test_safe_fetch_rejects_non_github_hosts(self):
         class Session:
