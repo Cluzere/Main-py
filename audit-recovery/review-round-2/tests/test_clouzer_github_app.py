@@ -120,6 +120,9 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(
             app._github_file_cache_get(("99999", "owner/repo", "readme.md", "main"))
         )
+        self.assertIsNone(
+            app._github_file_cache_get(("12345", "owner/repo", "README.md", "main"))
+        )
         self.assertGreater(app._GITHUB_FILE_CACHE_BYTES, 0)
 
     async def test_github_file_cache_clear_releases_memory_accounting(self):
