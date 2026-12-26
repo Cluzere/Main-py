@@ -6078,11 +6078,17 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_total_calls = 0
                     github_round = 0
                     github_last_error = None
-                    github_user_request_text = "\n".join(
-                        str(message.get("content") or "")
-                        for message in payload_messages
-                        if isinstance(message, dict) and message.get("role") == "user"
+                    # Scope GitHub read orchestration to the latest user turn only.
+                    # Earlier user messages may contain old multi-file checklists; including
+                    # them here makes a later single-file request re-read unrelated files.
+                    latest_user_message = next(
+                        (
+                            message for message in reversed(payload_messages)
+                            if isinstance(message, dict) and message.get("role") == "user"
+                        ),
+                        {},
                     )
+                    github_user_request_text = str(latest_user_message.get("content") or "")
                     github_read_intent = bool(re.search(
                         r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\b|master[\s_-]*memory",
                         github_user_request_text, re.I,
