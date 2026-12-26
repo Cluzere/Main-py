@@ -7,6 +7,7 @@ from clouzer_github_read import (
     CHUNK_CHARS,
     read_complete_github_file,
     github_read_request_metadata,
+    github_requested_file_matches,
     select_github_read_recovery_tools,
 )
 
@@ -85,6 +86,11 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(intent)
         self.assertEqual(files, {"master_memory_clasher_ai.md"})
+
+    def test_requested_file_matching_uses_path_and_supports_basename_requests(self):
+        self.assertTrue(github_requested_file_matches("docs/master.md", "repo/docs/master.md"))
+        self.assertFalse(github_requested_file_matches("docs/master.md", "repo/archive/master.md"))
+        self.assertTrue(github_requested_file_matches("master.md", "repo/docs/master.md"))
 
     def test_read_recovery_catalog_excludes_mutations_and_unrelated_tools(self):
         tools = [
