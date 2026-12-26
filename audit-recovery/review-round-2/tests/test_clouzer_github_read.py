@@ -87,6 +87,16 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(intent)
         self.assertEqual(files, {"master_memory_clasher_ai.md"})
 
+    def test_explicit_no_read_clause_is_not_treated_as_read_intent(self):
+        intent, files = github_read_request_metadata("Jangan baca MASTER_MEMORY_CLASHER_AI.md")
+        self.assertFalse(intent)
+        self.assertEqual(files, set())
+
+    def test_positive_and_negative_file_requests_are_separated(self):
+        intent, files = github_read_request_metadata("Baca A.md, jangan baca B.md")
+        self.assertTrue(intent)
+        self.assertEqual(files, {"a.md"})
+
     def test_requested_file_matching_uses_path_and_supports_basename_requests(self):
         self.assertTrue(github_requested_file_matches("docs/master.md", "repo/docs/master.md"))
         self.assertFalse(github_requested_file_matches("docs/master.md", "repo/archive/master.md"))
