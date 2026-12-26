@@ -6756,6 +6756,42 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             if not reply_text:
                                 reply_text = "⚠️ GitHub berhasil menjalankan sebagian langkah, tetapi kelanjutan pembacaan gagal."
                             break
+                    # Finalize the user-facing answer even when the last model
+                    # continuation emitted only activity/status calls (or no text).
+                    # Keep the tool transcript, disable further tools, and bound retries.
+                    if not str(reply_text or "").strip() and not pending_github_calls:
+                        finalization_text = ""
+                        for finalization_attempt in range(1, 4):
+                            try:
+                                finalization_text, _ = await self.run_responses_ai(
+                                    payload_messages,
+                                    status_msg,
+                                    mode=mode,
+                                    allow_tools=False,
+                                    allow_image_tool=False,
+                                    extra_input=github_history,
+                                    file_generation=bool(requested_file_format),
+                                    file_format=requested_file_format,
+                                )
+                            except Exception:
+                                logging.exception(
+                                    "[GITHUB-READ-ORCHESTRATION] final synthesis failed user_id=%s attempt=%d",
+                                    user.id, finalization_attempt,
+                                )
+                                finalization_text = ""
+                            if str(finalization_text or "").strip():
+                                reply_text = str(finalization_text).strip()
+                                break
+                            logging.warning(
+                                "[GITHUB-READ-ORCHESTRATION] empty final synthesis user_id=%s attempt=%d",
+                                user.id, finalization_attempt,
+                            )
+                        if not str(reply_text or "").strip():
+                            reply_text = (
+                                "⚠️ GitHub selesai diproses, tetapi model tidak menghasilkan rangkuman akhir. "
+                                "Coba **Ulangi**; hasil tool tidak akan diklaim sebagai rangkuman yang sudah dibuat."
+                            )
+
                     if pending_github_calls:
                         logging.error(
                             "[GITHUB-READ-ORCHESTRATION] user_id=%s stop=iteration_limit rounds=%d calls=%d",
