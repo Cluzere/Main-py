@@ -426,6 +426,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("plugin_tools_only=True", source)
         self.assertIn('tool_choice="auto"', source)
         self.assertIn("GITHUB-READ-ROUTING", source)
+        self.assertIn("if github_read_intent and not turn_plugin_tools:", source)
+        self.assertIn("status_reasons = {", source)
 
     def test_runtime_can_force_github_read_file_after_discovery(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
