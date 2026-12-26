@@ -88,7 +88,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(files, {"master_memory_clasher_ai.md"})
 
     def test_github_status_check_does_not_trigger_repository_read(self):
-        intent, files = github_read_request_metadata("Cek status GitHub sudah terhubung belum")
+        intent, files = github_read_request_metadata("Cek status GitHub dan branch main")
         self.assertFalse(intent)
         self.assertEqual(files, set())
 
