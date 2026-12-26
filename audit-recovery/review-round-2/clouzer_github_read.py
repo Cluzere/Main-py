@@ -139,7 +139,7 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
         re.I,
     ))
     requested_files = {
-        os.path.basename(match.group(0)).casefold()
+        match.group(0).replace("\\", "/").strip("/").casefold()
         for match in re.finditer(
             r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
             text,
@@ -147,6 +147,19 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
         )
     }
     return read_intent, requested_files
+
+
+def github_requested_file_matches(requested_path: str, actual_path: str) -> bool:
+    """Match a requested basename or repository-relative suffix to an actual file path."""
+    import os
+
+    requested = str(requested_path or "").replace("\\", "/").strip("/").casefold()
+    actual = str(actual_path or "").replace("\\", "/").strip("/").casefold()
+    if not requested or not actual:
+        return False
+    if "/" in requested:
+        return actual == requested or actual.endswith("/" + requested)
+    return os.path.basename(actual) == requested
 
 
 def select_github_read_recovery_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
