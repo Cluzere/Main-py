@@ -47,6 +47,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["chunks_read"], 3)
         self.assertEqual([x["offset"] for x in calls], [0, 4, 8])
         self.assertTrue(all(x["max_chars"] == CHUNK_CHARS for x in calls))
+        self.assertEqual(CHUNK_CHARS, 32_000)
         self.assertEqual(progress[-1]["read_chars"], len(source))
 
     async def test_complete_read_rejects_nonzero_start_offset(self):
@@ -62,7 +63,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_non_advancing_offset(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "abc", "offset": 0, "next_offset": 0,
-                    "total_chars": 5, "sha": "sha", "complete": False}
+                    "total_chars": 5, "sha": "sha", "complete": False, "truncated": True}
         with self.assertRaisesRegex(RuntimeError, "tidak maju"):
             await read_complete_github_file(
                 execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
@@ -74,7 +75,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
             return {"content": "abc" if offset == 0 else "de",
                     "offset": offset, "next_offset": 3 if offset == 0 else None,
                     "total_chars": 5, "sha": "sha-a" if offset == 0 else "sha-b",
-                    "complete": offset != 0}
+                    "complete": offset != 0, "truncated": offset == 0}
         with self.assertRaisesRegex(RuntimeError, "berubah"):
             await read_complete_github_file(
                 execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
@@ -87,6 +88,25 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "next_offset"):
             await read_complete_github_file(
                 execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
+            )
+
+
+    async def test_rejects_inconsistent_truncated_flag(self):
+        async def execute(user_id, tool_name, args, session):
+            return {"content": "abc", "offset": 0, "next_offset": None,
+                    "total_chars": 3, "sha": "sha", "complete": True, "truncated": True}
+        with self.assertRaisesRegex(RuntimeError, "truncated"):
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
+            )
+
+    async def test_rejects_file_over_context_budget_without_claiming_complete(self):
+        async def execute(user_id, tool_name, args, session):
+            return {"content": "", "offset": 0, "next_offset": None,
+                    "total_chars": 480_001, "sha": "sha", "complete": False, "truncated": True}
+        with self.assertRaisesRegex(RuntimeError, "batas analisis aman"):
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "large.md"}, object()
             )
 
 
