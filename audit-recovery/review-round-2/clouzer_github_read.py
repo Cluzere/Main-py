@@ -82,7 +82,7 @@ async def read_complete_github_file(
         if total_chars > MAX_READ_CHARS:
             raise RuntimeError(
                 f"File berisi {total_chars:,} karakter, melewati batas analisis aman {MAX_READ_CHARS:,}. "
-                "Tidak akan dipotong atau ditandai complete; minta bagian file yang lebih spesifik."
+                "Tidak akan dipotong atau ditandai complete; gunakan github_read_file_segment untuk membaca rentang terpilih secara berurutan."
             )
         if expected_sha is None:
             expected_sha = sha
@@ -146,6 +146,7 @@ GITHUB_READ_RECOVERY_TOOLS = frozenset({
     "github_get_repository_tree",
     "github_list_directory",
     "github_read_file",
+    "github_read_file_segment",
 })
 
 
