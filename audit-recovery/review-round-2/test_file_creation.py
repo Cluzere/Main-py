@@ -156,6 +156,9 @@ Jangan mengklaim berhasil jika file belum benar-benar dibuat dan dikirim."""
     def test_read_only_and_negative_file_mentions_never_trigger_generation(self):
         prompts = (
             "Baca dan audit MASTER_MEMORY_CLASHER_AI.md dari GitHub",
+            "Baca README.md lalu buat ringkasan",
+            "Buat ringkasan dari MASTER_MEMORY.md",
+            "Buat ringkasan file README.md",
             "Baca file README.md, jangan buat dokumen Markdown",
             "Jangan buat file .md; cukup rangkum langsung di Discord",
             "Dilarang membuat atau mengunggah dokumen .md",
@@ -165,6 +168,16 @@ Jangan mengklaim berhasil jika file belum benar-benar dibuat dan dikirim."""
         for prompt in prompts:
             with self.subTest(prompt=prompt):
                 self.assertIsNone(detect_requested_file_format(prompt))
+
+    def test_explicit_markdown_output_is_still_detected(self):
+        prompts = (
+            "Buat file TES_CLOUZER.md",
+            "Buat ringkasan dalam format Markdown",
+            "Buat dokumen, format PDF.",
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                self.assertIsNotNone(detect_requested_file_format(prompt))
 
     def test_positive_generation_after_negative_clause_is_still_detected(self):
         prompts = {
