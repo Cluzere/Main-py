@@ -3,7 +3,7 @@ import pathlib
 import unittest
 
 
-MODULE_PATH = pathlib.Path(__file__).with_name("clouzer_activity.py")
+MODULE_PATH = pathlib.Path(__file__).resolve().parent.parent / "clouzer_activity.py"
 SPEC = importlib.util.spec_from_file_location("clouzer_activity", MODULE_PATH)
 activity = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(activity)
