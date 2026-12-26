@@ -35,6 +35,7 @@ from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activ
 from clouzer_github_read import (
     read_complete_github_file,
     github_read_request_metadata,
+    github_requested_file_matches,
     select_github_read_recovery_tools,
 )
 from clouzer_file_creation import (
@@ -6138,7 +6139,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     {},
                 )
                 github_user_request_text = str(latest_user_message.get("content") or "")
-                github_read_intent, requested_file_basenames = github_read_request_metadata(
+                github_read_intent, requested_file_paths = github_read_request_metadata(
                     github_user_request_text
                 )
                 github_route_failure = None
@@ -6296,10 +6297,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     github_discovery_seen = True
                                 if github_call["name"] == "github_read_file":
                                     github_read_seen = True
-                                    read_path = str(github_args.get("path") or "")
-                                    read_basename = os.path.basename(read_path).casefold()
+                                    read_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
                                     if isinstance(result, dict) and result.get("complete") is True:
-                                        github_read_completed_paths.add(read_basename)
+                                        github_read_completed_paths.add(read_path)
                                         github_read_incomplete = False
                                     else:
                                         github_read_incomplete = True
@@ -6316,7 +6316,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             except Exception as plugin_exc:
                                 github_last_error = type(plugin_exc).__name__
                                 if github_call.get("name") == "github_read_file":
-                                    failed_path = os.path.basename(str(github_args.get("path") or "")).casefold()
+                                    failed_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
                                     if failed_path:
                                         github_read_failed_paths.add(failed_path)
                                 logging.exception(
@@ -6346,17 +6346,19 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             ),
                         )
                         try:
-                            remaining_requested_files = (
-                                requested_file_basenames
-                                - github_read_completed_paths
-                                - github_read_failed_paths
-                            )
+                            remaining_requested_files = {
+                                requested_path for requested_path in requested_file_paths
+                                if not any(
+                                    github_requested_file_matches(requested_path, actual_path)
+                                    for actual_path in github_read_completed_paths | github_read_failed_paths
+                                )
+                            }
                             force_content_read = bool(
                                 github_read_intent
                                 and (
                                     bool(remaining_requested_files)
                                     or github_read_incomplete
-                                    or (github_discovery_seen and not github_read_seen and not requested_file_basenames)
+                                    or (github_discovery_seen and not github_read_seen and not requested_file_paths)
                                 )
                             )
                             plugin_follow_text, next_calls = await self.run_responses_ai(
@@ -6406,7 +6408,13 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             user.id, github_last_error, github_round, github_total_calls,
                         )
                     if github_read_intent:
-                        not_completed = requested_file_basenames - github_read_completed_paths
+                        not_completed = {
+                            requested_path for requested_path in requested_file_paths
+                            if not any(
+                                github_requested_file_matches(requested_path, actual_path)
+                                for actual_path in github_read_completed_paths
+                            )
+                        }
                         if not_completed:
                             logging.error(
                                 "[GITHUB-READ-ORCHESTRATION] user_id=%s incomplete_files=%s completed=%d",
