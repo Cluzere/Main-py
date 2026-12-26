@@ -6166,7 +6166,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 allow_image_tool=False,
                                 extra_input=activity_history,
                                 additional_tools=recovery_tools,
-                                tool_choice="required",
+                                tool_choice=(
+                                    {"type": "function", "name": "github_read_file"}
+                                    if requested_file_paths else "required"
+                                ),
                                 plugin_tools_only=True,
                             )
                             if recovery_text:
