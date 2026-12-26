@@ -155,6 +155,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on", "y"}
 
 MAX_VISION_IMAGES_PER_TURN = _env_int_capped("MAX_VISION_IMAGES_PER_TURN", 10, minimum=1, maximum=10)
+MAX_GITHUB_READ_CONTEXT_CHARS = _env_int_capped("MAX_GITHUB_READ_CONTEXT_CHARS", 450_000, minimum=32_000, maximum=450_000)
 
 
 def _env_id_set(name: str) -> frozenset[int]:
@@ -2077,13 +2078,242 @@ class AIResponseView(discord.ui.View):
 
         try:
             async with self.bot_instance.guild_lock(scope_key):
+                # Regenerate uses the same connected GitHub catalog as a normal turn.
+                turn_plugin_tools = []
+                try:
+                    if await github_is_connected(user_id) and await is_plugin_enabled(user_id, "github"):
+                        turn_plugin_tools = github_tools()
+                except Exception:
+                    logging.exception("[REGENERATE-PLUGIN] failed to load GitHub tools user_id=%s", user_id)
+
                 new_reply, function_calls = await self.bot_instance.run_responses_ai(
-                    original_messages,
-                    interaction.message,
-                    mode,
-                    allow_tools=True,
-                    allow_image_tool=allow_image_tool,
+                    original_messages, interaction.message, mode,
+                    allow_tools=True, allow_image_tool=allow_image_tool,
+                    additional_tools=turn_plugin_tools,
                 )
+
+                activity_history = []
+                async def _consume_regen_activity(calls):
+                    nonlocal activity_history
+                    for activity_call in [fc for fc in (calls or []) if fc.get("name") == ACTIVITY_TOOL_NAME]:
+                        try:
+                            activity_args = json.loads(activity_call.get("arguments") or "{}")
+                        except Exception:
+                            activity_args = {}
+                        activity_message = normalize_activity_message(
+                            activity_args.get("message") if isinstance(activity_args, dict) else None,
+                            activity_args.get("service") if isinstance(activity_args, dict) else None,
+                        )
+                        displayed = False
+                        if activity_message and interaction.message is not None:
+                            displayed = await edit_turn_status_message(
+                                interaction.message, stage="regenerate_model_activity",
+                                content=activity_message,
+                            )
+                        if activity_call.get("call_id"):
+                            activity_history.extend([
+                                activity_call,
+                                {"type": "function_call_output", "call_id": activity_call["call_id"],
+                                 "output": activity_tool_output(bool(displayed))},
+                            ])
+                    return [fc for fc in (calls or []) if fc.get("name") != ACTIVITY_TOOL_NAME]
+
+                function_calls = await _consume_regen_activity(function_calls)
+                github_tool_names = {tool.get("name") for tool in turn_plugin_tools if isinstance(tool, dict)}
+                github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
+                github_read_intent, requested_file_paths = github_read_request_metadata(user_prompt_text)
+                github_read_completed_paths = set()
+
+                if activity_history and not function_calls and not str(new_reply or "").strip():
+                    new_reply, function_calls = await self.bot_instance.run_responses_ai(
+                        original_messages, interaction.message, mode,
+                        allow_tools=True, allow_image_tool=allow_image_tool,
+                        extra_input=activity_history, additional_tools=turn_plugin_tools,
+                    )
+                    function_calls = await _consume_regen_activity(function_calls)
+                    github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
+
+                if github_read_intent and not github_calls and turn_plugin_tools:
+                    recovery_tools = select_github_read_recovery_tools(turn_plugin_tools)
+                    if recovery_tools:
+                        await edit_turn_status_message(
+                            interaction.message, stage="regenerate_github_recovery",
+                            content="◉ **GitHub** · *Memastikan permintaan baca diarahkan ke tool pembacaan file.*",
+                        )
+                        recovery_text, recovery_calls = await self.bot_instance.run_responses_ai(
+                            original_messages, interaction.message, mode,
+                            allow_tools=False, allow_image_tool=False,
+                            extra_input=activity_history, additional_tools=recovery_tools,
+                            tool_choice=(
+                                {"type": "function", "name": "github_read_file"}
+                                if requested_file_paths and all("/" in x for x in requested_file_paths)
+                                else "required"
+                            ),
+                            plugin_tools_only=True,
+                        )
+                        if recovery_text:
+                            new_reply = recovery_text
+                        function_calls.extend(
+                            fc for fc in (recovery_calls or []) if fc.get("name") not in github_tool_names
+                        )
+                        github_calls = [
+                            fc for fc in (recovery_calls or []) if fc.get("name") in github_tool_names
+                        ]
+
+                if github_read_intent and not turn_plugin_tools:
+                    new_reply = ((new_reply + "\n\n") if new_reply else "") + (
+                        "⚠️ Regenerate mendeteksi permintaan baca GitHub, tetapi akun ini belum memiliki tool GitHub yang aktif."
+                    )
+
+                if github_calls:
+                    github_history = list(activity_history)
+                    pending_github_calls = list(github_calls)
+                    github_round = 0
+                    github_total_calls = 0
+                    github_read_context_chars = 0
+                    while pending_github_calls and github_round < 64 and github_total_calls < 320:
+                        github_round += 1
+                        round_outputs = []
+                        for github_call in pending_github_calls:
+                            github_total_calls += 1
+                            call_id = github_call.get("call_id")
+                            github_args = {}
+                            try:
+                                github_args = json.loads(github_call.get("arguments") or "{}")
+                                if not isinstance(github_args, dict):
+                                    raise ValueError("Argumen GitHub harus berupa objek.")
+                                await edit_turn_status_message(
+                                    interaction.message, stage="regenerate_github_tool",
+                                    content=github_tool_progress_text(github_call.get("name"), github_args),
+                                )
+                                if not await is_plugin_enabled(user_id, "github"):
+                                    raise PluginPolicyError("Plugin GitHub sedang dinonaktifkan.")
+                                from clouzer_github_extended import github_tool_permission, is_extended_github_tool
+                                write_tools = {"github_create_branch", "github_create_file", "github_update_file"}
+                                permission = (
+                                    github_tool_permission(github_call["name"])
+                                    if is_extended_github_tool(github_call["name"])
+                                    else ("write" if github_call["name"] in write_tools else "read")
+                                )
+                                decision = await evaluate_plugin_call(
+                                    user_id, "github", [permission], requires_approval=False
+                                )
+                                if decision["requires_approval"] and not await request_github_approval(
+                                    interaction.user, github_call["name"], github_args
+                                ):
+                                    raise PluginPolicyError("Persetujuan GitHub tidak diberikan; operasi dibatalkan.")
+
+                                if github_call.get("name") == "github_read_file":
+                                    async def _regen_read_progress(progress):
+                                        total = max(1, int(progress.get("total_chars") or 1))
+                                        done = min(total, int(progress.get("read_chars") or 0))
+                                        percent = min(100, int(done * 100 / total))
+                                        await edit_turn_status_message(
+                                            interaction.message, stage="regenerate_github_read",
+                                            content=(
+                                                "◉ **GitHub** · *Membaca "
+                                                + str(progress.get("path") or github_args.get("path") or "file")
+                                                + " — " + str(percent) + "% selesai*"
+                                            ),
+                                        )
+                                    result = await read_complete_github_file(
+                                        execute_github_tool, user_id, github_args,
+                                        self.bot_instance.http_session,
+                                        progress_callback=_regen_read_progress,
+                                    )
+                                    read_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
+                                    read_chars = len(result.get("content") or "")
+                                    if github_read_context_chars + read_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Konten GitHub pada Regenerate melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter; file ini tidak diteruskan ke model."
+                                        )
+                                    github_read_context_chars += read_chars
+                                    if result.get("complete") is True:
+                                        github_read_completed_paths.add(read_path)
+                                else:
+                                    result = await execute_github_tool(
+                                        user_id, github_call["name"], github_args,
+                                        self.bot_instance.http_session,
+                                    )
+                                result_text = json.dumps({"success": True, "data": result}, ensure_ascii=False)
+                            except Exception as plugin_exc:
+                                logging.exception(
+                                    "[REGENERATE-GITHUB] tool failed user_id=%s tool=%s",
+                                    user_id, github_call.get("name"),
+                                )
+                                result_text = json.dumps(
+                                    {"success": False, "reason": str(plugin_exc)[:1000]}, ensure_ascii=False
+                                )
+                            if call_id:
+                                round_outputs.extend([
+                                    github_call,
+                                    {"type": "function_call_output", "call_id": call_id,
+                                     "output": result_text[:500000] if github_call.get("name") == "github_read_file" else result_text[:30000]},
+                                ])
+                        github_history.extend(round_outputs)
+                        follow_text, next_calls = await self.bot_instance.run_responses_ai(
+                            original_messages, interaction.message, mode,
+                            allow_tools=True, allow_image_tool=allow_image_tool,
+                            extra_input=github_history, additional_tools=turn_plugin_tools,
+                        )
+                        if follow_text:
+                            new_reply = follow_text
+                        next_calls_raw = list(next_calls or [])
+                        activity_before = len(activity_history)
+                        next_calls = await _consume_regen_activity(next_calls_raw)
+                        if len(activity_history) > activity_before:
+                            github_history.extend(activity_history[activity_before:])
+                        pending_github_calls = [
+                            fc for fc in (next_calls or []) if fc.get("name") in github_tool_names
+                        ]
+                        function_calls.extend(
+                            fc for fc in (next_calls or []) if fc.get("name") not in github_tool_names
+                        )
+                        # A status-only response is not the final answer. Continue with the
+                        # same conversation/tool outputs until the model chooses an action
+                        # or returns actual user-facing text.
+                        for _status_retry in range(3):
+                            had_activity_only = (
+                                any(fc.get("name") == ACTIVITY_TOOL_NAME for fc in next_calls_raw)
+                                and not pending_github_calls and not follow_text
+                            )
+                            if not had_activity_only:
+                                break
+                            follow_text, next_calls_raw = await self.bot_instance.run_responses_ai(
+                                original_messages, interaction.message, mode,
+                                allow_tools=True, allow_image_tool=allow_image_tool,
+                                extra_input=github_history, additional_tools=turn_plugin_tools,
+                            )
+                            if follow_text:
+                                new_reply = follow_text
+                            activity_before = len(activity_history)
+                            next_calls = await _consume_regen_activity(next_calls_raw)
+                            if len(activity_history) > activity_before:
+                                github_history.extend(activity_history[activity_before:])
+                            pending_github_calls = [
+                                fc for fc in (next_calls or []) if fc.get("name") in github_tool_names
+                            ]
+                            function_calls.extend(
+                                fc for fc in (next_calls or []) if fc.get("name") not in github_tool_names
+                            )
+                    if pending_github_calls:
+                        new_reply = ((new_reply + "\n\n") if new_reply else "") + (
+                            "⚠️ Regenerate berhenti pada batas langkah GitHub; hasil tidak dinyatakan lengkap."
+                        )
+                    if github_read_intent:
+                        incomplete = [
+                            requested for requested in requested_file_paths
+                            if not any(github_requested_file_matches(requested, done) for done in github_read_completed_paths)
+                        ]
+                        if incomplete:
+                            new_reply = ((new_reply + "\n\n") if new_reply else "") + (
+                                "⚠️ Pembacaan GitHub belum terverifikasi lengkap untuk: "
+                                + ", ".join(sorted(incomplete)) + "."
+                            )
+                    function_calls = [
+                        fc for fc in function_calls if fc.get("name") not in github_tool_names
+                    ]
 
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
@@ -6169,7 +6399,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     except Exception:
                         activity_args = {}
                     activity_message = normalize_activity_message(
-                        activity_args.get("message") if isinstance(activity_args, dict) else None
+                        activity_args.get("message") if isinstance(activity_args, dict) else None,
+                        activity_args.get("service") if isinstance(activity_args, dict) else None,
                     )
                     activity_displayed = False
                     if activity_message:
@@ -6309,6 +6540,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_read_incomplete = False
                     github_read_completed_paths = set()
                     github_read_failed_paths = set()
+                    github_read_context_chars = 0
                     # Keep the model/tool exchange alive until the model has no more GitHub
                     # calls. Force github_read_file after discovery when the user asked for
                     # content, and force further chunks until complete=true.
@@ -6366,10 +6598,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             status_msg,
                                             stage="github_file_read_chunk",
                                             content=(
-                                                "🐙 *Membaca isi GitHub: "
+                                                "◉ **GitHub** · *Membaca `"
                                                 + str(progress.get("path") or github_args.get("path") or "file")
-                                                + " — potongan " + str(progress.get("chunk") or 1)
-                                                + ", " + str(percent) + "%...*"
+                                                + "` — " + str(percent) + "% selesai*"
                                             ),
                                         )
                                     result = await read_complete_github_file(
@@ -6379,6 +6610,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         self.http_session,
                                         progress_callback=_github_read_progress,
                                     )
+                                    read_content_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
+                                    if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Total konten GitHub yang diminta melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter. File ini tidak ditambahkan "
+                                            "ke konteks dan tidak dihitung selesai; pecah permintaan menjadi beberapa giliran."
+                                        )
+                                    github_read_context_chars += read_content_chars
                                 else:
                                     result = await execute_github_tool(
                                         user.id, github_call["name"], github_args, self.http_session
@@ -6437,14 +6676,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     },
                                 ])
                         github_history.extend(round_outputs)
-                        await edit_turn_status_message(
-                            status_msg,
-                            stage="github_tools_completed",
-                            content=(
-                                "🐙 *GitHub: hasil tahap " + str(github_round)
-                                + " diterima. Memeriksa apakah masih ada file/chunk lanjutan...*"
-                            ),
-                        )
+                        # The next model-authored activity describes the next meaningful step.
                         try:
                             remaining_requested_files = {
                                 requested_path for requested_path in requested_file_paths
@@ -6479,13 +6711,39 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             )
                             if plugin_follow_text:
                                 reply_text = plugin_follow_text
+                            # Activity narration may be returned alongside (or before) the next
+                            # connector call. Display it and preserve its function-call pair.
+                            next_calls = list(next_calls or [])
+                            next_activity_calls = [
+                                fc for fc in next_calls if fc.get("name") == ACTIVITY_TOOL_NAME
+                            ]
+                            for activity_call in next_activity_calls:
+                                try:
+                                    activity_args = json.loads(activity_call.get("arguments") or "{}")
+                                except Exception:
+                                    activity_args = {}
+                                activity_message = normalize_activity_message(
+                                    activity_args.get("message") if isinstance(activity_args, dict) else None,
+                                    activity_args.get("service") if isinstance(activity_args, dict) else None,
+                                )
+                                displayed = bool(activity_message) and await edit_turn_status_message(
+                                    status_msg, stage="model_authored_activity",
+                                    content=activity_message,
+                                )
+                                if activity_call.get("call_id"):
+                                    github_history.extend([
+                                        activity_call,
+                                        {"type": "function_call_output", "call_id": activity_call["call_id"],
+                                         "output": activity_tool_output(bool(displayed))},
+                                    ])
+                            next_calls = [
+                                fc for fc in next_calls if fc.get("name") != ACTIVITY_TOOL_NAME
+                            ]
                             pending_github_calls = [
-                                fc for fc in (next_calls or [])
-                                if fc.get("name") in github_tool_names
+                                fc for fc in next_calls if fc.get("name") in github_tool_names
                             ]
                             function_calls = [
-                                fc for fc in (next_calls or [])
-                                if fc.get("name") not in github_tool_names
+                                fc for fc in next_calls if fc.get("name") not in github_tool_names
                             ]
                         except Exception:
                             logging.exception(

@@ -64,6 +64,6 @@ def github_tool_progress_text(
     """Build an honest user-facing progress label from the operation actually invoked."""
     args = arguments if isinstance(arguments, dict) else {}
     label = _GITHUB_PROGRESS_LABELS.get(str(tool_name), "Menjalankan operasi GitHub")
-    repository = str(args.get("repository") or args.get("repo") or "").strip()
+    repository = str(args.get("repository") or args.get("repository_full_name") or args.get("repo_full_name") or args.get("repo") or "").strip()
     detail = " · " + repository if repository else ""
-    return f"🐙 *{label}*{detail} ({max(1, int(index))}/{max(1, int(total))})..."
+    return f"◉ **GitHub** · *{label}*{detail}"
