@@ -5,7 +5,8 @@ from typing import Any, Awaitable, Callable
 
 
 CHUNK_CHARS = 32_000
-MAX_CHUNKS = 16
+MIN_CHUNK_CHARS = 8_000
+MAX_CHUNKS = 64
 MAX_READ_CHARS = 450_000
 
 
@@ -37,6 +38,11 @@ async def read_complete_github_file(
         raise ValueError("Pembacaan file lengkap harus dimulai dari offset 0; pagination dikelola internal.")
 
     ref = arguments.get("ref")
+    requested_chunk_chars = arguments.get("max_chars", CHUNK_CHARS)
+    if (isinstance(requested_chunk_chars, bool) or not isinstance(requested_chunk_chars, int)
+            or not 1000 <= requested_chunk_chars <= 300000):
+        raise ValueError("Ukuran potongan GitHub harus 1.000–300.000 karakter.")
+    chunk_chars = max(MIN_CHUNK_CHARS, min(requested_chunk_chars, CHUNK_CHARS))
     offset = start_offset
     chunks: list[str] = []
     expected_sha: str | None = None
@@ -50,7 +56,7 @@ async def read_complete_github_file(
             "repository": repository,
             "path": path,
             "offset": offset,
-            "max_chars": CHUNK_CHARS,
+            "max_chars": chunk_chars,
         }
         if ref is not None:
             request["ref"] = ref
@@ -84,7 +90,7 @@ async def read_complete_github_file(
             raise RuntimeError("File GitHub berubah saat sedang dibaca; hasil parsial tidak akan dianggap lengkap.")
         if len(content) == 0 and not complete:
             raise RuntimeError("GitHub mengembalikan potongan kosong sebelum akhir file.")
-        if len(content) > CHUNK_CHARS:
+        if len(content) > chunk_chars:
             raise RuntimeError("Ukuran potongan GitHub melebihi batas chunk yang diminta.")
         chunks.append(content)
         chunk_count += 1
