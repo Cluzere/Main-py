@@ -143,7 +143,7 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
     for key in set(required + tuple(x for x in optional if x)):
         if key in {"recursive","draft","maintainer_can_modify","prerelease"}:
             props[key] = {"type":"boolean"}
-        elif key in {"page","per_page","number","run_id","job_id","milestone","timeout_seconds","max_bytes"}:
+        elif key in {"page","per_page","number","run_id","job_id","milestone","timeout_seconds","max_bytes","limit"}:
             props[key] = {"type":"integer","minimum":1}
         elif key == "workflow_id":
             # GitHub accepts either a numeric workflow ID or a workflow filename such as android.yml.
