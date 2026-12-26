@@ -122,6 +122,11 @@ OPS: dict[str, tuple] = {
     "github_list_user_org_memberships": ({"metadata":"read"}, "GET", "/users/{username}/orgs", ("username",), ("per_page","page"), ()),
     "github_list_installations": ({"metadata":"read"}, "GET", "/app/installations", (), ("per_page","page"), ()),
     "github_list_installed_accounts": ({"metadata":"read"}, "GET", "/app/installations", (), ("per_page","page"), ()),
+
+    "github_list_pull_request_review_threads": ({"pull_requests":"read"}, "POST", "/graphql", ("repository","number"), ("cursor",), ()),
+    "github_resolve_review_thread": ({"pull_requests":"write"}, "POST", "/graphql", ("thread_id",), (), ()),
+    "github_unresolve_review_thread": ({"pull_requests":"write"}, "POST", "/graphql", ("thread_id",), (), ()),
+    "github_enable_auto_merge": ({"pull_requests":"write"}, "POST", "/graphql", ("pull_request_id",), ("merge_method",), ()),
     "github_remove_reaction_from_issue_comment": ({"issues":"write"}, "DELETE", "/issues/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
     "github_remove_reaction_from_pr": ({"issues":"write"}, "DELETE", "/issues/{number}/reactions/{reaction_id}", ("repository","number","reaction_id"), (), ()),
     "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/pulls/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
@@ -158,6 +163,8 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
             props[key] = {"type":"string","enum":["asc","desc"]}
         elif key == "sort":
             props[key] = {"type":"string","enum":["created","updated","comments"]}
+        elif key == "merge_method":
+            props[key] = {"type":"string","enum":["MERGE","SQUASH","REBASE"]}
         else:
             max_len = 10000 if key in {"body","query","message"} else 500
             props[key] = {"type":"string","minLength":1,"maxLength":max_len}
@@ -211,6 +218,41 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     else:
         token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
         headers=_headers(token)
+    if name in {"github_list_pull_request_review_threads","github_resolve_review_thread",
+                "github_unresolve_review_thread","github_enable_auto_merge"}:
+        owner_repo = str(args.get("repository") or "").split("/", 1)
+        if name == "github_list_pull_request_review_threads":
+            if len(owner_repo) != 2:
+                raise ValueError("Repository harus owner/repository.")
+            query_text = """query($owner:String!,$name:String!,$number:Int!,$cursor:String){
+              repository(owner:$owner,name:$name){pullRequest(number:$number){
+                reviewThreads(first:100,after:$cursor){nodes{id,isResolved,path,line,comments(first:100){nodes{id,body,author{login},createdAt,updatedAt,originalLine}}}
+                pageInfo{hasNextPage,endCursor}}}}}"""
+            variables = {"owner":owner_repo[0],"name":owner_repo[1],"number":int(args["number"]),
+                         "cursor":args.get("cursor")}
+        elif name in {"github_resolve_review_thread","github_unresolve_review_thread"}:
+            action = "resolveReviewThread" if name == "github_resolve_review_thread" else "unresolveReviewThread"
+            query_text = f"""mutation($threadId:ID!){{{action}(input:{{threadId:$threadId}}){{thread{{id,isResolved}}}}}}"""
+            variables = {"threadId":args["thread_id"]}
+        else:
+            query_text = """mutation($pullRequestId:ID!,$mergeMethod:PullRequestMergeMethod!){
+              enablePullRequestAutoMerge(input:{pullRequestId:$pullRequestId,mergeMethod:$mergeMethod}){
+                pullRequest{autoMergeRequest{enabledAt,mergeMethod}}}}"""
+            variables = {"pullRequestId":args["pull_request_id"],
+                         "mergeMethod":args.get("merge_method","SQUASH")}
+        async with session.post(API + "/graphql", headers={**headers,"Content-Type":"application/json"},
+                                json={"query":query_text,"variables":variables},
+                                timeout=aiohttp.ClientTimeout(total=45),allow_redirects=False) as response:
+            raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise RuntimeError("Respons GraphQL GitHub melewati batas ukuran.")
+            if response.status != 200:
+                raise RuntimeError(f"GitHub GraphQL gagal (HTTP {response.status}; request_id={_github_request_id(response)}).")
+            data = _parse_github_json(raw,response,name)
+            if not isinstance(data,dict) or data.get("errors"):
+                errors = data.get("errors") if isinstance(data,dict) else None
+                raise RuntimeError("GitHub GraphQL mengembalikan error: " + json.dumps(errors,ensure_ascii=False)[:1000])
+            return {"operation":name,"data":data.get("data")}
     if name in {"github_delete_file", "github_delete_branch"}:
         repository_url = _repo_base(args["repository"])
         async with session.get(
