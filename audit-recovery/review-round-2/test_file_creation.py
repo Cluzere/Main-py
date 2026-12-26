@@ -172,6 +172,8 @@ Jangan mengklaim berhasil jika file belum benar-benar dibuat dan dikirim."""
     def test_explicit_markdown_output_is_still_detected(self):
         prompts = (
             "Buat file TES_CLOUZER.md",
+            "Buat file summary.md",
+            "Tolong membuat laporan PDF",
             "Buat ringkasan dalam format Markdown",
             "Buat dokumen, format PDF.",
         )
