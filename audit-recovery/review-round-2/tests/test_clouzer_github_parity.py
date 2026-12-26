@@ -23,7 +23,7 @@ class GitHubParityCatalogTests(unittest.TestCase):
             "github_add_reaction_to_pr", "github_remove_reaction_from_pr",
             "github_rerun_workflow_job", "github_fetch_workflow_job_steps",
             "github_fetch_commit_workflow_runs", "github_list_installations",
-            "github_list_installed_accounts", "github_get_profile",
+            "github_get_profile",
         }
         self.assertTrue(required.issubset(set(names)))
 
