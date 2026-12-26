@@ -6230,6 +6230,16 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     result = await execute_github_tool(
                                         user.id, github_call["name"], github_args, self.http_session
                                     )
+                                if github_call.get("name") == "github_read_file":
+                                    serialized_read_result = json.dumps(
+                                        {"success": True, "data": result}, ensure_ascii=False
+                                    )
+                                    if len(serialized_read_result) > 500000:
+                                        raise RuntimeError(
+                                            "File berhasil diambil dari GitHub, tetapi terlalu besar untuk dikirim utuh "
+                                            "ke konteks analisis dalam satu respons (batas aman 500.000 karakter). "
+                                            "Tidak akan ditandai complete untuk peringkasan."
+                                        )
                                 if github_call["name"] in {"github_get_repository_tree", "github_list_directory"}:
                                     github_discovery_seen = True
                                 if github_call["name"] == "github_read_file":
