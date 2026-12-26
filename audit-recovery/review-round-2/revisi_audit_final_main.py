@@ -5176,7 +5176,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
 - Berikan kesimpulan setelah evaluasi, lalu jelaskan alasan utama, risiko/pengecualian, dan langkah konkret yang relevan.
 - Jangan tampilkan chain-of-thought atau monolog penalaran internal. Sajikan hasil analisis yang terstruktur, alasan yang bisa diperiksa, tingkat kepastian, dan kesimpulan akhir secara jelas.
 """
-        tools: list[dict] = [{"type": "web_search"}]
+        tools: list[dict] = [{"type": "web_search"}] if allow_tools else []
         if allow_tools or file_generation:
             tools.append(activity_tool_definition())
             instructions = str(instructions or "") + """\n\nAKTIVITAS LIVE UNTUK PENGGUNA:\n- Kamu boleh memakai tool clouzer_report_activity untuk mengirim pembaruan progres alami dalam bahasa pengguna.\n- Gunakan hanya saat benar-benar ada pekerjaan multi-langkah atau jeda yang berarti; jangan gunakan untuk percakapan sederhana.\n- Tulis kalimat spesifik berdasarkan tugas, file, nama repository, format, atau tahap yang sedang kamu kerjakan. Variasikan kalimat secara alami; jangan mengulang pola/template yang sama.\n- Narasikan tindakan yang sedang dimulai, bukan hasil yang belum terjadi. Jangan mengklaim file sudah terbaca, pustaka sudah dipilih, build berhasil, atau operasi selesai sebelum tool/validasi membuktikannya.\n- Maksimal satu pembaruan per tahap bermakna. Setelah mengirimnya, lanjutkan pekerjaan; jangan berhenti hanya untuk memberi status."""
