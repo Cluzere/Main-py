@@ -154,7 +154,7 @@ def detect_requested_file_format(prompt: str) -> str | None:
                     continue
                 # "buat ringkasan file README.md" asks to summarize an input file,
                 # not to generate another Markdown attachment.
-                if match.group(0).startswith(".") and re.search(
+                if match.start() > 0 and segment[match.start() - 1] == "." and re.search(
                     r"\b(?:ringkasan|rangkum|summary|summarize|summarise)\s+(?:file\s+)?"
                     r"[A-Za-z0-9_-]+\.[A-Za-z0-9]+\b",
                     between + match.group(0),
