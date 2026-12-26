@@ -24,8 +24,8 @@ _FORMAT_PATTERNS = {
     "rtf": re.compile(r"(?<![a-z0-9])(?:\.rtf|rtf|rich text format)(?![a-z0-9])", re.I),
     "odt": re.compile(r"(?<![a-z0-9])(?:\.odt|odt|opendocument)(?![a-z0-9])", re.I),
 }
-_CREATE_RE = re.compile(r"\b(?:buatkan|bikinkan|bikin|buat|jadikan|simpan|ekspor|export|generate|create|susun)\b", re.I)
-_EXPLICIT_ACTION_RE = re.compile(r"\b(?:buatkan|bikinkan|tolong buat|tolong bikin|buat file|bikin file|jadikan file|simpan sebagai|export ke)\b", re.I)
+_CREATE_RE = re.compile(r"\b(?:membuatkan|membuat|buatkan|bikinkan|bikin|buat|menyusun|menyusun|susun|menghasilkan|hasilkan|jadikan|simpan|mengekspor|ekspor|export|generate|create)\b", re.I)
+_EXPLICIT_ACTION_RE = re.compile(r"\b(?:membuatkan|membuat|buatkan|bikinkan|tolong buat|tolong bikin|tolong membuat|tolong menyusun|buat file|bikin file|jadikan file|simpan sebagai|export ke)\b", re.I)
 
 _FILE_RETRY_COMMAND_RE = re.compile(
     r"^(?:ulangi|ulang|coba lagi|buat lagi|lanjutkan|lanjut|teruskan|retry)(?:\s+(?:dong|ya|tolong|please))*[.!?]*$",
@@ -119,7 +119,7 @@ def detect_requested_file_format(prompt: str) -> str | None:
     clauses = re.split(
         r"[.!?;\n]+|\b(?:tapi|tetapi|namun|melainkan|but|however)\b|,"
         r"\s*(?=(?:jangan|jgn|tidak|bukan|dilarang|tanpa|hindari|never|do not|don't|"
-        r"buatkan|bikinkan|bikin|buat|jadikan|simpan|ekspor|export|generate|create|susun)\b)",
+        r"membuatkan|membuat|buatkan|bikinkan|bikin|buat|menyusun|menyusun|susun|menghasilkan|hasilkan|jadikan|simpan|mengekspor|ekspor|export|generate|create)\b)",
         value,
         flags=re.I,
     )
@@ -147,7 +147,10 @@ def detect_requested_file_format(prompt: str) -> str | None:
                 # "buat ringkasan file README.md" asks to summarize an input file,
                 # not to generate another Markdown attachment.
                 if match.group(0).startswith(".") and re.search(
-                    r"\b(?:ringkasan|rangkum|summary|summarize|summarise)\b", between, re.I
+                    r"\b(?:ringkasan|rangkum|summary|summarize|summarise)\s+(?:file\s+)?"
+                    r"[A-Za-z0-9_-]+\.[A-Za-z0-9]+\b",
+                    between + match.group(0),
+                    re.I,
                 ):
                     continue
                 positive_formats.append((match.start(), fmt))
