@@ -18,7 +18,7 @@ import aiohttp
 
 from clouzer_github_app import (
     API, MAX_RESPONSE_BYTES, _headers, _github_request_id, _parse_github_json,
-    _installation_token_with_permissions, _jwt,
+    _installation_token_with_permissions,
 )
 
 # name: (permission profile, HTTP method, endpoint template, required args, optional args, body args)
@@ -118,8 +118,6 @@ OPS: dict[str, tuple] = {
 
     "github_get_users_recent_prs_in_repo": ({"pull_requests":"read"}, "GET", "/pulls", ("repository",), ("state","sort","direction","per_page","page"), ()),
     "github_list_user_orgs": ({"metadata":"read"}, "GET", "/users/{username}/orgs", ("username",), ("per_page","page"), ()),
-    "github_list_installations": ({"metadata":"read"}, "GET", "/app/installations", (), ("per_page","page"), ()),
-    "github_list_installed_accounts": ({"metadata":"read"}, "GET", "/app/installations", (), ("per_page","page"), ()),
 
     "github_list_pull_request_review_threads": ({"pull_requests":"read"}, "POST", "/graphql", ("repository","number"), ("cursor",), ()),
     "github_resolve_review_thread": ({"pull_requests":"write"}, "POST", "/graphql", ("thread_id",), (), ()),
@@ -211,12 +209,8 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     token_permissions = dict(permissions)
     if name == "github_delete_file" and str(args.get("path") or "").lstrip("/").startswith(".github/workflows/"):
         token_permissions["workflows"] = "write"
-    if name in {"github_list_installations","github_list_installed_accounts"}:
-        token = _jwt()
-        headers = _headers(token)
-    else:
-        token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
-        headers=_headers(token)
+    token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
+    headers=_headers(token)
     if name in {"github_list_pull_request_review_threads","github_resolve_review_thread",
                 "github_unresolve_review_thread","github_enable_auto_merge"}:
         owner_repo = str(args.get("repository") or "").split("/", 1)
@@ -252,7 +246,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                 errors = data.get("errors") if isinstance(data,dict) else None
                 raise RuntimeError("GitHub GraphQL mengembalikan error: " + json.dumps(errors,ensure_ascii=False)[:1000])
             return {"operation":name,"data":data.get("data")}
-    if name in {"github_delete_file", "github_delete_branch"}:
+    if name in {"github_delete_file", "github_delete_branch", "github_update_ref"}:
         repository_url = _repo_base(args["repository"])
         async with session.get(
             repository_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
@@ -272,7 +266,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         if not isinstance(default_branch, str) or not default_branch:
             raise RuntimeError("GitHub tidak mengembalikan default branch yang valid; penghapusan dibatalkan.")
         if target_branch == default_branch:
-            raise ValueError("Clouzer tidak boleh menghapus file atau branch default repository.")
+            raise ValueError("Clouzer tidak boleh menghapus atau memindahkan ref branch default repository.")
     if name=="github_wait_for_workflow_run":
         timeout_seconds=args.get("timeout_seconds",180)
         if isinstance(timeout_seconds,bool) or not isinstance(timeout_seconds,int) or not 15<=timeout_seconds<=300:
@@ -297,7 +291,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             await asyncio.sleep(8)
         return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
                 "html_url":last.get("html_url"),"completed":False,"timed_out":True}
-    base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_list_user_org_memberships","github_list_installations","github_list_installed_accounts","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
+    base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
         if key=="path" and not args.get("path"):
