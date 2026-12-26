@@ -1513,6 +1513,7 @@ class ViewStateStore:
         self.retention_seconds = float(retention_seconds)
         self._clock = clock
         self._entries: "OrderedDict[int, dict]" = OrderedDict()
+        self._copy_targets: "OrderedDict[int, dict]" = OrderedDict()
         self._dirty = False
         self._save_lock = asyncio.Lock()
         self._load()
@@ -1581,6 +1582,18 @@ class ViewStateStore:
             self._dirty = True
             self._enforce_limits()
 
+    def register_copy_target(self, control_message_id: int, *, owner_id: int, channel_id: int, first_message_id: int, chunk_message_ids: list[int]) -> None:
+        mid = int(control_message_id)
+        self._copy_targets[mid] = {"owner_id": int(owner_id), "channel_id": int(channel_id),
+                                   "message_ids": [int(first_message_id)] + [int(x) for x in chunk_message_ids][:100]}
+        self._copy_targets.move_to_end(mid)
+        while len(self._copy_targets) > 50000:
+            self._copy_targets.popitem(last=False)
+        self._dirty = True
+
+    def get_copy_target(self, message_id: int) -> dict | None:
+        return self._copy_targets.get(int(message_id))
+
     async def save(self) -> None:
         if not self._dirty:
             return
@@ -1642,7 +1655,7 @@ class ViewStateStore:
                 "first_message_id": int(entry.get("first_message_id") or 0),
                 "ts": entry["ts"],
             }
-        return {"version": 1, "entries": entries}
+        return {"version": 1, "entries": entries, "copy_targets": {str(mid): item for mid, item in self._copy_targets.items()}}
 
     def _write_atomic(self, payload: dict) -> None:
         tmp_path = f"{self.path}.tmp"
@@ -1717,6 +1730,17 @@ class ViewStateStore:
                 }))
             for _, mid, entry in sorted(loaded, key=lambda item: item[0]):
                 self._entries[mid] = entry
+            raw_targets = data.get("copy_targets", {})
+            if isinstance(raw_targets, dict):
+                for raw_mid, raw in raw_targets.items():
+                    if str(raw_mid).isdigit() and isinstance(raw, dict):
+                        owner, channel, ids = raw.get("owner_id"), raw.get("channel_id"), raw.get("message_ids")
+                        if isinstance(owner, int) and isinstance(channel, int) and isinstance(ids, list):
+                            clean = [int(x) for x in ids if str(x).isdigit()][:101]
+                            if clean:
+                                self._copy_targets[int(raw_mid)] = {"owner_id": owner, "channel_id": channel, "message_ids": clean}
+            while len(self._copy_targets) > 50000:
+                self._copy_targets.popitem(last=False)
             self._enforce_limits()
         except Exception as exc:
             # Jangan mengosongkan state lalu menimpa file yang rusak pada save berikutnya.
@@ -2309,11 +2333,14 @@ class AIResponseView(discord.ui.View):
                     control_message = sent
                 if len(regenerated_chunks) == 1:
                     await first_message.edit(content=regenerated_chunks[0], view=self)
-                state["response_text"] = regenerated_text
+                state["response_text"] = ""
                 state["chunk_message_ids"] = new_chunk_ids
                 state["first_message_id"] = first_message_id
                 state["channel_id"] = int(getattr(channel, "id", 0) or 0)
                 self.bot_instance.view_states.rekey(interaction.message.id, control_message.id)
+                self.bot_instance.view_states.register_copy_target(control_message.id, owner_id=int(state["owner_id"]),
+                    channel_id=int(getattr(channel, "id", 0) or 0),
+                    first_message_id=first_message_id, chunk_message_ids=new_chunk_ids)
                 await self.bot_instance.view_states.save()
             else:
                 await interaction.edit_original_response(content=regenerated_chunks[0], view=self)
@@ -2325,43 +2352,41 @@ class AIResponseView(discord.ui.View):
             else:
                 await interaction.edit_original_response(content=err_content, view=self)
 
-    @discord.ui.button(label="\U0001f4cb Salin Teks", style=discord.ButtonStyle.secondary, custom_id="ai_copy_text")
+    @discord.ui.button(label="📋 Salin Teks", style=discord.ButtonStyle.secondary, custom_id="ai_copy_text")
     async def copy_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        """Open a short-lived, single-use clipboard page hosted by the existing Wispbyte listener."""
-        state = await self._authorize(interaction)
-        if state is None:
+        """Ambil ulang semua blok dari Discord; Wispbyte hanya menyimpan ID pesan."""
+        message = interaction.message
+        target = self.bot_instance.view_states.get_copy_target(message.id) if message else None
+        if not target:
+            await reply_ephemeral(interaction, "⌛ Indeks salin tidak ditemukan. Pesan ini mungkin dibuat sebelum fitur permanen aktif.")
             return
-
-        msg_content = state.get("response_text")
-        if not msg_content and interaction.message is not None:
-            msg_content = interaction.message.content
-        if not msg_content and interaction.message is not None and interaction.message.embeds:
-            msg_content = interaction.message.embeds[0].description or ""
-
-        safe_content = scrub_secrets(scrub_base64_text(str(msg_content or ""))).strip()
-        if not safe_content:
-            await reply_ephemeral(interaction, "⚠️ Tidak ada teks jawaban yang bisa disalin dari pesan ini.")
+        if interaction.user.id != target["owner_id"]:
+            await reply_ephemeral(interaction, "⚠️ Tombol ini hanya bisa digunakan oleh pemilik jawaban.")
             return
         try:
-            token = create_clipboard_payload(safe_content)
-            url = clipboard_public_url(token)
+            channel = self.bot_instance.get_channel(target["channel_id"])
+            if channel is None:
+                channel = await self.bot_instance.fetch_channel(target["channel_id"])
+            chunks = []
+            for mid in target["message_ids"]:
+                source = await channel.fetch_message(mid)
+                if source.author.id != self.bot_instance.user.id:
+                    raise RuntimeError("Sumber jawaban bukan pesan bot.")
+                chunks.append(source.content or "")
+            text_value = scrub_secrets(scrub_base64_text("\n".join(chunks))).strip()
+            if not text_value:
+                await reply_ephemeral(interaction, "⚠️ Isi jawaban di Discord sudah tidak tersedia atau kosong.")
+                return
+            token = create_clipboard_payload(text_value)
             view = discord.ui.View(timeout=300)
-            view.add_item(discord.ui.Button(
-                label="Buka Clipboard",
-                style=discord.ButtonStyle.link,
-                url=url,
-                emoji="📋",
-            ))
-            await interaction.response.send_message(
-                "📋 **Teks siap disalin.** Buka halaman ini lalu tekan **Salin Semua**. "
-                "Data sementara akan dihapus otomatis setelah penyalinan berhasil, "
-                "atau kedaluwarsa dalam 5 menit.",
-                view=view,
-                ephemeral=True,
-            )
+            view.add_item(discord.ui.Button(label="Buka Clipboard", style=discord.ButtonStyle.link,
+                                            url=clipboard_public_url(token), emoji="📋"))
+            await interaction.response.send_message("📋 **Teks lengkap siap disalin.** Data sementara hanya dibuat saat tombol dipakai dan dihapus setelah disalin atau setelah 5 menit.", view=view, ephemeral=True)
+        except discord.NotFound:
+            await reply_ephemeral(interaction, "⚠️ Sebagian pesan sumber sudah dihapus dari Discord.")
         except Exception:
-            logging.exception("Gagal membuat sesi clipboard sementara")
-            await reply_ephemeral(interaction, "⚠️ Halaman clipboard belum tersedia. Coba lagi nanti.")
+            logging.exception("Gagal mengambil ulang teks Discord untuk clipboard")
+            await reply_ephemeral(interaction, "⚠️ Gagal mengambil teks dari Discord. Coba lagi nanti.")
 
     @discord.ui.button(label="\U0001f4cb Kirim Teks via DM", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
     async def dm_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -7126,11 +7151,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 try:
                     button_state = self.view_states.get(status_msg.id)
                     if button_state is not None:
-                        button_state["response_text"] = reply_text
+                        button_state["response_text"] = ""
                         button_state["chunk_message_ids"] = chunk_message_ids
                         button_state["first_message_id"] = int(status_msg.id)
                         button_state["channel_id"] = int(getattr(target_channel, "id", 0) or 0)
                         self.view_states.rekey(status_msg.id, control_message.id)
+                        self.view_states.register_copy_target(control_message.id, owner_id=user.id,
+                            channel_id=int(getattr(target_channel, "id", 0) or 0),
+                            first_message_id=int(status_msg.id), chunk_message_ids=chunk_message_ids)
                         await self.view_states.save()
                 except Exception:
                     logging.exception("Gagal menyimpan gabungan chunk jawaban (%s)", scope_key)
