@@ -32,6 +32,7 @@ if _SCRIPT_MODULE_DIR not in sys.path:
 from clouzer_workload import WorkloadManager, WorkloadQueueFull
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
 from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
+from clouzer_github_finalization import synthesize_github_final_response
 from clouzer_github_read import (
     read_complete_github_file,
     github_read_request_metadata,
@@ -6811,55 +6812,47 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         fc for fc in function_calls if fc.get("name") not in github_tool_names
                     ]
 
-                # A GitHub tool chain can finish with activity-only output. In that
-                # case the connector work is complete, but the model has not produced
-                # a user-facing answer. Force one bounded, tool-free synthesis pass so
-                # the final response is generated from the verified tool outputs.
+                # Activity-only continuations are valid progress updates, not final answers.
+                # Once GitHub tools finish, force one bounded tool-free synthesis pass.
                 if github_calls and not reply_text and github_history:
-                    try:
-                        logging.warning(
-                            "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis "
-                            "reason=empty_model_text rounds=%d calls=%d",
-                            user.id, github_round, github_total_calls,
+                    logging.warning(
+                        "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis "
+                        "reason=empty_model_text rounds=%d calls=%d",
+                        user.id, github_round, github_total_calls,
+                    )
+                    synthesis_text, ignored_calls, synthesis_error = await synthesize_github_final_response(
+                        self.run_responses_ai,
+                        payload_messages,
+                        status_msg,
+                        mode,
+                        github_history,
+                    )
+                    if synthesis_text:
+                        reply_text = synthesis_text
+                        logging.info(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=text chars=%d",
+                            user.id, len(reply_text),
                         )
-                        synthesis_text, synthesis_calls = await self.run_responses_ai(
-                            payload_messages,
-                            status_msg,
-                            mode=mode,
-                            allow_tools=False,
-                            allow_image_tool=False,
-                            extra_input=github_history,
+                    else:
+                        logging.error(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=%s ignored_calls=%d",
+                            user.id, synthesis_error or "empty", ignored_calls,
                         )
-                        if synthesis_text and synthesis_text.strip():
-                            reply_text = synthesis_text.strip()
-                            logging.info(
-                                "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=text chars=%d",
-                                user.id, len(reply_text),
+                        github_last_error = github_last_error or (
+                            "final_synthesis_" + (synthesis_error or "empty")
+                        )
+                        if synthesis_error and synthesis_error != "empty":
+                            reply_text = (
+                                "⚠️ Tool GitHub sudah dijalankan, tetapi model gagal menyusun jawaban akhir "
+                                f"({synthesis_error}). Coba **Ulangi**; hasil tidak akan diklaim "
+                                "sebagai rangkuman yang berhasil."
                             )
                         else:
-                            logging.error(
-                                "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=empty "
-                                "ignored_calls=%d",
-                                user.id, len(synthesis_calls or []),
+                            reply_text = (
+                                "⚠️ Pembacaan GitHub telah mencapai tahap analisis, tetapi model tidak "
+                                "menghasilkan teks jawaban akhir. Coba **Ulangi**. Tidak ada rangkuman "
+                                "yang akan dikarang dari hasil tool."
                             )
-                    except Exception as synthesis_exc:
-                        logging.exception(
-                            "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=error",
-                            user.id,
-                        )
-                        github_last_error = github_last_error or "final_synthesis_failed"
-                        reply_text = (
-                            "⚠️ Tool GitHub sudah dijalankan, tetapi model gagal menyusun jawaban akhir "
-                            f"({type(synthesis_exc).__name__}). Coba **Ulangi**; hasil tidak akan diklaim "
-                            "sebagai rangkuman yang berhasil."
-                        )
-                    if not reply_text:
-                        github_last_error = github_last_error or "final_synthesis_empty"
-                        reply_text = (
-                            "⚠️ Pembacaan GitHub telah mencapai tahap analisis, tetapi model tidak "
-                            "menghasilkan teks jawaban akhir. Coba **Ulangi**. Tidak ada rangkuman "
-                            "yang akan dikarang dari hasil tool."
-                        )
 
                 if github_read_intent and not github_calls and github_route_failure:
                     reply_text = (
