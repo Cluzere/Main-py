@@ -32,7 +32,11 @@ if _SCRIPT_MODULE_DIR not in sys.path:
 from clouzer_workload import WorkloadManager, WorkloadQueueFull
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
 from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
-from clouzer_github_read import read_complete_github_file
+from clouzer_github_read import (
+    read_complete_github_file,
+    github_read_request_metadata,
+    select_github_read_recovery_tools,
+)
 from clouzer_file_creation import (
     detect_requested_file_format,
     create_document_file,
@@ -5011,6 +5015,7 @@ class ClouzerBot(commands.Bot):
         additional_tools: list[dict] | None = None,
         file_format: str | None = None,
         tool_choice: str | dict | None = None,
+        plugin_tools_only: bool = False,
     ) -> tuple[str, list[dict]]:
         """GWM admission precedes quota consumption and provider concurrency."""
         _diag_loop = asyncio.get_running_loop()
@@ -5075,6 +5080,7 @@ class ClouzerBot(commands.Bot):
                             allow_tools=allow_tools, allow_image_tool=allow_image_tool, extra_input=extra_input,
                             additional_tools=additional_tools,
                             tool_choice=tool_choice,
+                            plugin_tools_only=plugin_tools_only,
                             _diag_timing=attempt_diag,
                             file_generation=file_generation,
                             file_format=file_format,
@@ -5253,12 +5259,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 else:
                     raise ValueError(f"Tipe item lanjutan tidak didukung: {item_type!r}")
 
+        if plugin_tools_only and not additional_tools:
+            raise RuntimeError("Pemulihan GitHub read-only tidak memiliki tool yang tersedia.")
         payload = {
             "model": XINGCHI_MODEL,
             "instructions": instructions,
             "input": input_items,
-            "tools": tools if (allow_tools or file_generation) else [],
-            "tool_choice": (tool_choice if tool_choice is not None else "auto") if (allow_tools or file_generation) else "none",
+            "tools": list(additional_tools or []) if plugin_tools_only else (tools if (allow_tools or file_generation) else []),
+            "tool_choice": (tool_choice if tool_choice is not None else ("required" if plugin_tools_only else "auto")) if (allow_tools or file_generation or plugin_tools_only) else "none",
             "reasoning": {"effort": effort},
             "max_output_tokens": max_tokens,
             "stream": True,
@@ -6103,8 +6111,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 function_calls = [
                     fc for fc in function_calls if fc.get("name") != ACTIVITY_TOOL_NAME
                 ]
-                # If the model only emitted a status update, continue once with tools
-                # disabled so the user gets the actual answer/content rather than a status.
+                # A status-only first response must continue with tools enabled. Disabling
+                # tools here previously made GitHub execution impossible on this exact path.
                 if activity_calls and not function_calls and not str(reply_text or "").strip():
                     reply_text, function_calls = await self.run_responses_ai(
                         payload_messages,
@@ -6116,41 +6124,85 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         file_generation=bool(requested_file_format),
                         file_format=requested_file_format,
                         additional_tools=turn_plugin_tools,
-                        tool_choice="none",
+                        tool_choice="auto",
                     )
 
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
-                github_tool_names = {tool["name"] for tool in github_tools()}
+                github_tool_names = {tool["name"] for tool in turn_plugin_tools}
                 github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
+                latest_user_message = next(
+                    (
+                        message for message in reversed(payload_messages)
+                        if isinstance(message, dict) and message.get("role") == "user"
+                    ),
+                    {},
+                )
+                github_user_request_text = str(latest_user_message.get("content") or "")
+                github_read_intent, requested_file_basenames = github_read_request_metadata(
+                    github_user_request_text
+                )
+                github_route_failure = None
+
+                # If the model answers without invoking a GitHub function, recover with a
+                # required call against a minimal read-only GitHub catalog. This closes the
+                # gap where system instructions alone were expected to guarantee tool use.
+                if github_read_intent and turn_plugin_tools and not github_calls:
+                    recovery_tools = select_github_read_recovery_tools(turn_plugin_tools)
+                    if not recovery_tools:
+                        github_route_failure = "Katalog GitHub tidak menyediakan tool baca yang diperlukan."
+                    else:
+                        logging.warning(
+                            "[GITHUB-READ-ROUTING] user_id=%s intent=true initial_calls=0 recovery=required_read_only tools=%s",
+                            user.id,
+                            [tool.get("name") for tool in recovery_tools],
+                        )
+                        try:
+                            recovery_text, recovery_calls = await self.run_responses_ai(
+                                payload_messages,
+                                status_msg,
+                                mode=mode,
+                                allow_tools=False,
+                                allow_image_tool=False,
+                                extra_input=activity_history,
+                                additional_tools=recovery_tools,
+                                tool_choice="required",
+                                plugin_tools_only=True,
+                            )
+                            if recovery_text:
+                                reply_text = recovery_text
+                            recovered_github_calls = [
+                                call for call in (recovery_calls or [])
+                                if call.get("name") in github_tool_names
+                            ]
+                            function_calls.extend(
+                                call for call in (recovery_calls or [])
+                                if call.get("name") not in github_tool_names
+                            )
+                            github_calls = recovered_github_calls
+                            logging.info(
+                                "[GITHUB-READ-ROUTING] user_id=%s recovery_calls=%d github_calls=%d",
+                                user.id, len(recovery_calls or []), len(recovered_github_calls),
+                            )
+                            if not github_calls:
+                                github_route_failure = (
+                                    "Provider tidak mengembalikan function_call GitHub meskipun tool_choice=required."
+                                )
+                        except Exception as recovery_exc:
+                            github_route_failure = (
+                                type(recovery_exc).__name__ + ": " + str(recovery_exc)[:240]
+                            )
+                            logging.exception(
+                                "[GITHUB-READ-ROUTING] forced read-only tool recovery failed user_id=%s",
+                                user.id,
+                            )
+
                 if github_calls:
-                    github_tool_names = {tool["name"] for tool in turn_plugin_tools}
                     pending_github_calls = list(github_calls)
                     github_history = list(activity_history)
                     github_total_calls = 0
                     github_round = 0
                     github_last_error = None
-                    # Scope GitHub read orchestration to the latest user turn only.
-                    # Earlier user messages may contain old multi-file checklists; including
-                    # them here makes a later single-file request re-read unrelated files.
-                    latest_user_message = next(
-                        (
-                            message for message in reversed(payload_messages)
-                            if isinstance(message, dict) and message.get("role") == "user"
-                        ),
-                        {},
-                    )
-                    github_user_request_text = str(latest_user_message.get("content") or "")
-                    github_read_intent = bool(re.search(
-                        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\b|master[\s_-]*memory",
-                        github_user_request_text, re.I,
-                    ))
-                    requested_file_basenames = {
-                        os.path.basename(match.group(0)).casefold()
-                        for match in re.finditer(
-                            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
-                            github_user_request_text, re.I,
-                        )
-                    }
+                    # Read intent and named files were resolved before tool recovery.
                     github_discovery_seen = False
                     github_read_seen = False
                     github_read_incomplete = False
@@ -6381,6 +6433,11 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     function_calls = [
                         fc for fc in function_calls if fc.get("name") not in github_tool_names
                     ]
+
+                if github_read_intent and turn_plugin_tools and not github_calls and github_route_failure:
+                    reply_text = (
+                        (reply_text + "\n\n") if reply_text else ""
+                    ) + "⚠️ Permintaan baca GitHub terdeteksi, tetapi pemanggilan tool tidak berhasil: " + github_route_failure
 
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
                 if unsupported_calls:
