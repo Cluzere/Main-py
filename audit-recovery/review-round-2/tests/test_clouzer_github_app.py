@@ -130,6 +130,49 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app._GITHUB_FILE_CACHE_BYTES, 0)
         self.assertEqual(len(app._GITHUB_FILE_CACHE), 0)
 
+    async def test_github_read_pagination_revalidates_sha_and_uses_cached_blob(self):
+        import base64
+        import json
+
+        app._github_file_cache_clear()
+        payload = {
+            "type": "file",
+            "encoding": "base64",
+            "content": base64.b64encode(b"abcdef").decode("ascii"),
+            "sha": "a" * 40,
+        }
+
+        class FakeResponse:
+            status = 200
+            headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "CACHE1"}
+            async def read(self):
+                return json.dumps(payload).encode("utf-8")
+
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def __init__(self): self.get_count = 0
+            def get(self, *args, **kwargs):
+                self.get_count += 1
+                return FakeContext()
+
+        session = FakeSession()
+        args = {"repository": "owner/repo", "path": "README.md", "ref": "main",
+                "offset": 0, "max_chars": 3}
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+            first = await app.execute_github_tool(12345, "github_read_file", args, session)
+            second = await app.execute_github_tool(
+                12345, "github_read_file", {**args, "offset": 3}, session
+            )
+        self.assertEqual(first["content"], "abc")
+        self.assertFalse(first["cache_hit"])
+        self.assertEqual(second["content"], "def")
+        self.assertTrue(second["cache_hit"])
+        self.assertEqual(first["sha"], second["sha"])
+        self.assertEqual(session.get_count, 2)
+
     async def test_read_and_write_github_tools_are_exposed(self):
         tools = app.github_tools()
         names = {tool["name"] for tool in tools}
