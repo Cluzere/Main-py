@@ -687,22 +687,9 @@ async def execute_github_tool(
             str(int(discord_user_id)), str(arguments["repository"]).casefold(),
             path.casefold(), ref.strip(),
         )
+        # Revalidate the current GitHub blob SHA on every chunk request before
+        # serving cached bytes; branch names can move between separate reads.
         cached = _github_file_cache_get(cache_key)
-        if cached is not None:
-            decoded, cached_sha, cached_size = cached
-            if offset > len(decoded):
-                raise ValueError("Offset pembacaan file melampaui ukuran file.")
-            end_offset = min(len(decoded), offset + max_chars)
-            return {
-                "repository": arguments["repository"], "path": path,
-                "content": decoded[offset:end_offset], "sha": cached_sha,
-                "size_bytes": cached_size, "total_chars": len(decoded),
-                "offset": offset,
-                "next_offset": end_offset if end_offset < len(decoded) else None,
-                "complete": end_offset >= len(decoded),
-                "truncated": end_offset < len(decoded),
-                "cache_hit": True,
-            }
         url = base + "/contents/" + quote(path, safe="/")
         if ref.strip():
             url += "?ref=" + quote(ref.strip(), safe="")
@@ -806,6 +793,21 @@ async def execute_github_tool(
     if tool_name == "github_read_file":
         if not isinstance(data, dict) or data.get("type") != "file":
             raise RuntimeError("Path tidak menunjuk ke file biasa.")
+        if cached is not None and data.get("sha") == cached[1]:
+            cached_decoded, cached_sha, cached_size = cached
+            if offset > len(cached_decoded):
+                raise ValueError("Offset pembacaan file melampaui ukuran file.")
+            end_offset = min(len(cached_decoded), offset + max_chars)
+            return {
+                "repository": arguments["repository"], "path": path,
+                "content": cached_decoded[offset:end_offset], "sha": cached_sha,
+                "size_bytes": cached_size, "total_chars": len(cached_decoded),
+                "offset": offset,
+                "next_offset": end_offset if end_offset < len(cached_decoded) else None,
+                "complete": end_offset >= len(cached_decoded),
+                "truncated": end_offset < len(cached_decoded),
+                "cache_hit": True,
+            }
         blob_data = data
         if data.get("encoding") != "base64" or not data.get("content"):
             blob_sha = data.get("sha")
