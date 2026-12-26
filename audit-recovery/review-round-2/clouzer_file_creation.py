@@ -100,24 +100,52 @@ def normalize_pending_file_task(raw: object) -> dict | None:
 
 
 def detect_requested_file_format(prompt: str) -> str | None:
+    """Return a format only for a positive create/export action targeting it.
+
+    Mentions in read, audit, prohibition, and capability requests are not
+    generation intent. Clauses are evaluated independently so a later positive
+    request ("jangan buat MD, tapi buat PDF") still works.
+    """
     value = str(prompt or "").strip()
-    if not value or not _CREATE_RE.search(value):
+    if not value:
         return None
     low = value.lower()
-    # Detect interrogative requests by their sentence form, not by isolated
-    # capability words anywhere in the specification. A document request may
-    # legitimately contain phrases such as "teks dapat diseleksi".
     starts_as_question = bool(re.match(
         r"^\s*(?:apakah|bisakah|dapatkah|mampukah|sudahkah|udahkah)\b", low
     ))
     capability_question = low.rstrip().endswith("?") and bool(re.search(
         r"\b(?:bisa|dapat|mampu|sudah|udah)\b", low
     ))
+    clauses = re.split(
+        r"[.!?;\n]+|\b(?:tapi|tetapi|namun|melainkan|but|however)\b|,"
+        r"\s*(?=(?:jangan|jgn|tidak|bukan|dilarang|tanpa|hindari|never|do not|don't|"
+        r"buatkan|bikinkan|bikin|buat|jadikan|simpan|ekspor|export|generate|create|susun)\b)",
+        value,
+        flags=re.I,
+    )
+    negative_clause = re.compile(
+        r"\b(?:jangan|jgn|tidak|bukan|dilarang|tanpa|hindari|never|do not|don't|"
+        r"must not|not allowed)\b", re.I
+    )
+    positive_actions = []
+    positive_formats = []
+    for clause in clauses:
+        segment = clause.strip()
+        if not segment or negative_clause.search(segment):
+            continue
+        action = _CREATE_RE.search(segment)
+        if action:
+            positive_actions.append(action)
+            positive_formats.extend(
+                (match.start(), fmt)
+                for fmt, pattern in _FORMAT_PATTERNS.items()
+                if (match := pattern.search(segment))
+            )
+    if not positive_actions:
+        return None
     if (starts_as_question or capability_question) and not _EXPLICIT_ACTION_RE.search(low):
         return None
-    matches = [(match.start(), fmt) for fmt, pattern in _FORMAT_PATTERNS.items() if (match := pattern.search(value))]
-    return min(matches)[1] if matches else None
-
+    return min(positive_formats)[1] if positive_formats else None
 
 def build_file_generation_system_instruction(format_name: str, prompt: str = "") -> str:
     """Explain the local file-generation architecture to the model for file requests."""
