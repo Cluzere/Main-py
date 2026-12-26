@@ -26,7 +26,7 @@ def activity_tool_definition() -> dict:
         "name": ACTIVITY_TOOL_NAME,
         "description": (
             "Kirim satu pembaruan aktivitas singkat ketika benar-benar melakukan pekerjaan "
-            "multi-langkah. Tulis progres alami, spesifik pada tugas/objek/langkah. Pilih service "
+            "multi-langkah. Tulis progres alami dalam bahasa pengguna, spesifik pada tugas/objek/langkah. Pilih service "
             "yang sedang dipakai: github, box, drive, web, browser, file, image, audio, plugin, "
             "analysis, atau general. Ini status, bukan jawaban akhir. Jangan tampilkan chain-of-thought "
             "atau monolog internal. Jangan mengarang hasil yang belum dibuktikan. Variasikan kalimat, "
