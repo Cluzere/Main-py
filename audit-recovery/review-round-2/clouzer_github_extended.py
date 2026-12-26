@@ -339,12 +339,10 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     async with req(url,headers={**headers,**({"Content-Type":"application/json"} if payload else {})},
                    json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),
                    allow_redirects=(name in {"github_get_workflow_job_logs","github_download_workflow_artifact"})) as response:
-        if name=="github_download_workflow_artifact":
-            if response.status!=200:
-                raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
-            return {"artifact_id":args["artifact_id"],"download_url":str(response.url),
-                    "expires":"temporary GitHub Actions artifact URL","note":"Tautan sementara; unduh ZIP yang berisi artifact build."}
-        response_limit = 8 * 1024 * 1024 if name == "github_get_workflow_job_logs" else MAX_RESPONSE_BYTES
+        response_limit = (
+            20 * 1024 * 1024 if name == "github_download_workflow_artifact"
+            else (8 * 1024 * 1024 if name == "github_get_workflow_job_logs" else MAX_RESPONSE_BYTES)
+        )
         raw=await response.content.read(response_limit+1)
         if len(raw)>response_limit:
             raise RuntimeError(
@@ -355,6 +353,37 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             if response.status != 200:
                 raise RuntimeError(f"GitHub gagal mengambil diff PR (HTTP {response.status}; request_id={_github_request_id(response)}).")
             return {"operation":name,"diff":raw.decode("utf-8",errors="replace"),"truncated":False}
+        if name == "github_download_workflow_artifact":
+            if response.status != 200:
+                raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
+            files = []
+            total_uncompressed = 0
+            text_budget = 500_000
+            text_exts = {".txt",".log",".json",".xml",".yaml",".yml",".md",".csv",".html",".js",".py",".kt",".java",".gradle",".toml",".ini",".properties",".sh"}
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                    for item in archive.infolist()[:100]:
+                        if item.is_dir():
+                            continue
+                        total_uncompressed += max(0, int(item.file_size or 0))
+                        record = {"path":item.filename[:500],"size_bytes":int(item.file_size or 0)}
+                        suffix = item.filename.rsplit(".",1)[-1].lower() if "." in item.filename else ""
+                        if "." + suffix in text_exts and item.file_size <= 2 * 1024 * 1024 and text_budget > 0:
+                            content = archive.read(item)
+                            decoded = content.decode("utf-8",errors="replace")
+                            preview = decoded[:min(100_000,text_budget)]
+                            record["text"] = preview
+                            record["truncated"] = len(decoded) > len(preview)
+                            text_budget -= len(preview)
+                        files.append(record)
+                        if len(files) >= 100 or total_uncompressed >= 20 * 1024 * 1024:
+                            break
+            except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+                raise RuntimeError("Artifact GitHub bukan ZIP valid atau gagal diekstrak dengan aman.") from exc
+            return {"artifact_id":args["artifact_id"],"download_url":str(response.url),
+                    "archive_bytes":len(raw),"files":files,
+                    "truncated":len(files) >= 100 or total_uncompressed >= 20 * 1024 * 1024,
+                    "note":"File teks diekstrak terbatas untuk inspeksi; file biner ditampilkan sebagai metadata."}
         expected_status = ({200} if method=="GET" else
                            ({200,204} if method=="DELETE" else
                             ({204} if name=="github_dispatch_workflow" or name in {"github_cancel_workflow_run","github_rerun_workflow_run"} else {200,201})))
