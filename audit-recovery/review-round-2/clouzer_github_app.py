@@ -535,7 +535,7 @@ def _base_github_tools() -> list[dict[str, Any]]:
          "description": "List branch pada repository yang diizinkan.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201)}, "required": ["repository"]}},
         {"type": "function", "name": "github_read_file",
-         "description": "Baca isi file GitHub. Orkestrator Clouzer akan mengambil semua potongan secara otomatis, memverifikasi offset, blob SHA, total karakter, dan complete=true sebelum hasil dianggap lengkap. Jangan mengarang status selesai dari metadata. Mengembalikan blob SHA untuk update yang aman.",
+         "description": "Baca isi file GitHub. Orkestrator Clouzer akan mengambil semua potongan secara otomatis, mengikuti next_offset secara internal, lalu memverifikasi offset, blob SHA, total karakter, dan complete=true sebelum hasil dianggap lengkap. Jangan mengarang status selesai dari metadata. Mengembalikan blob SHA untuk update yang aman.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100), "offset": {"type": "integer", "minimum": 0, "maximum": 20971520}, "max_chars": {"type": "integer", "minimum": 1000, "maximum": 12000}}, "required": ["repository", "path"]}},
         {"type": "function", "name": "github_create_branch",
          "description": "Buat branch kerja dari base_branch. Jangan menulis langsung ke branch produksi.",
