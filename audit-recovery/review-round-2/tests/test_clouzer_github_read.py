@@ -87,6 +87,16 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(intent)
         self.assertEqual(files, {"master_memory_clasher_ai.md"})
 
+    def test_generic_local_checks_do_not_trigger_github_read_recovery(self):
+        intent, files = github_read_request_metadata("Cek cuaca hari ini")
+        self.assertFalse(intent)
+        self.assertEqual(files, set())
+
+    def test_repository_path_is_sufficient_github_context(self):
+        intent, files = github_read_request_metadata("Ringkas file README.md dari Cluzere/Main-py")
+        self.assertTrue(intent)
+        self.assertEqual(files, {"readme.md"})
+
     def test_detects_review_and_summary_intent(self):
         intent, files = github_read_request_metadata("Tolong rangkum MASTER_MEMORY_CLASHER_AI.md")
         self.assertTrue(intent)
