@@ -685,7 +685,7 @@ async def execute_github_tool(
             raise ValueError("Ukuran potongan file harus 1.000–300.000 karakter.")
         cache_key = (
             str(int(discord_user_id)), str(arguments["repository"]).casefold(),
-            path.casefold(), ref.strip(),
+            path, ref.strip(),
         )
         # Revalidate the current GitHub blob SHA on every chunk request before
         # serving cached bytes; branch names can move between separate reads.
