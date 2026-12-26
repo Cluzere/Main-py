@@ -115,3 +115,43 @@ async def read_complete_github_file(
         offset = next_offset
 
     raise RuntimeError(f"Pembacaan GitHub melewati batas aman {MAX_CHUNKS} potongan; file tidak dinyatakan lengkap.")
+
+
+# Only these GitHub functions are exposed during a forced read-recovery pass.
+# This prevents a required tool call from selecting a mutation or unrelated action.
+GITHUB_READ_RECOVERY_TOOLS = frozenset({
+    "github_list_repositories",
+    "github_get_repository_tree",
+    "github_list_directory",
+    "github_read_file",
+})
+
+
+def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
+    """Identify an explicit GitHub content-read request and named file basenames."""
+    import os
+    import re
+
+    text = request_text if isinstance(request_text, str) else str(request_text or "")
+    read_intent = bool(re.search(
+        r"\\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\\b|master[\\s_-]*memory",
+        text,
+        re.I,
+    ))
+    requested_files = {
+        os.path.basename(match.group(0)).casefold()
+        for match in re.finditer(
+            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\\b",
+            text,
+            re.I,
+        )
+    }
+    return read_intent, requested_files
+
+
+def select_github_read_recovery_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return a minimal read-only catalog for deterministic tool-call recovery."""
+    return [
+        tool for tool in tools
+        if isinstance(tool, dict) and tool.get("name") in GITHUB_READ_RECOVERY_TOOLS
+    ]
