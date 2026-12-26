@@ -24,7 +24,7 @@ _FORMAT_PATTERNS = {
     "rtf": re.compile(r"(?<![a-z0-9])(?:\.rtf|rtf|rich text format)(?![a-z0-9])", re.I),
     "odt": re.compile(r"(?<![a-z0-9])(?:\.odt|odt|opendocument)(?![a-z0-9])", re.I),
 }
-_CREATE_RE = re.compile(r"\b(?:membuatkan|membuat|buatkan|bikinkan|bikin|buat|menyusun|menyusun|susun|menghasilkan|hasilkan|jadikan|simpan|mengekspor|ekspor|export|generate|create)\b", re.I)
+_CREATE_RE = re.compile(r"\b(?:membuatkan|membuat|buatkan|bikinkan|bikin|buat|menyusun|susun|menghasilkan|hasilkan|jadikan|simpan|mengekspor|ekspor|export|generate|create)\b", re.I)
 _EXPLICIT_ACTION_RE = re.compile(r"\b(?:membuatkan|membuat|buatkan|bikinkan|tolong buat|tolong bikin|tolong membuat|tolong menyusun|buat file|bikin file|jadikan file|simpan sebagai|export ke)\b", re.I)
 
 _FILE_RETRY_COMMAND_RE = re.compile(
