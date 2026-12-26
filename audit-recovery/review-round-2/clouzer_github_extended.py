@@ -133,6 +133,7 @@ OPS: dict[str, tuple] = {
     "github_list_repositories_by_installation": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("per_page","page"), ()),
     "github_search_installed_repositories_v2": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("query","limit","page","owner_prefix","include_archived"), ()),
     "github_search_installed_repositories_streaming": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("query","limit","next_token"), ()),
+    "github_search_repositories": ({"metadata":"read"}, "GET", "/search/repositories", ("query",), ("org","per_page","page"), ()),
 }
 
 WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET"}
@@ -397,7 +398,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             await asyncio.sleep(8)
         return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
                 "html_url":last.get("html_url"),"completed":False,"timed_out":True}
-    base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_fetch","github_download_user_content","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
+    base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_fetch","github_download_user_content","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests","github_search_repositories"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
         if key=="path" and not args.get("path"):
@@ -423,8 +424,10 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         query.pop("branch",None)
     if name == "github_fetch_commit_workflow_runs":
         query["head_sha"] = str(args["head_sha"])
-    if name in {"github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"}:
+    if name in {"github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests","github_search_repositories"}:
         q=str(args["query"])
+        if name == "github_search_repositories" and args.get("org"):
+            q += " org:" + str(args["org"])
         if args.get("repository"): q += " repo:"+str(args["repository"])
         if name=="github_search_pull_requests" and "is:pr" not in q: q += " is:pr"
         if name=="github_search_issues" and "is:issue" not in q: q += " is:issue"
