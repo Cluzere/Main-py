@@ -12,7 +12,7 @@ import io
 import zipfile
 import asyncio
 from typing import Any
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit, urljoin
 
 import aiohttp
 
@@ -128,7 +128,7 @@ OPS: dict[str, tuple] = {
     "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/pulls/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
 
     "github_fetch": ({"contents":"read"}, "GET", "/__safe_fetch__", ("url",), ("max_bytes",), ()),
-    "github_download_user_content": ({"contents":"read"}, "GET", "/__safe_download__", ("url",), ("max_bytes",), ()),
+    "github_download_user_content": ({"contents":"read"}, "GET", "/__safe_download__", ("url",), ("source_url","max_bytes"), ()),
 
     "github_list_repositories_by_installation": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("per_page","page"), ()),
     "github_search_installed_repositories_v2": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("query","limit","page","owner_prefix","include_archived"), ()),
@@ -285,39 +285,64 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                 "next_token":str(page+1) if scanned >= 100 and name == "github_search_installed_repositories_streaming" else None,
                 "page":page}
     if name in {"github_fetch","github_download_user_content"}:
-        parsed = urlsplit(str(args["url"]))
+        current_url = str(args["url"])
+        parsed = urlsplit(current_url)
         allowed_hosts = (
             {"api.github.com","raw.githubusercontent.com"}
             if name == "github_fetch"
-            else {"github.com","raw.githubusercontent.com","user-images.githubusercontent.com","objects.githubusercontent.com"}
+            else {"github.com","raw.githubusercontent.com","user-images.githubusercontent.com",
+                  "objects.githubusercontent.com","private-user-images.githubusercontent.com"}
         )
-        if (parsed.scheme != "https" or parsed.hostname not in allowed_hosts
-                or parsed.username or parsed.password or parsed.port not in (None,443)
-                or not parsed.path.startswith("/")):
+        def _valid_github_url(candidate):
+            part = urlsplit(candidate)
+            return (part.scheme == "https" and part.hostname in allowed_hosts
+                    and not part.username and not part.password and part.port in (None,443)
+                    and part.path.startswith("/"))
+        if not _valid_github_url(current_url):
             raise ValueError("URL harus HTTPS dan berasal dari host GitHub yang diizinkan.")
         if name == "github_fetch" and parsed.hostname == "api.github.com":
             if not (parsed.path.startswith(("/repos/","/search/","/users/")) or parsed.path == "/rate_limit"):
                 raise ValueError("github_fetch hanya mengizinkan endpoint REST baca yang aman.")
+        if name == "github_download_user_content" and parsed.hostname == "github.com":
+            if not parsed.path.startswith("/user-attachments/assets/"):
+                raise ValueError("URL github.com harus berupa user-attachments/assets.")
+            source = urlsplit(str(args.get("source_url") or ""))
+            if (source.scheme != "https" or source.hostname != "github.com"
+                    or not ("/pull/" in source.path or "/issues/" in source.path)):
+                raise ValueError("source_url wajib berupa tautan PR atau issue GitHub asal attachment.")
         limit_default = 512 * 1024
         hard_limit = 1024 * 1024
         limit = args.get("max_bytes",limit_default)
         if isinstance(limit,bool) or not isinstance(limit,int) or not 1024 <= limit <= hard_limit:
             raise ValueError(f"max_bytes harus 1.024–{hard_limit:,}.")
-        async with session.get(str(args["url"]),headers=headers,timeout=aiohttp.ClientTimeout(total=45),
-                               allow_redirects=False) as response:
-            raw = await response.content.read(limit+1)
-            if len(raw) > limit:
-                raise RuntimeError("Konten GitHub melewati batas unduhan yang diminta.")
-            if response.status != 200:
-                raise RuntimeError(f"GitHub fetch gagal (HTTP {response.status}; request_id={_github_request_id(response)}).")
-            content_type = str(response.headers.get("Content-Type","application/octet-stream"))[:120]
-            try:
-                decoded = raw.decode("utf-8")
-                return {"url":str(response.url),"content_type":content_type,"content":decoded,"encoding":"utf-8"}
-            except UnicodeDecodeError:
-                import base64
-                return {"url":str(response.url),"content_type":content_type,
-                        "content":base64.b64encode(raw).decode("ascii"),"encoding":"base64"}
+        response = None
+        for redirect_count in range(4):
+            context = session.get(current_url,headers=headers,timeout=aiohttp.ClientTimeout(total=45),
+                                  allow_redirects=False)
+            async with context as response:
+                if response.status in {301,302,303,307,308} and name == "github_download_user_content":
+                    location = response.headers.get("Location")
+                    if not location or redirect_count >= 3:
+                        raise RuntimeError("Redirect attachment GitHub tidak valid atau terlalu banyak.")
+                    next_url = urljoin(current_url,location)
+                    if not _valid_github_url(next_url):
+                        raise RuntimeError("Redirect attachment menuju host di luar allowlist GitHub.")
+                    current_url = next_url
+                    continue
+                raw = await response.content.read(limit+1)
+                if len(raw) > limit:
+                    raise RuntimeError("Konten GitHub melewati batas unduhan yang diminta.")
+                if response.status != 200:
+                    raise RuntimeError(f"GitHub fetch gagal (HTTP {response.status}; request_id={_github_request_id(response)}).")
+                content_type = str(response.headers.get("Content-Type","application/octet-stream"))[:120]
+                try:
+                    decoded = raw.decode("utf-8")
+                    return {"url":str(response.url),"content_type":content_type,"content":decoded,"encoding":"utf-8"}
+                except UnicodeDecodeError:
+                    import base64
+                    return {"url":str(response.url),"content_type":content_type,
+                            "content":base64.b64encode(raw).decode("ascii"),"encoding":"base64"}
+        raise RuntimeError("Unduhan attachment GitHub tidak selesai.")
     if name in {"github_list_pull_request_review_threads","github_resolve_review_thread",
                 "github_unresolve_review_thread","github_enable_auto_merge"}:
         owner_repo = str(args.get("repository") or "").split("/", 1)
