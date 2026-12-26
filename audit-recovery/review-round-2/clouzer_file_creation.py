@@ -136,11 +136,21 @@ def detect_requested_file_format(prompt: str) -> str | None:
         action = _CREATE_RE.search(segment)
         if action:
             positive_actions.append(action)
-            positive_formats.extend(
-                (match.start(), fmt)
-                for fmt, pattern in _FORMAT_PATTERNS.items()
-                if (match := pattern.search(segment))
-            )
+            for fmt, pattern in _FORMAT_PATTERNS.items():
+                match = pattern.search(segment)
+                if not match or match.start() < action.end():
+                    continue
+                between = segment[action.end():match.start()]
+                # A filename mentioned as an input/source is not an output format.
+                if re.search(r"\b(?:dari|from|berdasarkan|sumber|source)\b", between, re.I):
+                    continue
+                # "buat ringkasan file README.md" asks to summarize an input file,
+                # not to generate another Markdown attachment.
+                if match.group(0).startswith(".") and re.search(
+                    r"\b(?:ringkasan|rangkum|summary|summarize|summarise)\b", between, re.I
+                ):
+                    continue
+                positive_formats.append((match.start(), fmt))
     if not positive_actions:
         return None
     if (starts_as_question or capability_question) and not _EXPLICIT_ACTION_RE.search(low):
