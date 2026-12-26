@@ -426,7 +426,32 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         props = tool["parameters"]["properties"]
         self.assertIn("offset", props)
         self.assertIn("max_chars", props)
+        self.assertEqual(props["max_chars"]["maximum"], 300000)
         self.assertIn("next_offset", tool["description"])
+
+    async def test_read_file_accepts_automatic_300k_chunk_size(self):
+        import base64
+        content = ("x" * 150000).encode("utf-8")
+        payload = {
+            "type": "file",
+            "encoding": "base64",
+            "content": base64.b64encode(content).decode("ascii"),
+            "sha": "d" * 40,
+        }
+        session = FakeSession(FakeResponse(payload=payload))
+        with (
+            patch.object(app, "_installation_token", new=AsyncMock(return_value="token")),
+            patch.object(app, "_headers", return_value={}),
+        ):
+            result = await app.execute_github_tool(
+                123, "github_read_file",
+                {"repository": "Cluzere/ChatGPT-Private-Memory", "path": "MASTER_MEMORY_CLASHER_AI.md",
+                 "ref": "main", "max_chars": 300000},
+                session,
+            )
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["content"], content.decode("utf-8"))
+        self.assertIsNone(result["next_offset"])
 
 
 if __name__ == "__main__":
