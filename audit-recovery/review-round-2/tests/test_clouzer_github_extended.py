@@ -399,6 +399,19 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("extra_input=github_history", block)
         self.assertIn("next_offset", source[source.index("STATUS INTEGRASI GITHUB"):start])
 
+    def test_github_read_orchestration_scopes_requested_files_to_latest_user_turn(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        start = source.index("                if github_calls:")
+        end = source.index("                unsupported_calls = ", start)
+        block = source[start:end]
+        self.assertIn("for message in reversed(payload_messages)", block)
+        self.assertIn("latest_user_message = next(", block)
+        self.assertIn('message.get("role") == "user"', block)
+        self.assertIn('github_user_request_text = str(latest_user_message.get("content") or "")', block)
+        self.assertNotIn('for message in payload_messages\n                        if isinstance(message, dict) and message.get("role") == "user"', block)
+
+
     def test_runtime_can_force_github_read_file_after_discovery(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
