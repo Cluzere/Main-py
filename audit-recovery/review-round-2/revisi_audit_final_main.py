@@ -6170,7 +6170,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     except Exception:
                         activity_args = {}
                     activity_message = normalize_activity_message(
-                        activity_args.get("message") if isinstance(activity_args, dict) else None
+                        activity_args.get("message") if isinstance(activity_args, dict) else None,
+                        activity_args.get("service") if isinstance(activity_args, dict) else None,
                     )
                     activity_displayed = False
                     if activity_message:
@@ -6368,10 +6369,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             status_msg,
                                             stage="github_file_read_chunk",
                                             content=(
-                                                "🐙 *Membaca isi GitHub: "
+                                                "◉ **GitHub** · *Membaca `"
                                                 + str(progress.get("path") or github_args.get("path") or "file")
-                                                + " — potongan " + str(progress.get("chunk") or 1)
-                                                + ", " + str(percent) + "%...*"
+                                                + "` — " + str(percent) + "% selesai*"
                                             ),
                                         )
                                     result = await read_complete_github_file(
@@ -6447,14 +6447,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     },
                                 ])
                         github_history.extend(round_outputs)
-                        await edit_turn_status_message(
-                            status_msg,
-                            stage="github_tools_completed",
-                            content=(
-                                "🐙 *GitHub: hasil tahap " + str(github_round)
-                                + " diterima. Memeriksa apakah masih ada file/chunk lanjutan...*"
-                            ),
-                        )
+                        # The next model-authored activity describes the next meaningful step.
                         try:
                             remaining_requested_files = {
                                 requested_path for requested_path in requested_file_paths
