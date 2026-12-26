@@ -134,6 +134,44 @@ class GitHubParityExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["full_name"] for item in result["repositories"]],["Cluzere/Main-py"])
         self.assertIn("/installation/repositories?",session.url)
 
+    async def test_attachment_download_validates_source_and_follows_only_github_redirects(self):
+        class Content:
+            def __init__(self, raw): self.raw=raw
+            async def read(self, limit): return self.raw
+        class RedirectResponse:
+            status=302
+            headers={"Location":"https://private-user-images.githubusercontent.com/assets/file"}
+            content=Content(b"")
+        class FinalResponse:
+            status=200
+            headers={"Content-Type":"text/plain"}
+            url="https://private-user-images.githubusercontent.com/assets/file"
+            content=Content(b"attachment text")
+        class Context:
+            def __init__(self,response): self.response=response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self,*args): return False
+        class Session:
+            def __init__(self): self.responses=[RedirectResponse(),FinalResponse()]; self.urls=[]
+            def get(self,url,**kwargs):
+                self.urls.append(url)
+                return Context(self.responses.pop(0))
+        session=Session()
+        with patch.object(gh,"_installation_token_with_permissions",new=AsyncMock(return_value="token")):
+            with self.assertRaisesRegex(ValueError,"source_url"):
+                await gh.execute_extended_github_tool(
+                    123,"github_download_user_content",
+                    {"url":"https://github.com/user-attachments/assets/asset-id"},session
+                )
+            result=await gh.execute_extended_github_tool(
+                123,"github_download_user_content",
+                {"url":"https://github.com/user-attachments/assets/asset-id",
+                 "source_url":"https://github.com/Cluzere/Main-py/pull/58"},session
+            )
+        self.assertEqual(result["content"],"attachment text")
+        self.assertEqual(len(session.urls),2)
+        self.assertIn("private-user-images.githubusercontent.com",session.urls[1])
+
     async def test_safe_fetch_rejects_non_github_hosts(self):
         class Session:
             def get(self, *args, **kwargs):
