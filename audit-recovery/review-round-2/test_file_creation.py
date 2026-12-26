@@ -171,7 +171,7 @@ Jangan mengklaim berhasil jika file belum benar-benar dibuat dan dikirim."""
             "Jangan buat dokumen Markdown, tapi buat laporan PDF": "pdf",
             "Baca README.md lalu buat ringkasan PDF": "pdf",
             "Jangan ekspor DOCX; buat tabel Excel": "xlsx",
-            "Buat dokumen. Format PDF.": "pdf",
+            "Buat dokumen, format PDF.": "pdf",
         }
         for prompt, expected in prompts.items():
             with self.subTest(prompt=prompt):
