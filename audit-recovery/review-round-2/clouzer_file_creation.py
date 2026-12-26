@@ -25,7 +25,7 @@ _FORMAT_PATTERNS = {
     "odt": re.compile(r"(?<![a-z0-9])(?:\.odt|odt|opendocument)(?![a-z0-9])", re.I),
 }
 _CREATE_RE = re.compile(r"\b(?:membuatkan|membuat|buatkan|bikinkan|bikin|buat|menyusun|susun|menghasilkan|hasilkan|jadikan|simpan|mengekspor|ekspor|export|generate|create)\b", re.I)
-_EXPLICIT_ACTION_RE = re.compile(r"\b(?:membuatkan|membuat|buatkan|bikinkan|tolong buat|tolong bikin|tolong membuat|tolong menyusun|buat file|bikin file|jadikan file|simpan sebagai|export ke)\b", re.I)
+_EXPLICIT_ACTION_RE = re.compile(r"\b(?:buatkan|bikinkan|tolong buat|tolong bikin|tolong membuat|tolong menyusun|buat file|bikin file|jadikan file|simpan sebagai|export ke)\b", re.I)
 
 _FILE_RETRY_COMMAND_RE = re.compile(
     r"^(?:ulangi|ulang|coba lagi|buat lagi|lanjutkan|lanjut|teruskan|retry)(?:\s+(?:dong|ya|tolong|please))*[.!?]*$",
