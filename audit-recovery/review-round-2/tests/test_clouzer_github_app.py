@@ -179,7 +179,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_and_write_github_tools_are_exposed(self):
         tools = app.github_tools()
         names = {tool["name"] for tool in tools}
-        self.assertEqual(len(tools), 103)
+        self.assertEqual(len(tools), 105)
         self.assertEqual(len(names), len(tools), "GitHub tool names must be unique")
         self.assertTrue({
             "github_list_repositories", "github_get_repository", "github_list_branches",
@@ -187,7 +187,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             "github_get_repository_tree", "github_list_directory", "github_dispatch_workflow",
             "github_fetch_blob", "github_create_blob", "github_create_tree", "github_create_commit",
             "github_update_ref", "github_list_pull_request_review_threads", "github_enable_auto_merge",
-            "github_get_user_login",
+            "github_get_user_login", "github_fetch", "github_download_user_content",
             "github_list_workflow_runs", "github_wait_for_workflow_run",
             "github_get_workflow_job_logs", "github_download_workflow_artifact",
             "github_create_pull_request", "github_create_issue", "github_merge_pull_request",
