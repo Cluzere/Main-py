@@ -13,6 +13,7 @@ on:
       - "audit-recovery/review-round-2/clouzer_file_creation.py"
       - "audit-recovery/review-round-2/clouzer_github_app.py"
       - "audit-recovery/review-round-2/clouzer_github_read.py"
+      - "audit-recovery/review-round-2/tests/**"
       - ".github/workflows/audit-candidate-check.yml"
       - "tests/test_audit_candidate_*.py"
       - "audit-recovery/review-round-2/test_*.py"
