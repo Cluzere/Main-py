@@ -6811,6 +6811,56 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         fc for fc in function_calls if fc.get("name") not in github_tool_names
                     ]
 
+                # A GitHub tool chain can finish with activity-only output. In that
+                # case the connector work is complete, but the model has not produced
+                # a user-facing answer. Force one bounded, tool-free synthesis pass so
+                # the final response is generated from the verified tool outputs.
+                if github_calls and not reply_text and github_history:
+                    try:
+                        logging.warning(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis "
+                            "reason=empty_model_text rounds=%d calls=%d",
+                            user.id, github_round, github_total_calls,
+                        )
+                        synthesis_text, synthesis_calls = await self.run_responses_ai(
+                            payload_messages,
+                            status_msg,
+                            mode=mode,
+                            allow_tools=False,
+                            allow_image_tool=False,
+                            extra_input=github_history,
+                        )
+                        if synthesis_text and synthesis_text.strip():
+                            reply_text = synthesis_text.strip()
+                            logging.info(
+                                "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=text chars=%d",
+                                user.id, len(reply_text),
+                            )
+                        else:
+                            logging.error(
+                                "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=empty "
+                                "ignored_calls=%d",
+                                user.id, len(synthesis_calls or []),
+                            )
+                    except Exception as synthesis_exc:
+                        logging.exception(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=error",
+                            user.id,
+                        )
+                        github_last_error = github_last_error or "final_synthesis_failed"
+                        reply_text = (
+                            "⚠️ Tool GitHub sudah dijalankan, tetapi model gagal menyusun jawaban akhir "
+                            f"({type(synthesis_exc).__name__}). Coba **Ulangi**; hasil tidak akan diklaim "
+                            "sebagai rangkuman yang berhasil."
+                        )
+                    if not reply_text:
+                        github_last_error = github_last_error or "final_synthesis_empty"
+                        reply_text = (
+                            "⚠️ Pembacaan GitHub telah mencapai tahap analisis, tetapi model tidak "
+                            "menghasilkan teks jawaban akhir. Coba **Ulangi**. Tidak ada rangkuman "
+                            "yang akan dikarang dari hasil tool."
+                        )
+
                 if github_read_intent and not github_calls and github_route_failure:
                     reply_text = (
                         (reply_text + "\n\n") if reply_text else ""
