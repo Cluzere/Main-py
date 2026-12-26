@@ -108,7 +108,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(files, set())
 
     def test_positive_and_negative_file_requests_are_separated(self):
-        intent, files = github_read_request_metadata("Baca A.md, jangan baca B.md")
+        intent, files = github_read_request_metadata("Baca A.md dari GitHub, jangan baca B.md")
         self.assertTrue(intent)
         self.assertEqual(files, {"a.md"})
 
