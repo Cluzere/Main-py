@@ -87,6 +87,11 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(intent)
         self.assertEqual(files, {"master_memory_clasher_ai.md"})
 
+    def test_detects_review_and_summary_intent(self):
+        intent, files = github_read_request_metadata("Tolong rangkum MASTER_MEMORY_CLASHER_AI.md")
+        self.assertTrue(intent)
+        self.assertEqual(files, {"master_memory_clasher_ai.md"})
+
     def test_explicit_no_read_clause_is_not_treated_as_read_intent(self):
         intent, files = github_read_request_metadata("Jangan baca MASTER_MEMORY_CLASHER_AI.md")
         self.assertFalse(intent)
