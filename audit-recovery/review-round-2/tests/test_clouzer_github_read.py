@@ -213,13 +213,14 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
             {"type": "function", "name": "github_get_repository_tree"},
             {"type": "function", "name": "github_list_directory"},
             {"type": "function", "name": "github_read_file"},
+            {"type": "function", "name": "github_read_file_segment"},
             {"type": "function", "name": "github_update_file"},
             {"type": "function", "name": "github_dispatch_workflow"},
         ]
         selected = select_github_read_recovery_tools(tools)
         self.assertEqual(
             [tool["name"] for tool in selected],
-            ["github_get_repository_tree", "github_list_directory", "github_read_file"],
+            ["github_get_repository_tree", "github_list_directory", "github_read_file", "github_read_file_segment"],
         )
 
 
