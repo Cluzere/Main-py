@@ -31,7 +31,7 @@ This maps every ChatGPT connector operation to the Clouzer operation that provid
 | `create_tree` | github_create_tree — equivalent |
 | `delete_file` | github_delete_file — equivalent |
 | `dismiss_pull_request_review` | github_dismiss_pull_request_review — equivalent |
-| `download_user_content` | github_download_user_content — allowlisted GitHub hosts, 1 MB bound |
+| `download_user_content` | github_download_user_content — GitHub attachment/private-image hosts, validated source PR/issue, safe redirects, 1 MB bound |
 | `download_workflow_artifact` | github_download_workflow_artifact — bounded ZIP/text extraction, binary metadata + temporary URL |
 | `enable_auto_merge` | github_enable_auto_merge — equivalent GraphQL mutation |
 | `fetch` | github_fetch — allowlisted api.github.com/raw.githubusercontent.com GET only |
@@ -110,7 +110,7 @@ This maps every ChatGPT connector operation to the Clouzer operation that provid
 - Git Data API blob/tree/commit creation is exposed; moving a ref is guarded against the repository default branch.
 - Actions support includes workflow listing, dispatch, run polling, job/step/log inspection, artifact listing/download, and reruns. Artifact ZIP extraction is bounded; text files are previewed and binary files are returned as metadata plus a temporary URL.
 - Generic fetch is GET-only and restricted to HTTPS GitHub hosts/routes. Redirects and arbitrary hosts are rejected.
-- User attachment download is restricted to GitHub-owned hosts and capped at 1 MB.
+- User attachment download validates the source PR/issue, follows only allowlisted GitHub-owned redirects, and is capped at 1 MB.
 - Verified file reads use sequential chunks, stable blob SHA, exact offset/length checks and EOF verification. Reader ceiling is 1,500,000 characters; default model-context budget is 700,000 characters and is separately configurable up to 1,500,000.
 - The old 450,000-character ceiling is removed. A 504,730-character master-memory-sized file is covered by regression tests.
 - Global installation enumeration is intentionally withheld from ordinary Discord users because it would expose other users' connected accounts. Private organization memberships and repository affiliation filters require user OAuth context and are not falsely claimed as supported.
