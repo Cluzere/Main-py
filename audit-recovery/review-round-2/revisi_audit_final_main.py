@@ -6377,10 +6377,13 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     for actual_path in github_read_completed_paths | github_read_failed_paths
                                 )
                             }
+                            explicit_requested_paths = bool(requested_file_paths) and all(
+                                "/" in requested_path for requested_path in requested_file_paths
+                            )
                             force_content_read = bool(
                                 github_read_intent
                                 and (
-                                    bool(remaining_requested_files)
+                                    (bool(remaining_requested_files) and (github_discovery_seen or explicit_requested_paths))
                                     or github_read_incomplete
                                     or (github_discovery_seen and not github_read_seen and not requested_file_paths)
                                 )
