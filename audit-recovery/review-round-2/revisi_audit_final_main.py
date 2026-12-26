@@ -1581,6 +1581,11 @@ class ViewStateStore:
             self._entries.move_to_end(new_mid)
             self._dirty = True
             self._enforce_limits()
+        copy_target = self._copy_targets.pop(old_mid, None)
+        if copy_target is not None:
+            self._copy_targets[new_mid] = copy_target
+            self._copy_targets.move_to_end(new_mid)
+            self._dirty = True
 
     def register_copy_target(self, control_message_id: int, *, owner_id: int, channel_id: int, first_message_id: int, chunk_message_ids: list[int]) -> None:
         mid = int(control_message_id)
