@@ -409,6 +409,13 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('github_user_request_text = str(latest_user_message.get("content") or "")', source)
         self.assertIn("requested_file_paths", source)
 
+    def test_github_routing_state_is_initialized_before_pptx_fast_path(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        init_at = source.index("turn_plugin_tools = []")
+        pptx_at = source.index("if pptx_visual_followup and existing_pptx_bytes:")
+        self.assertLess(init_at, pptx_at)
+
     def test_runtime_recovers_when_model_skips_github_tool_calls(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
