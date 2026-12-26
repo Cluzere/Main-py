@@ -416,7 +416,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
         self.assertIn("tool_choice: str | dict | None = None", source)
-        self.assertIn('"tool_choice": (tool_choice if tool_choice is not None else "auto") if allow_tools else "none"', source)
+        self.assertIn('"tool_choice": (tool_choice if tool_choice is not None else "auto") if (allow_tools or file_generation) else "none"', source)
         self.assertIn('{"type": "function", "name": "github_read_file"}', source)
         self.assertIn("requested_file_basenames - github_read_completed_paths", source)
         self.assertIn('result.get("complete") is True', source)
