@@ -1971,9 +1971,24 @@ class AIResponseView(discord.ui.View):
       tidak menahan riwayat/gambar di RAM.
     """
 
-    def __init__(self, bot_instance):
+    def __init__(self, bot_instance, clipboard_url: str | None = None):
         super().__init__(timeout=None)
         self.bot_instance = bot_instance
+        self._clipboard_button = None
+        if clipboard_url:
+            self.set_clipboard_url(clipboard_url)
+
+    def set_clipboard_url(self, clipboard_url: str) -> None:
+        """Attach a native Discord link button that opens the one-tap clipboard handoff."""
+        if self._clipboard_button is not None:
+            self.remove_item(self._clipboard_button)
+        button = discord.ui.Button(
+            label="📋 Salin Teks",
+            style=discord.ButtonStyle.link,
+            url=clipboard_url,
+        )
+        self.add_item(button)
+        self._clipboard_button = button
 
     async def _authorize(self, interaction: discord.Interaction) -> dict | None:
         """Ambil state pesan + pastikan yang menekan adalah pemilik percakapan."""
@@ -2263,10 +2278,19 @@ class AIResponseView(discord.ui.View):
                             combined = f"**Hasil Regenerate:**\n\n{(new_reply or '').strip()}{extra_note}".strip()
                             final_content = combined[:DISCORD_MSG_CHUNK_LIMIT] if combined else None
 
+                            regenerated_view = AIResponseView(self.bot_instance)
+                            if combined:
+                                try:
+                                    clipboard_token = create_clipboard_payload(
+                                        scrub_secrets(scrub_base64_text(combined)).strip()
+                                    )
+                                    regenerated_view.set_clipboard_url(clipboard_public_url(clipboard_token))
+                                except (ValueError, RuntimeError):
+                                    logging.warning("Clipboard link tidak dibuat untuk hasil regenerate gambar.", exc_info=True)
                             if interaction.message is not None:
-                                await interaction.message.edit(content=final_content, embed=embed, attachments=[file], view=self)
+                                await interaction.message.edit(content=final_content, embed=embed, attachments=[file], view=regenerated_view)
                             else:
-                                await interaction.edit_original_response(content=final_content, embed=embed, attachments=[file], view=self)
+                                await interaction.edit_original_response(content=final_content, embed=embed, attachments=[file], view=regenerated_view)
                             return
                         except Exception as img_exc:
                             if unresolved_img_calls:
@@ -2298,6 +2322,14 @@ class AIResponseView(discord.ui.View):
                             raise
 
             regenerated_text = f"**Hasil Regenerate:**\n\n{(new_reply or 'Tidak ada respons.')}"
+            regenerated_view = AIResponseView(self.bot_instance)
+            try:
+                clipboard_token = create_clipboard_payload(
+                    scrub_secrets(scrub_base64_text(regenerated_text)).strip()
+                )
+                regenerated_view.set_clipboard_url(clipboard_public_url(clipboard_token))
+            except (ValueError, RuntimeError):
+                logging.warning("Clipboard link tidak dibuat untuk hasil regenerate.", exc_info=True)
             regenerated_chunks = split_discord_chunks(regenerated_text, limit=DISCORD_MSG_CHUNK_LIMIT)
             if interaction.message is not None:
                 channel = interaction.channel
@@ -2343,11 +2375,11 @@ class AIResponseView(discord.ui.View):
                 control_message = first_message
                 for index, chunk in enumerate(regenerated_chunks[1:], start=1):
                     is_last = index == len(regenerated_chunks) - 1
-                    sent = await channel.send(chunk, view=self if is_last else None)
+                    sent = await channel.send(chunk, view=regenerated_view if is_last else None)
                     new_chunk_ids.append(sent.id)
                     control_message = sent
                 if len(regenerated_chunks) == 1:
-                    await first_message.edit(content=regenerated_chunks[0], view=self)
+                    await first_message.edit(content=regenerated_chunks[0], view=regenerated_view)
                 state["response_text"] = ""
                 state["chunk_message_ids"] = new_chunk_ids
                 state["first_message_id"] = first_message_id
@@ -2358,7 +2390,7 @@ class AIResponseView(discord.ui.View):
                     first_message_id=first_message_id, chunk_message_ids=new_chunk_ids)
                 await self.bot_instance.view_states.save()
             else:
-                await interaction.edit_original_response(content=regenerated_chunks[0], view=self)
+                await interaction.edit_original_response(content=regenerated_chunks[0], view=regenerated_view)
         except Exception as exc:
             logging.exception("Regenerate gagal untuk scope %s", scope_key)
             err_content = f"⚠️ Regenerate gagal: `{safe_exc_text(exc)}`"[:1990]
@@ -2366,43 +2398,6 @@ class AIResponseView(discord.ui.View):
                 await interaction.message.edit(content=err_content, view=self)
             else:
                 await interaction.edit_original_response(content=err_content, view=self)
-
-    @discord.ui.button(label="📋 Salin Teks", style=discord.ButtonStyle.secondary, custom_id="ai_copy_text")
-    async def copy_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        """Ambil ulang semua blok dari Discord; Wispbyte hanya menyimpan ID pesan."""
-        message = interaction.message
-        target = self.bot_instance.view_states.get_copy_target(message.id) if message else None
-        if not target:
-            await reply_ephemeral(interaction, "⌛ Indeks salin tidak ditemukan. Pesan ini mungkin dibuat sebelum fitur permanen aktif.")
-            return
-        if interaction.user.id != target["owner_id"]:
-            await reply_ephemeral(interaction, "⚠️ Tombol ini hanya bisa digunakan oleh pemilik jawaban.")
-            return
-        try:
-            await interaction.response.defer(ephemeral=True, thinking=True)
-            channel = self.bot_instance.get_channel(target["channel_id"])
-            if channel is None:
-                channel = await self.bot_instance.fetch_channel(target["channel_id"])
-            chunks = []
-            for mid in target["message_ids"]:
-                source = await channel.fetch_message(mid)
-                if source.author.id != self.bot_instance.user.id:
-                    raise RuntimeError("Sumber jawaban bukan pesan bot.")
-                chunks.append(source.content or "")
-            text_value = scrub_secrets(scrub_base64_text("\n".join(chunks))).strip()
-            if not text_value:
-                await reply_ephemeral(interaction, "⚠️ Isi jawaban di Discord sudah tidak tersedia atau kosong.")
-                return
-            token = create_clipboard_payload(text_value)
-            view = discord.ui.View(timeout=300)
-            view.add_item(discord.ui.Button(label="Buka Clipboard", style=discord.ButtonStyle.link,
-                                            url=clipboard_public_url(token), emoji="📋"))
-            await interaction.followup.send("📋 **Teks lengkap siap disalin.** Data sementara hanya dibuat saat tombol dipakai dan dihapus setelah disalin atau setelah 5 menit.", view=view, ephemeral=True)
-        except discord.NotFound:
-            await reply_ephemeral(interaction, "⚠️ Sebagian pesan sumber sudah dihapus dari Discord.")
-        except Exception:
-            logging.exception("Gagal mengambil ulang teks Discord untuk clipboard")
-            await reply_ephemeral(interaction, "⚠️ Gagal mengambil teks dari Discord. Coba lagi nanti.")
 
     @discord.ui.button(label="\U0001f4cb Kirim Teks via DM", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
     async def dm_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -7153,8 +7148,15 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     )
                 except Exception:
                     logging.exception("Gagal menyimpan state tombol (%s)", scope_key)
-                ui_view = self.get_response_view()
                 chunks = split_discord_chunks(reply_text, limit=DISCORD_MSG_CHUNK_LIMIT)
+                ui_view = AIResponseView(self)
+                clipboard_source = scrub_secrets(scrub_base64_text(reply_text or "")).strip()
+                if clipboard_source:
+                    try:
+                        clipboard_token = create_clipboard_payload(clipboard_source)
+                        ui_view.set_clipboard_url(clipboard_public_url(clipboard_token))
+                    except (ValueError, RuntimeError):
+                        logging.warning("Clipboard link tidak dibuat untuk jawaban ini.", exc_info=True)
                 _discord_delivery_started = _turn_loop.time()
                 await status_msg.edit(content=chunks[0], view=ui_view if len(chunks) == 1 else None)
                 chunk_message_ids = []
