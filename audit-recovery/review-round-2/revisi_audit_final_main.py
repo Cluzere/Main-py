@@ -2232,6 +2232,18 @@ class AIResponseView(discord.ui.View):
                                     github_read_context_chars += read_chars
                                     if result.get("complete") is True:
                                         github_read_completed_paths.add(read_path)
+                                elif github_call.get("name") == "github_read_file_segment":
+                                    result = await execute_github_tool(
+                                        user_id, github_call["name"], github_args,
+                                        self.bot_instance.http_session,
+                                    )
+                                    read_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
+                                    if github_read_context_chars + read_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Segmen GitHub melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter."
+                                        )
+                                    github_read_context_chars += read_chars
                                 else:
                                     result = await execute_github_tool(
                                         user_id, github_call["name"], github_args,
@@ -6249,6 +6261,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     "WAJIB mulai dari github_get_repository_tree atau github_list_directory untuk menemukan path, " 
                                     "lalu WAJIB membaca isi file dengan github_read_file; tree/list hanya metadata, bukan isi. "
                                     "Untuk file besar, baca berulang memakai offset=next_offset sampai complete=true; "
+                                    "jika file melewati batas baca utuh, gunakan github_read_file_segment untuk rentang yang relevan dan lanjutkan offset secara eksplisit; "
+                                    "segmen tidak berarti seluruh file sudah terbaca, jadi jangan mengklaim complete untuk seluruh file; "
                                     "jangan berhenti setelah potongan pertama, jangan mengklaim file sudah terbaca penuh sebelum complete=true, "
                                     "dan jangan pernah menyatakan tool pembaca konten tidak tersedia jika github_read_file ada. "
                                     "Jangan menebak isi dari nama, ukuran, SHA, atau metadata. "
@@ -6619,6 +6633,20 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             "ke konteks dan tidak dihitung selesai; pecah permintaan menjadi beberapa giliran."
                                         )
                                     github_read_context_chars += read_content_chars
+                                elif github_call.get("name") == "github_read_file_segment":
+                                    result = await execute_github_tool(
+                                        user.id, github_call["name"], github_args, self.http_session
+                                    )
+                                    read_content_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
+                                    if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Segmen GitHub melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter; "
+                                            "segmen ini tidak ditambahkan ke konteks."
+                                        )
+                                    github_read_context_chars += read_content_chars
+                                    github_read_seen = True
+                                    github_read_incomplete = False
                                 else:
                                     result = await execute_github_tool(
                                         user.id, github_call["name"], github_args, self.http_session
