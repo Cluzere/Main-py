@@ -134,14 +134,14 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
 
     text = request_text if isinstance(request_text, str) else str(request_text or "")
     read_intent = bool(re.search(
-        r"\\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\\b|master[\\s_-]*memory",
+        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\b|master[\s_-]*memory",
         text,
         re.I,
     ))
     requested_files = {
         os.path.basename(match.group(0)).casefold()
         for match in re.finditer(
-            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\\b",
+            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
             text,
             re.I,
         )
