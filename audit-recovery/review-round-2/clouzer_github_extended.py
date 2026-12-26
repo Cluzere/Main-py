@@ -116,9 +116,9 @@ OPS: dict[str, tuple] = {
     "github_get_pr_reactions": ({"issues":"read"}, "GET", "/issues/{number}/reactions", ("repository","number"), ("per_page","page"), ()),
     "github_get_issue_comment_reactions": ({"issues":"read"}, "GET", "/issues/comments/{comment_id}/reactions", ("repository","comment_id"), ("per_page","page"), ()),
     "github_get_pr_review_comment_reactions": ({"pull_requests":"read"}, "GET", "/pulls/comments/{comment_id}/reactions", ("repository","comment_id"), ("per_page","page"), ()),
-    "github_remove_reaction_from_issue_comment": ({"issues":"write"}, "DELETE", "/reactions/{reaction_id}", ("repository","reaction_id"), (), ()),
-    "github_remove_reaction_from_pr": ({"issues":"write"}, "DELETE", "/reactions/{reaction_id}", ("repository","reaction_id"), (), ()),
-    "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/reactions/{reaction_id}", ("repository","reaction_id"), (), ()),
+    "github_remove_reaction_from_issue_comment": ({"issues":"write"}, "DELETE", "/issues/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
+    "github_remove_reaction_from_pr": ({"issues":"write"}, "DELETE", "/issues/{number}/reactions/{reaction_id}", ("repository","number","reaction_id"), (), ()),
+    "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/pulls/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
 
 WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET"}
 
