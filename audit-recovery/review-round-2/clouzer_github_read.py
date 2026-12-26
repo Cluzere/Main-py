@@ -4,8 +4,9 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 
-CHUNK_CHARS = 300_000
-MAX_CHUNKS = 128
+CHUNK_CHARS = 32_000
+MAX_CHUNKS = 16
+MAX_READ_CHARS = 480_000
 
 
 async def read_complete_github_file(
@@ -42,6 +43,7 @@ async def read_complete_github_file(
     expected_total: int | None = None
     first_result: dict[str, Any] | None = None
     chunk_count = 0
+    read_chars = 0
 
     while chunk_count < MAX_CHUNKS:
         request = {
@@ -69,6 +71,11 @@ async def read_complete_github_file(
             raise RuntimeError("Ukuran total file dari GitHub tidak valid.")
         if not isinstance(sha, str) or not sha:
             raise RuntimeError("GitHub tidak mengembalikan blob SHA untuk verifikasi konsistensi.")
+        if total_chars > MAX_READ_CHARS:
+            raise RuntimeError(
+                f"File berisi {total_chars:,} karakter, melewati batas analisis aman {MAX_READ_CHARS:,}. "
+                "Tidak akan dipotong atau ditandai complete; minta bagian file yang lebih spesifik."
+            )
         if expected_sha is None:
             expected_sha = sha
             expected_total = total_chars
@@ -77,9 +84,11 @@ async def read_complete_github_file(
             raise RuntimeError("File GitHub berubah saat sedang dibaca; hasil parsial tidak akan dianggap lengkap.")
         if len(content) == 0 and not complete:
             raise RuntimeError("GitHub mengembalikan potongan kosong sebelum akhir file.")
+        if len(content) > CHUNK_CHARS:
+            raise RuntimeError("Ukuran potongan GitHub melebihi batas chunk yang diminta.")
         chunks.append(content)
         chunk_count += 1
-        read_chars = sum(len(part) for part in chunks)
+        read_chars += len(content)
         if progress_callback is not None:
             await progress_callback({
                 "repository": repository,
@@ -89,6 +98,9 @@ async def read_complete_github_file(
                 "total_chars": total_chars,
                 "complete": complete is True,
             })
+        truncated = result.get("truncated")
+        if not isinstance(truncated, bool) or truncated is complete:
+            raise RuntimeError("Flag truncated tidak konsisten dengan complete dari GitHub.")
         if complete is True:
             if next_offset is not None:
                 raise RuntimeError("GitHub menandai file selesai tetapi masih mengirim next_offset.")
