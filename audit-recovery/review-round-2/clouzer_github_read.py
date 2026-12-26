@@ -128,20 +128,28 @@ GITHUB_READ_RECOVERY_TOOLS = frozenset({
 
 
 def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
-    """Identify an explicit GitHub content-read request and named repository-relative file paths."""
+    """Identify positive GitHub read intent and only the files positively requested."""
     import re
 
     text = request_text if isinstance(request_text, str) else str(request_text or "")
-    read_intent = bool(re.search(
-        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\b|master[\s_-]*memory",
+    # Remove explicitly negated clauses before intent/path extraction. This matters
+    # when a user says "read A.md, but do not read B.md" in the same request.
+    positive_text = re.sub(
+        r"\\b(?:jangan|tidak|dilarang|do not|don't|never)\\b.*?(?=,|[.;\\n]|\\b(?:tapi|tetapi|but|however|melainkan)\\b|$)",
+        " ",
         text,
+        flags=re.I,
+    )
+    read_intent = bool(re.search(
+        r"\\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\\b",
+        positive_text,
         re.I,
     ))
     requested_files = {
         match.group(0).replace("\\", "/").strip("/").casefold()
         for match in re.finditer(
-            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
-            text,
+            r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\\b",
+            positive_text,
             re.I,
         )
     }
