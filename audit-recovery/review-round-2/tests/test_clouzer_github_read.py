@@ -126,10 +126,28 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
                 execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
             )
 
+    async def test_reads_master_memory_sized_file_above_previous_450k_ceiling(self):
+        source = "x" * 504_730
+        async def execute(user_id, tool_name, args, session):
+            offset = args["offset"]
+            end = min(len(source), offset + args["max_chars"])
+            return {
+                "content": source[offset:end], "offset": offset,
+                "next_offset": end if end < len(source) else None,
+                "total_chars": len(source), "sha": "verified-blob-sha",
+                "complete": end >= len(source), "truncated": end < len(source),
+            }
+        result = await read_complete_github_file(
+            execute, 42, {"repository":"owner/repo","path":"MASTER_MEMORY.md"}, object()
+        )
+        self.assertTrue(result["complete"])
+        self.assertEqual(len(result["content"]), 504_730)
+        self.assertGreater(result["chunks_read"], 15)
+
     async def test_rejects_file_over_context_budget_without_claiming_complete(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "", "offset": 0, "next_offset": None,
-                    "total_chars": 480_001, "sha": "sha", "complete": False, "truncated": True}
+                    "total_chars": 1_500_001, "sha": "sha", "complete": False, "truncated": True}
         with self.assertRaisesRegex(RuntimeError, "batas analisis aman"):
             await read_complete_github_file(
                 execute, 42, {"repository": "owner/repo", "path": "large.md"}, object()
