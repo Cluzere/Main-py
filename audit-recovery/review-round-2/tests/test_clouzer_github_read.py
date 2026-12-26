@@ -79,5 +79,27 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
+    def test_detects_explicit_master_memory_read_request(self):
+        intent, files = github_read_request_metadata(
+            "Baca MASTER_MEMORY_CLASHER_AI.md dari Cluzere/ChatGPT-Private-Memory branch main"
+        )
+        self.assertTrue(intent)
+        self.assertEqual(files, {"master_memory_clasher_ai.md"})
+
+    def test_read_recovery_catalog_excludes_mutations_and_unrelated_tools(self):
+        tools = [
+            {"type": "function", "name": "github_get_repository_tree"},
+            {"type": "function", "name": "github_list_directory"},
+            {"type": "function", "name": "github_read_file"},
+            {"type": "function", "name": "github_update_file"},
+            {"type": "function", "name": "github_dispatch_workflow"},
+        ]
+        selected = select_github_read_recovery_tools(tools)
+        self.assertEqual(
+            [tool["name"] for tool in selected],
+            ["github_get_repository_tree", "github_list_directory", "github_read_file"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
