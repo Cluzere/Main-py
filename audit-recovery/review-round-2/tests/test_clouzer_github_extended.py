@@ -410,15 +410,25 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('github_user_request_text = str(latest_user_message.get("content") or "")', source)
         self.assertIn("requested_file_paths", source)
 
+    def test_github_routing_state_is_initialized_before_pptx_fast_path(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        init_at = source.index("turn_plugin_tools = []")
+        pptx_at = source.index("if pptx_visual_followup and existing_pptx_bytes:")
+        self.assertLess(init_at, pptx_at)
+
     def test_runtime_recovers_when_model_skips_github_tool_calls(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
         self.assertIn("select_github_read_recovery_tools(turn_plugin_tools)", source)
         self.assertIn("if github_read_intent and turn_plugin_tools and not github_calls:", source)
-        self.assertIn('tool_choice="required"', source)
+        self.assertIn('if requested_file_paths else "required"', source)
+        self.assertIn('{"type": "function", "name": "github_read_file"}', source)
         self.assertIn("plugin_tools_only=True", source)
         self.assertIn('tool_choice="auto"', source)
         self.assertIn("GITHUB-READ-ROUTING", source)
+        self.assertIn("if github_read_intent and not turn_plugin_tools:", source)
+        self.assertIn("status_reasons = {", source)
 
     def test_runtime_can_force_github_read_file_after_discovery(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
