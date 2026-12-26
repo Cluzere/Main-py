@@ -156,7 +156,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on", "y"}
 
 MAX_VISION_IMAGES_PER_TURN = _env_int_capped("MAX_VISION_IMAGES_PER_TURN", 10, minimum=1, maximum=10)
-MAX_GITHUB_READ_CONTEXT_CHARS = _env_int_capped("MAX_GITHUB_READ_CONTEXT_CHARS", 450_000, minimum=32_000, maximum=450_000)
+MAX_GITHUB_READ_CONTEXT_CHARS = _env_int_capped("MAX_GITHUB_READ_CONTEXT_CHARS", 700_000, minimum=32_000, maximum=1_500_000)
 
 
 def _env_id_set(name: str) -> frozenset[int]:
@@ -2250,7 +2250,7 @@ class AIResponseView(discord.ui.View):
                                 round_outputs.extend([
                                     github_call,
                                     {"type": "function_call_output", "call_id": call_id,
-                                     "output": result_text[:500000] if github_call.get("name") == "github_read_file" else result_text[:30000]},
+                                     "output": result_text[:MAX_GITHUB_READ_CONTEXT_CHARS + 50_000] if github_call.get("name") == "github_read_file" else result_text[:30000]},
                                 ])
                         github_history.extend(round_outputs)
                         follow_text, next_calls = await self.bot_instance.run_responses_ai(
@@ -6627,10 +6627,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     serialized_read_result = json.dumps(
                                         {"success": True, "data": result}, ensure_ascii=False
                                     )
-                                    if len(serialized_read_result) > 500000:
+                                    if len(serialized_read_result) > MAX_GITHUB_READ_CONTEXT_CHARS + 50_000:
                                         raise RuntimeError(
                                             "File berhasil diambil dari GitHub, tetapi terlalu besar untuk dikirim utuh "
-                                            "ke konteks analisis dalam satu respons (batas aman 500.000 karakter). "
+                                            "ke konteks analisis dalam satu respons (batas aman " + f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter). "
                                             "Tidak akan ditandai complete untuk peringkasan."
                                         )
                                 if github_call["name"] in {"github_get_repository_tree", "github_list_directory"}:

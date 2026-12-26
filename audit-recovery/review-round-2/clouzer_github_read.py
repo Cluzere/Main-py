@@ -6,8 +6,10 @@ from typing import Any, Awaitable, Callable
 
 CHUNK_CHARS = 32_000
 MIN_CHUNK_CHARS = 8_000
-MAX_CHUNKS = 64
-MAX_READ_CHARS = 450_000
+MAX_CHUNKS = 128
+# Full UTF-8 text is read in verified chunks. The orchestration layer separately
+# enforces a lower, model-context-aware budget before forwarding it to Responses.
+MAX_READ_CHARS = 1_500_000
 
 
 async def read_complete_github_file(
