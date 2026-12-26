@@ -128,8 +128,7 @@ GITHUB_READ_RECOVERY_TOOLS = frozenset({
 
 
 def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
-    """Identify an explicit GitHub content-read request and named file basenames."""
-    import os
+    """Identify an explicit GitHub content-read request and named repository-relative file paths."""
     import re
 
     text = request_text if isinstance(request_text, str) else str(request_text or "")
