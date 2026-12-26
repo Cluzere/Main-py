@@ -1,0 +1,103 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import clouzer_github_extended as gh
+
+
+class GitHubParityCatalogTests(unittest.TestCase):
+    def test_extended_catalog_is_unique_and_has_full_workspace_operations(self):
+        tools = gh.extended_github_tools()
+        names = [tool["name"] for tool in tools]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(len(names), len(gh.OPS))
+        required = {
+            "github_fetch_blob", "github_create_blob", "github_create_tree",
+            "github_create_commit", "github_update_ref", "github_get_pr_diff",
+            "github_fetch_pr_patch", "github_fetch_pr_file_patch",
+            "github_list_pull_request_review_threads", "github_resolve_review_thread",
+            "github_unresolve_review_thread", "github_enable_auto_merge",
+            "github_add_issue_assignees", "github_remove_issue_assignees",
+            "github_add_reaction_to_pr", "github_remove_reaction_from_pr",
+            "github_rerun_workflow_job", "github_fetch_workflow_job_steps",
+            "github_fetch_commit_workflow_runs", "github_list_installations",
+            "github_list_installed_accounts", "github_get_profile",
+        }
+        self.assertTrue(required.issubset(set(names)))
+
+    def test_every_mutating_endpoint_is_classified_as_write(self):
+        self.assertEqual(
+            gh.WRITE_TOOLS,
+            {name for name, spec in gh.OPS.items() if spec[1] != "GET"},
+        )
+        for name in gh.WRITE_TOOLS:
+            self.assertEqual(gh.github_tool_permission(name), "write")
+
+    def test_git_data_schemas_use_structured_arrays(self):
+        tools = {tool["name"]: tool for tool in gh.extended_github_tools()}
+        tree = tools["github_create_tree"]["parameters"]["properties"]["tree"]
+        parents = tools["github_create_commit"]["parameters"]["properties"]["parents"]
+        self.assertEqual(tree["type"], "array")
+        self.assertEqual(parents["type"], "array")
+        self.assertIn("tree", tools["github_create_tree"]["parameters"]["required"])
+
+    def test_path_validation_rejects_traversal_and_preserves_git_refs(self):
+        with self.assertRaises(ValueError):
+            gh._safe_segment("../secrets", "path")
+        self.assertEqual(gh._safe_segment("feature/ci-fix", "branch"), "feature/ci-fix")
+
+
+class GitHubParityExecutionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pr_diff_returns_raw_diff_after_reading_response_body(self):
+        class Content:
+            async def read(self, limit):
+                return b"diff --git a/README.md b/README.md\\n+ok"
+        class Response:
+            status = 200
+            headers = {"X-GitHub-Request-Id":"DIFF123"}
+            content = Content()
+        class Context:
+            async def __aenter__(self): return Response()
+            async def __aexit__(self, *args): return False
+        class Session:
+            def get(self, url, **kwargs):
+                self.url, self.kwargs = url, kwargs
+                return Context()
+        session = Session()
+        with patch.object(gh, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await gh.execute_extended_github_tool(
+                123, "github_get_pr_diff", {"repository":"owner/repo","number":7}, session
+            )
+        self.assertIn("diff --git", result["diff"])
+        self.assertEqual(session.kwargs["headers"]["Accept"], "application/vnd.github.diff")
+
+    async def test_graphql_review_thread_call_uses_scoped_installation_token(self):
+        class Content:
+            async def read(self, limit):
+                return b'{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}}'
+        class Response:
+            status = 200
+            headers = {}
+            content = Content()
+        class Context:
+            async def __aenter__(self): return Response()
+            async def __aexit__(self, *args): return False
+        class Session:
+            def post(self, url, **kwargs):
+                self.url, self.kwargs = url, kwargs
+                return Context()
+        session = Session()
+        with patch.object(gh, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await gh.execute_extended_github_tool(
+                123, "github_list_pull_request_review_threads",
+                {"repository":"owner/repo","number":7}, session
+            )
+        self.assertEqual(session.url, gh.API + "/graphql")
+        self.assertIn("reviewThreads", session.kwargs["json"]["query"])
+        self.assertIn("data", result)
+
+
+if __name__ == "__main__":
+    unittest.main()
