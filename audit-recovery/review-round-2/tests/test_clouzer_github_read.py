@@ -1,0 +1,78 @@
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from clouzer_github_read import CHUNK_CHARS, read_complete_github_file
+
+
+class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reads_all_chunks_sequentially_and_verifies_eof(self):
+        source = "abcdefghij"
+        calls = []
+
+        async def execute(user_id, tool_name, args, session):
+            calls.append(dict(args))
+            offset = args["offset"]
+            size = 4
+            end = min(len(source), offset + size)
+            return {
+                "content": source[offset:end],
+                "offset": offset,
+                "next_offset": end if end < len(source) else None,
+                "total_chars": len(source),
+                "sha": "stable-sha",
+                "complete": end >= len(source),
+                "truncated": end < len(source),
+            }
+
+        progress = []
+        async def on_progress(item):
+            progress.append(item)
+
+        result = await read_complete_github_file(
+            execute, 42, {"repository": "owner/repo", "path": "memory.md", "ref": "main"},
+            object(), progress_callback=on_progress,
+        )
+        self.assertEqual(result["content"], source)
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["truncated"])
+        self.assertIsNone(result["next_offset"])
+        self.assertEqual(result["chunks_read"], 3)
+        self.assertEqual([x["offset"] for x in calls], [0, 4, 8])
+        self.assertTrue(all(x["max_chars"] == CHUNK_CHARS for x in calls))
+        self.assertEqual(progress[-1]["read_chars"], len(source))
+
+    async def test_rejects_non_advancing_offset(self):
+        async def execute(user_id, tool_name, args, session):
+            return {"content": "abc", "offset": 0, "next_offset": 0,
+                    "total_chars": 5, "sha": "sha", "complete": False}
+        with self.assertRaisesRegex(RuntimeError, "tidak maju"):
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
+            )
+
+    async def test_rejects_blob_change_between_chunks(self):
+        async def execute(user_id, tool_name, args, session):
+            offset = args["offset"]
+            return {"content": "abc" if offset == 0 else "de",
+                    "offset": offset, "next_offset": 3 if offset == 0 else None,
+                    "total_chars": 5, "sha": "sha-a" if offset == 0 else "sha-b",
+                    "complete": offset != 0}
+        with self.assertRaisesRegex(RuntimeError, "berubah"):
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
+            )
+
+    async def test_rejects_missing_next_offset(self):
+        async def execute(user_id, tool_name, args, session):
+            return {"content": "abc", "offset": 0, "next_offset": None,
+                    "total_chars": 5, "sha": "sha", "complete": False}
+        with self.assertRaisesRegex(RuntimeError, "next_offset"):
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
