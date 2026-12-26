@@ -1,0 +1,24 @@
+name: GitHub Finalization Regression Tests
+
+on:
+  pull_request:
+    branches:
+      - audit-recovery-gpt-2026-11-23
+    paths:
+      - "audit-recovery/review-round-2/clouzer_github_finalization.py"
+      - "audit-recovery/review-round-2/test_github_finalization.py"
+      - "audit-recovery/review-round-2/revisi_audit_final_main.py"
+      - ".github/workflows/github-finalization-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  github-finalization:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Run GitHub finalization regression tests
+        working-directory: audit-recovery/review-round-2
+        run: python -m unittest -v test_github_finalization
