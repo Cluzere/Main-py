@@ -23,7 +23,7 @@ class DynamicActivityNarrationTests(unittest.TestCase):
         )
         self.assertEqual(
             result,
-            "⏳ *Sedang membaca MASTER_MEMORY_CLASHER_AI.md dari branch main.*",
+            "◉ **GitHub** · *Sedang membaca MASTER_MEMORY_CLASHER_AI.md dari branch main.*",
         )
 
     def test_normalize_rejects_empty_or_non_string_status(self):
@@ -33,7 +33,7 @@ class DynamicActivityNarrationTests(unittest.TestCase):
 
     def test_normalize_bounds_length_and_sanitizes_mentions(self):
         result = activity.normalize_activity_message("@everyone " + ("memeriksa repository " * 30))
-        self.assertLessEqual(len(result), activity.MAX_ACTIVITY_CHARS + 5)
+        self.assertLessEqual(len(result), activity.MAX_ACTIVITY_CHARS + 30)
         self.assertNotIn("@everyone", result)
         self.assertIn("@ everyone", result)
 
