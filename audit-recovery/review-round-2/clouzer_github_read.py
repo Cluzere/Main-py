@@ -141,7 +141,7 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
         flags=re.I,
     )
     read_intent = bool(re.search(
-        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load)\b",
+        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load|cek|periksa|lihat|open|fetch|ambil|akses|retrieve|summarize|summarise|ringkas|rangkum|review)\b",
         positive_text,
         re.I,
     ))
