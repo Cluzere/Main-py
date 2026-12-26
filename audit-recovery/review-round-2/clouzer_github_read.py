@@ -150,7 +150,7 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
         re.I,
     )) or repository_path_mentioned
     has_content_target = bool(re.search(
-        r"\b(repo|repository|branch|file|berkas|isi|content|master|memory|source|kode)\b|[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
+        r"\b(repo|repository|file|berkas|isi|content|source|kode)\b|master[\s_-]*memory|[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
         positive_text,
         re.I,
     )) or repository_path_mentioned
