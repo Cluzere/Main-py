@@ -168,8 +168,13 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
         else:
             max_len = 10000 if key in {"body","query","message"} else 500
             props[key] = {"type":"string","minLength":1,"maxLength":max_len}
+    description = f"GitHub {method} {endpoint}. Gunakan untuk operasi {name.removeprefix('github_').replace('_',' ')}. Operasi tulis perlu persetujuan eksplisit."
+    if name == "github_fetch":
+        description = "Read-only fetch for HTTPS api.github.com REST read endpoints or raw.githubusercontent.com content. Host and route are allowlisted; redirects and arbitrary hosts are blocked."
+    elif name == "github_download_user_content":
+        description = "Download bounded content from allowlisted GitHub attachment hosts only. Returns UTF-8 text or base64 for small binary payloads; redirects and arbitrary hosts are blocked."
     return {"type":"function","name":name,
-            "description":f"GitHub {method} {endpoint}. Gunakan untuk operasi {name.removeprefix('github_').replace('_',' ')}. Operasi tulis perlu persetujuan eksplisit.",
+            "description":description,
             "parameters":{"type":"object","properties":props,"required":list(required)}}
 
 def extended_github_tools() -> list[dict[str, Any]]:
@@ -210,6 +215,20 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     if missing:
         raise ValueError("Argumen wajib belum ada: "+", ".join(missing))
     token_permissions = dict(permissions)
+    if name == "github_download_user_content":
+        token_permissions.update({"issues":"read","pull_requests":"read"})
+    if name == "github_fetch":
+        fetch_path = urlsplit(str(args.get("url") or "")).path
+        if "/issues" in fetch_path:
+            token_permissions["issues"] = "read"
+        elif "/pulls" in fetch_path:
+            token_permissions["pull_requests"] = "read"
+        elif "/actions" in fetch_path:
+            token_permissions["actions"] = "read"
+        elif "/check-runs" in fetch_path:
+            token_permissions["checks"] = "read"
+        elif "/status" in fetch_path:
+            token_permissions["statuses"] = "read"
     if name == "github_delete_file" and str(args.get("path") or "").lstrip("/").startswith(".github/workflows/"):
         token_permissions["workflows"] = "write"
     token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
@@ -228,8 +247,8 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         if name == "github_fetch" and parsed.hostname == "api.github.com":
             if not (parsed.path.startswith(("/repos/","/search/","/users/")) or parsed.path == "/rate_limit"):
                 raise ValueError("github_fetch hanya mengizinkan endpoint REST baca yang aman.")
-        limit_default = 5 * 1024 * 1024 if name == "github_download_user_content" else 512 * 1024
-        hard_limit = 8 * 1024 * 1024 if name == "github_download_user_content" else 1024 * 1024
+        limit_default = 512 * 1024
+        hard_limit = 1024 * 1024
         limit = args.get("max_bytes",limit_default)
         if isinstance(limit,bool) or not isinstance(limit,int) or not 1024 <= limit <= hard_limit:
             raise ValueError(f"max_bytes harus 1.024–{hard_limit:,}.")
