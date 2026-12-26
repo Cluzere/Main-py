@@ -1744,6 +1744,16 @@ class ViewStateStore:
                             clean = [int(x) for x in ids if str(x).isdigit()][:101]
                             if clean:
                                 self._copy_targets[int(raw_mid)] = {"owner_id": owner, "channel_id": channel, "message_ids": clean}
+            # One-time migration: preserve copy access for still-retained legacy view states.
+            for raw_id, raw in raw_entries.items():
+                if not str(raw_id).isdigit() or not isinstance(raw, dict) or int(raw_id) in self._copy_targets:
+                    continue
+                owner, channel = raw.get("owner_id"), raw.get("channel_id")
+                first = raw.get("first_message_id")
+                extras = raw.get("chunk_message_ids", [])
+                if isinstance(owner, int) and isinstance(channel, int) and isinstance(first, int) and first > 0:
+                    ids = [first] + [int(x) for x in extras if str(x).isdigit()] if isinstance(extras, list) else [first]
+                    self._copy_targets[int(raw_id)] = {"owner_id": owner, "channel_id": channel, "message_ids": ids[:101]}
             while len(self._copy_targets) > 50000 or sum(len(x["message_ids"]) for x in self._copy_targets.values()) > 100000:
                 self._copy_targets.popitem(last=False)
             self._enforce_limits()
