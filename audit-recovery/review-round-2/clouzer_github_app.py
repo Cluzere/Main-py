@@ -591,6 +591,9 @@ def _base_github_tools() -> list[dict[str, Any]]:
         {"type": "function", "name": "github_read_file",
          "description": "Baca isi file GitHub. Orkestrator Clouzer akan mengambil semua potongan secara otomatis, mengikuti next_offset secara internal, lalu memverifikasi offset, blob SHA, total karakter, dan complete=true sebelum hasil dianggap lengkap. Jangan mengarang status selesai dari metadata. Mengembalikan blob SHA untuk update yang aman.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100), "offset": {"type": "integer", "minimum": 0, "maximum": 20971520}, "max_chars": {"type": "integer", "minimum": 1000, "maximum": 300000}}, "required": ["repository", "path"]}},
+        {"type": "function", "name": "github_read_file_segment",
+         "description": "Baca satu rentang file GitHub berdasarkan offset untuk file yang terlalu besar untuk dimasukkan utuh ke konteks. Ini hanya satu segmen, bukan bukti seluruh file sudah terbaca. Gunakan offset dan next_offset berurutan; jangan klaim complete untuk seluruh file.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100), "offset": {"type": "integer", "minimum": 0, "maximum": 20971520}, "max_chars": {"type": "integer", "minimum": 1000, "maximum": 25000}}, "required": ["repository", "path", "offset"]}},
         {"type": "function", "name": "github_create_branch",
          "description": "Buat branch kerja dari base_branch. Jangan menulis langsung ke branch produksi.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "branch": text_arg("Nama branch baru.", 200), "base_branch": text_arg("Branch sumber.", 100)}, "required": ["repository", "branch", "base_branch"]}},
@@ -612,6 +615,20 @@ async def execute_github_tool(
     discord_user_id: int, tool_name: str, arguments: dict[str, Any], session: aiohttp.ClientSession
 ) -> dict[str, Any]:
     from clouzer_github_extended import is_extended_github_tool, execute_extended_github_tool
+    if tool_name == "github_read_file_segment":
+        if not isinstance(arguments, dict):
+            raise ValueError("Argumen segmen GitHub harus berupa objek.")
+        segment_args = dict(arguments)
+        max_chars = segment_args.get("max_chars", 25000)
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 1000 <= max_chars <= 25000:
+            raise ValueError("Ukuran segmen GitHub harus 1.000–25.000 karakter.")
+        result = await execute_github_tool(
+            discord_user_id, "github_read_file", segment_args, session
+        )
+        if not isinstance(result, dict):
+            raise RuntimeError("GitHub tidak mengembalikan segmen file yang valid.")
+        result["segment_only"] = True
+        return result
     if tool_name == "github_get_user_login":
         info = await github_installation_info(discord_user_id)
         if not info or not info.get("account_login"):
@@ -623,6 +640,7 @@ async def execute_github_tool(
     read_args = {
         "github_list_repositories": {"page","page_size","page_offset","owner"}, "github_get_repository": {"repository"},
         "github_list_branches": {"repository"}, "github_read_file": {"repository", "path", "ref", "offset", "max_chars"},
+        "github_read_file_segment": {"repository", "path", "ref", "offset", "max_chars"},
     }
     write_args = {
         "github_create_branch": {"repository", "branch", "base_branch"},
