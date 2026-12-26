@@ -12,7 +12,7 @@ import io
 import zipfile
 import asyncio
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
 
@@ -126,6 +126,9 @@ OPS: dict[str, tuple] = {
     "github_remove_reaction_from_issue_comment": ({"issues":"write"}, "DELETE", "/issues/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
     "github_remove_reaction_from_pr": ({"issues":"write"}, "DELETE", "/issues/{number}/reactions/{reaction_id}", ("repository","number","reaction_id"), (), ()),
     "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/pulls/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
+
+    "github_fetch": ({"contents":"read"}, "GET", "/__safe_fetch__", ("url",), ("max_bytes",), ()),
+    "github_download_user_content": ({"contents":"read"}, "GET", "/__safe_download__", ("url",), ("max_bytes",), ()),
 }
 
 WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET"}
@@ -136,7 +139,7 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
     for key in set(required + tuple(x for x in optional if x)):
         if key in {"recursive","draft","maintainer_can_modify","prerelease"}:
             props[key] = {"type":"boolean"}
-        elif key in {"page","per_page","number","run_id","job_id","milestone","timeout_seconds"}:
+        elif key in {"page","per_page","number","run_id","job_id","milestone","timeout_seconds","max_bytes"}:
             props[key] = {"type":"integer","minimum":1}
         elif key == "workflow_id":
             # GitHub accepts either a numeric workflow ID or a workflow filename such as android.yml.
@@ -211,6 +214,40 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         token_permissions["workflows"] = "write"
     token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
     headers=_headers(token)
+    if name in {"github_fetch","github_download_user_content"}:
+        parsed = urlsplit(str(args["url"]))
+        allowed_hosts = (
+            {"api.github.com","raw.githubusercontent.com"}
+            if name == "github_fetch"
+            else {"github.com","raw.githubusercontent.com","user-images.githubusercontent.com","objects.githubusercontent.com"}
+        )
+        if (parsed.scheme != "https" or parsed.hostname not in allowed_hosts
+                or parsed.username or parsed.password or parsed.port not in (None,443)
+                or not parsed.path.startswith("/")):
+            raise ValueError("URL harus HTTPS dan berasal dari host GitHub yang diizinkan.")
+        if name == "github_fetch" and parsed.hostname == "api.github.com":
+            if not (parsed.path.startswith(("/repos/","/search/","/users/")) or parsed.path == "/rate_limit"):
+                raise ValueError("github_fetch hanya mengizinkan endpoint REST baca yang aman.")
+        limit_default = 5 * 1024 * 1024 if name == "github_download_user_content" else 512 * 1024
+        hard_limit = 8 * 1024 * 1024 if name == "github_download_user_content" else 1024 * 1024
+        limit = args.get("max_bytes",limit_default)
+        if isinstance(limit,bool) or not isinstance(limit,int) or not 1024 <= limit <= hard_limit:
+            raise ValueError(f"max_bytes harus 1.024–{hard_limit:,}.")
+        async with session.get(str(args["url"]),headers=headers,timeout=aiohttp.ClientTimeout(total=45),
+                               allow_redirects=False) as response:
+            raw = await response.content.read(limit+1)
+            if len(raw) > limit:
+                raise RuntimeError("Konten GitHub melewati batas unduhan yang diminta.")
+            if response.status != 200:
+                raise RuntimeError(f"GitHub fetch gagal (HTTP {response.status}; request_id={_github_request_id(response)}).")
+            content_type = str(response.headers.get("Content-Type","application/octet-stream"))[:120]
+            try:
+                decoded = raw.decode("utf-8")
+                return {"url":str(response.url),"content_type":content_type,"content":decoded,"encoding":"utf-8"}
+            except UnicodeDecodeError:
+                import base64
+                return {"url":str(response.url),"content_type":content_type,
+                        "content":base64.b64encode(raw).decode("ascii"),"encoding":"base64"}
     if name in {"github_list_pull_request_review_threads","github_resolve_review_thread",
                 "github_unresolve_review_thread","github_enable_auto_merge"}:
         owner_repo = str(args.get("repository") or "").split("/", 1)
@@ -291,7 +328,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             await asyncio.sleep(8)
         return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
                 "html_url":last.get("html_url"),"completed":False,"timed_out":True}
-    base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
+    base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_fetch","github_download_user_content","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
         if key=="path" and not args.get("path"):
