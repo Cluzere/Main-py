@@ -1,3 +1,4 @@
+import ast
 import json
 import sys
 import unittest
@@ -430,6 +431,35 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("github_requested_file_matches(requested_path, actual_path)", source)
         self.assertIn('result.get("complete") is True', source)
 
+
+    def test_responses_impl_accepts_plugin_tools_only_forwarded_by_wrapper(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        methods = {
+            node.name: node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        wrapper = methods["run_responses_ai"]
+        implementation = methods["_run_responses_ai_impl"]
+        implementation_parameters = {
+            arg.arg for arg in implementation.args.args + implementation.args.kwonlyargs
+        }
+        self.assertIn("plugin_tools_only", implementation_parameters)
+        self.assertTrue(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "_run_responses_ai_impl"
+            and any(keyword.arg == "plugin_tools_only" for keyword in node.keywords)
+            for node in ast.walk(wrapper)
+        ))
+        self.assertTrue(any(
+            isinstance(node, ast.Name)
+            and node.id == "plugin_tools_only"
+            and isinstance(node.ctx, ast.Load)
+            for node in ast.walk(implementation)
+        ))
 
     async def test_github_read_file_schema_exposes_chunk_controls(self):
         tool = next(x for x in app._base_github_tools() if x["name"] == "github_read_file")
