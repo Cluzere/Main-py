@@ -6630,7 +6630,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     if len(serialized_read_result) > MAX_GITHUB_READ_CONTEXT_CHARS + 50_000:
                                         raise RuntimeError(
                                             "File berhasil diambil dari GitHub, tetapi terlalu besar untuk dikirim utuh "
-                                            "ke konteks analisis dalam satu respons (batas aman 500.000 karakter). "
+                                            "ke konteks analisis dalam satu respons (batas aman " + f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter). "
                                             "Tidak akan ditandai complete untuk peringkasan."
                                         )
                                 if github_call["name"] in {"github_get_repository_tree", "github_list_directory"}:
