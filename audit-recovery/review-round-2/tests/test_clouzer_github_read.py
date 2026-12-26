@@ -49,6 +49,16 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(x["max_chars"] == CHUNK_CHARS for x in calls))
         self.assertEqual(progress[-1]["read_chars"], len(source))
 
+    async def test_complete_read_rejects_nonzero_start_offset(self):
+        async def execute(user_id, tool_name, args, session):
+            self.fail("Reader must reject a nonzero starting offset before calling GitHub")
+        with self.assertRaisesRegex(ValueError, "dimulai dari offset 0"):
+            await read_complete_github_file(
+                execute, 42,
+                {"repository": "owner/repo", "path": "memory.md", "offset": 12},
+                object(),
+            )
+
     async def test_rejects_non_advancing_offset(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "abc", "offset": 0, "next_offset": 0,
