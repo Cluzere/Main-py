@@ -153,6 +153,11 @@ Jangan mengklaim berhasil jika file belum benar-benar dibuat dan dikirim."""
             with self.subTest(prompt=prompt):
                 self.assertIsNone(detect_requested_file_format(prompt))
 
+    def test_markdown_chat_format_is_not_an_attachment_request(self):
+        self.assertIsNone(detect_requested_file_format("Buat ringkasan dalam format Markdown"))
+        self.assertIsNone(detect_requested_file_format("Buat Markdown saja di balasan Discord"))
+        self.assertEqual(detect_requested_file_format("Buat dokumen Markdown"), "md")
+
     def test_read_only_and_negative_file_mentions_never_trigger_generation(self):
         prompts = (
             "Baca dan audit MASTER_MEMORY_CLASHER_AI.md dari GitHub",
@@ -174,7 +179,7 @@ Jangan mengklaim berhasil jika file belum benar-benar dibuat dan dikirim."""
             "Buat file TES_CLOUZER.md",
             "Buat file summary.md",
             "Tolong membuat laporan PDF",
-            "Buat ringkasan dalam format Markdown",
+            "Buat dokumen Markdown",
             "Buat dokumen, format PDF.",
         )
         for prompt in prompts:
