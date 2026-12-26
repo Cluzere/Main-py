@@ -6203,6 +6203,22 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 user.id,
                             )
 
+                if github_read_intent and not turn_plugin_tools:
+                    status_reasons = {
+                        "discord_user_not_connected": "akun Discord ini belum terhubung ke GitHub",
+                        "plugin_disabled": "plugin GitHub sedang dinonaktifkan",
+                        "connected_but_tool_catalog_empty": "koneksi tercatat aktif tetapi katalog tool GitHub kosong",
+                        "status_check_error": "status integrasi GitHub gagal diverifikasi",
+                        "not_checked": "pemeriksaan GitHub tidak dijalankan pada jalur giliran ini",
+                    }
+                    github_route_failure = status_reasons.get(
+                        github_turn_status, "tool GitHub tidak tersedia untuk giliran ini"
+                    )
+                    logging.warning(
+                        "[GITHUB-READ-ROUTING] user_id=%s no_tools status=%s",
+                        user.id, github_turn_status,
+                    )
+
                 if github_calls:
                     pending_github_calls = list(github_calls)
                     github_history = list(activity_history)
@@ -6448,7 +6464,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         fc for fc in function_calls if fc.get("name") not in github_tool_names
                     ]
 
-                if github_read_intent and turn_plugin_tools and not github_calls and github_route_failure:
+                if github_read_intent and not github_calls and github_route_failure:
                     reply_text = (
                         (reply_text + "\n\n") if reply_text else ""
                     ) + "⚠️ Permintaan baca GitHub terdeteksi, tetapi pemanggilan tool tidak berhasil: " + github_route_failure
