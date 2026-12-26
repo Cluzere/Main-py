@@ -140,17 +140,26 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
         text,
         flags=re.I,
     )
+    repository_path_mentioned = bool(re.search(
+        r"\b[A-Za-z0-9_.-]*[A-Za-z][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]*[A-Za-z][A-Za-z0-9_.-]*\b",
+        positive_text,
+    ))
     has_github_target = bool(re.search(
-        r"\b(github|repo|repository|branch)\b|master[\s_-]*memory|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
+        r"\b(github|repo|repository|branch)\b|master[\s_-]*memory",
         positive_text,
         re.I,
-    ))
+    )) or repository_path_mentioned
+    has_content_target = bool(re.search(
+        r"\b(repo|repository|branch|file|berkas|isi|content|master|memory|source|kode)\b",
+        positive_text,
+        re.I,
+    )) or repository_path_mentioned
     has_read_action = bool(re.search(
         r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load|cek|periksa|lihat|open|fetch|ambil|akses|retrieve|summarize|summarise|ringkas|rangkum|review)\b",
         positive_text,
         re.I,
     ))
-    read_intent = has_github_target and has_read_action
+    read_intent = has_github_target and has_content_target and has_read_action
     requested_files = {
         match.group(0).replace("\\", "/").strip("/").casefold()
         for match in re.finditer(
