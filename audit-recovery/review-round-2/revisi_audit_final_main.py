@@ -6104,7 +6104,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 ]
                 # If the model only emitted a status update, continue once with tools
                 # disabled so the user gets the actual answer/content rather than a status.
-                if activity_calls and not function_calls:
+                if activity_calls and not function_calls and not str(reply_text or "").strip():
                     reply_text, function_calls = await self.run_responses_ai(
                         payload_messages,
                         status_msg,
