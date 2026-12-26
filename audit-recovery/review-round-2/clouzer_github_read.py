@@ -140,11 +140,17 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
         text,
         flags=re.I,
     )
-    read_intent = bool(re.search(
+    has_github_target = bool(re.search(
+        r"\b(github|repo|repository|branch)\b|master[\s_-]*memory|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",
+        positive_text,
+        re.I,
+    ))
+    has_read_action = bool(re.search(
         r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load|cek|periksa|lihat|open|fetch|ambil|akses|retrieve|summarize|summarise|ringkas|rangkum|review)\b",
         positive_text,
         re.I,
     ))
+    read_intent = has_github_target and has_read_action
     requested_files = {
         match.group(0).replace("\\", "/").strip("/").casefold()
         for match in re.finditer(
