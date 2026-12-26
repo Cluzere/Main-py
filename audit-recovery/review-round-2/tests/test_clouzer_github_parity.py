@@ -25,7 +25,7 @@ class GitHubParityCatalogTests(unittest.TestCase):
             "github_add_issue_assignees", "github_remove_issue_assignees",
             "github_add_reaction_to_pr", "github_remove_reaction_from_pr",
             "github_rerun_workflow_job", "github_fetch_workflow_job_steps",
-            "github_fetch_commit_workflow_runs", "github_get_profile",
+            "github_fetch_commit_workflow_runs", "github_get_profile", "github_fetch", "github_download_user_content",
         }
         self.assertTrue(required.issubset(set(names)))
 
@@ -102,6 +102,39 @@ class GitHubParityExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_path["build.log"]["text"], "BUILD SUCCESSFUL")
         self.assertNotIn("text", by_path["app.apk"])
         self.assertEqual(by_path["app.apk"]["size_bytes"], 8)
+
+    async def test_safe_fetch_rejects_non_github_hosts(self):
+        class Session:
+            def get(self, *args, **kwargs):
+                raise AssertionError("No request should be made to an untrusted host")
+        with patch.object(gh, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            with self.assertRaisesRegex(ValueError, "host GitHub"):
+                await gh.execute_extended_github_tool(
+                    123, "github_fetch", {"url":"https://example.com/secret"}, Session()
+                )
+
+    async def test_safe_fetch_reads_allowlisted_github_content(self):
+        class Content:
+            async def read(self, limit): return b"readme content"
+        class Response:
+            status = 200
+            headers = {"Content-Type":"text/plain"}
+            url = "https://raw.githubusercontent.com/owner/repo/main/README.md"
+            content = Content()
+        class Context:
+            async def __aenter__(self): return Response()
+            async def __aexit__(self, *args): return False
+        class Session:
+            def get(self, url, **kwargs):
+                self.url = url
+                return Context()
+        session = Session()
+        with patch.object(gh, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await gh.execute_extended_github_tool(
+                123, "github_fetch", {"url":"https://raw.githubusercontent.com/owner/repo/main/README.md"}, session
+            )
+        self.assertEqual(result["content"], "readme content")
+        self.assertEqual(result["encoding"], "utf-8")
 
     async def test_update_ref_cannot_move_default_branch(self):
         class Content:
