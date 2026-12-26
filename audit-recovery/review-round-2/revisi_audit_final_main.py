@@ -5898,6 +5898,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             _turn_diag["status_send_seconds"] = _turn_loop.time() - _status_send_started
             _main_response_started = _turn_loop.time()
 
+            # Initialize before the PPTX-only fast path; GitHub routing below is shared.
+            turn_plugin_tools = []
+            github_turn_status = "not_checked"
             try:
                 try:
                     if pptx_visual_followup and existing_pptx_bytes:
