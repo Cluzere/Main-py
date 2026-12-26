@@ -1,5 +1,8 @@
 import sys
 import unittest
+import io
+import json
+import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -72,6 +75,59 @@ class GitHubParityExecutionTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIn("diff --git", result["diff"])
         self.assertEqual(session.kwargs["headers"]["Accept"], "application/vnd.github.diff")
+
+    async def test_download_workflow_artifact_extracts_text_and_keeps_binary_metadata(self):
+        archive_bytes = io.BytesIO()
+        with zipfile.ZipFile(archive_bytes, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("build.log", "BUILD SUCCESSFUL")
+            archive.writestr("app.apk", b"\\x00\\x01binary")
+        raw_zip = archive_bytes.getvalue()
+        class Content:
+            async def read(self, limit): return raw_zip
+        class Response:
+            status = 200
+            headers = {}
+            url = "https://signed.example/artifact.zip"
+            content = Content()
+        class Context:
+            async def __aenter__(self): return Response()
+            async def __aexit__(self, *args): return False
+        class Session:
+            def get(self, url, **kwargs): return Context()
+        with patch.object(gh, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await gh.execute_extended_github_tool(
+                123, "github_download_workflow_artifact",
+                {"repository":"owner/repo","artifact_id":99}, Session()
+            )
+        by_path = {item["path"]:item for item in result["files"]}
+        self.assertEqual(by_path["build.log"]["text"], "BUILD SUCCESSFUL")
+        self.assertNotIn("text", by_path["app.apk"])
+        self.assertEqual(by_path["app.apk"]["size_bytes"], 8)
+
+    async def test_update_ref_cannot_move_default_branch(self):
+        class Content:
+            async def read(self, limit): return json.dumps({"default_branch":"main"}).encode()
+        class Response:
+            status = 200
+            headers = {}
+            content = Content()
+        class Context:
+            async def __aenter__(self): return Response()
+            async def __aexit__(self, *args): return False
+        class Session:
+            def __init__(self): self.patch_called = False
+            def get(self, url, **kwargs): return Context()
+            def patch(self, url, **kwargs):
+                self.patch_called = True
+                return Context()
+        session = Session()
+        with patch.object(gh, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            with self.assertRaisesRegex(ValueError, "branch default"):
+                await gh.execute_extended_github_tool(
+                    123, "github_update_ref",
+                    {"repository":"owner/repo","branch":"main","sha":"a"*40}, session
+                )
+        self.assertFalse(session.patch_called)
 
     async def test_graphql_review_thread_call_uses_scoped_installation_token(self):
         class Content:
