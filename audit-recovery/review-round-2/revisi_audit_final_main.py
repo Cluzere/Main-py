@@ -2956,7 +2956,10 @@ async def edit_turn_status_message(target_msg, *, stage: str, content: str):
     return True
 
 
-async def acquire_lock_with_heartbeat(lock, status_message, *, timeout: float, stage: str, label: str) -> bool:
+async def acquire_lock_with_heartbeat(
+    lock, status_message, *, timeout: float, stage: str, label: str,
+    heartbeat_interval: float = 12.0,
+) -> bool:
     """Wait for a FIFO lock while keeping the user's existing status message alive."""
     if status_message is None:
         await asyncio.wait_for(lock.acquire(), timeout=timeout)
@@ -2970,7 +2973,9 @@ async def acquire_lock_with_heartbeat(lock, status_message, *, timeout: float, s
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise asyncio.TimeoutError
-            done, _pending = await asyncio.wait({acquire_task}, timeout=min(12.0, remaining))
+            done, _pending = await asyncio.wait(
+                {acquire_task}, timeout=min(max(0.05, heartbeat_interval), remaining)
+            )
             if not done:
                 elapsed = max(0, int(loop.time() - started))
                 await edit_turn_status_message(
