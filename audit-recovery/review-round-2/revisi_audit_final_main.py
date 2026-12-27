@@ -7395,7 +7395,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         requested_segment_chars = 12000
                                     if remaining_read_budget < 1000:
                                         raise GitHubReadContextBudgetExceeded(1000, remaining_read_budget)
-                                    github_args["max_chars"] = min(requested_segment_chars, remaining_read_budget)
+                                    github_args["max_chars"] = max(1000, min(requested_segment_chars, remaining_read_budget))
                                     result = await execute_github_tool(
                                         user.id, github_call["name"], github_args, self.http_session
                                     )
