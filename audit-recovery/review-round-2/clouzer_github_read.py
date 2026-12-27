@@ -5,11 +5,23 @@ from typing import Any, Awaitable, Callable
 
 
 CHUNK_CHARS = 250_000
-MIN_CHUNK_CHARS = 8_000
+MIN_CHUNK_CHARS = 1_000
 MAX_CHUNKS = 128
 # Full UTF-8 text is read in verified chunks. The orchestration layer separately
 # enforces a lower, model-context-aware budget before forwarding it to Responses.
 MAX_READ_CHARS = 1_500_000
+
+
+class GitHubReadContextBudgetExceeded(RuntimeError):
+    """A file is larger than the remaining per-turn model-context allowance."""
+
+    def __init__(self, total_chars: int, remaining_chars: int):
+        self.total_chars = total_chars
+        self.remaining_chars = remaining_chars
+        super().__init__(
+            f"File berisi {total_chars:,} karakter, melebihi sisa anggaran konteks "
+            f"{remaining_chars:,} karakter. File ditunda tanpa mengunduh seluruh isinya."
+        )
 
 
 async def read_complete_github_file(
@@ -19,6 +31,7 @@ async def read_complete_github_file(
     session: Any,
     *,
     progress_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    max_total_chars: int | None = None,
 ) -> dict[str, Any]:
     """Read every chunk sequentially and return only after EOF is verified.
 
@@ -44,6 +57,15 @@ async def read_complete_github_file(
         requested_chunk_chars = CHUNK_CHARS
     requested_chunk_chars = max(1000, min(requested_chunk_chars, 300000))
     chunk_chars = max(MIN_CHUNK_CHARS, min(requested_chunk_chars, CHUNK_CHARS))
+    if max_total_chars is not None and (
+        isinstance(max_total_chars, bool) or not isinstance(max_total_chars, int) or max_total_chars < 0
+    ):
+        raise ValueError("Sisa anggaran konteks GitHub tidak valid.")
+    if max_total_chars is not None:
+        if max_total_chars < 1_000:
+            raise GitHubReadContextBudgetExceeded(1_000, max_total_chars)
+        # Never fetch a first chunk larger than the remaining model-context budget.
+        chunk_chars = min(chunk_chars, max_total_chars)
     offset = start_offset
     chunks: list[str] = []
     expected_sha: str | None = None
@@ -79,6 +101,11 @@ async def read_complete_github_file(
             raise RuntimeError("Ukuran total file dari GitHub tidak valid.")
         if not isinstance(sha, str) or not sha:
             raise RuntimeError("GitHub tidak mengembalikan blob SHA untuk verifikasi konsistensi.")
+        # Check the per-turn allowance before the larger absolute file ceiling.
+        # This makes every over-budget file a controlled deferral, even if it also
+        # exceeds MAX_READ_CHARS, instead of a fatal orchestration exception.
+        if max_total_chars is not None and total_chars > max_total_chars:
+            raise GitHubReadContextBudgetExceeded(total_chars, max_total_chars)
         if total_chars > MAX_READ_CHARS:
             raise RuntimeError(
                 f"File berisi {total_chars:,} karakter, melewati batas analisis aman {MAX_READ_CHARS:,}. "

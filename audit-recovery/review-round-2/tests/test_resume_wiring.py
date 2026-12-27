@@ -24,6 +24,14 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn('result_text[:MAX_GITHUB_READ_CONTEXT_CHARS + 50_000]', self.source)
         self.assertNotIn('result_text[:500000]', self.source)
 
+    def test_github_context_budget_is_preflighted_and_deferred_without_stream_failure(self):
+        self.assertIn("GitHubReadContextBudgetExceeded", self.source)
+        self.assertIn("max_total_chars=remaining_read_budget", self.source)
+        self.assertIn("github_read_deferred_paths", self.source)
+        self.assertIn("deferred=context_budget", self.source)
+        self.assertIn("github_read_completed_paths | github_read_not_found_paths | github_read_deferred_paths", self.source)
+        self.assertIn("Batas konteks per giliran tercapai", self.source)
+
     def test_resume_retries_only_read_only_github_tools(self):
         self.assertIn('allowed_read_names = {', self.source)
         self.assertIn('"github_read_file", "github_read_file_segment"', self.source)

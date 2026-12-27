@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from clouzer_github_read import (
     CHUNK_CHARS,
+    GitHubReadContextBudgetExceeded,
     read_complete_github_file,
     github_read_request_metadata,
     github_requested_file_matches,
@@ -178,6 +179,33 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["complete"])
         self.assertEqual(len(result["content"]), 504_730)
         self.assertEqual(result["chunks_read"], 3)
+
+    async def test_preflights_total_context_budget_before_downloading_remaining_chunks(self):
+        source = "x" * 600_000
+        calls = []
+
+        async def execute(user_id, tool_name, args, session):
+            calls.append(dict(args))
+            offset = args["offset"]
+            end = min(len(source), offset + args["max_chars"])
+            return {
+                "content": source[offset:end], "offset": offset,
+                "next_offset": end if end < len(source) else None,
+                "total_chars": len(source), "sha": "verified-blob-sha",
+                "complete": end >= len(source), "truncated": end < len(source),
+            }
+
+        with self.assertRaises(GitHubReadContextBudgetExceeded) as raised:
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "large.md"},
+                object(), max_total_chars=50_000,
+            )
+        self.assertEqual(raised.exception.total_chars, 600_000)
+        self.assertEqual(raised.exception.remaining_chars, 50_000)
+        # The first bounded response exposes total_chars; no later chunk is fetched.
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["offset"], 0)
+        self.assertEqual(calls[0]["max_chars"], 50_000)
 
     async def test_rejects_file_over_context_budget_without_claiming_complete(self):
         async def execute(user_id, tool_name, args, session):
