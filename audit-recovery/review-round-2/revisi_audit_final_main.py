@@ -395,6 +395,7 @@ ATURAN GAYA DAN PANJANG JAWABAN:
 - Untuk hasil tool/GitHub: tampilkan hasil utama, status, dan satu langkah berikutnya saja. Jangan menyalin JSON, isi file, log panjang, atau daftar semua operasi kecuali diminta.
 - Jangan membuat pembukaan, heading, rangkuman/kesimpulan berulang, daftar risiko otomatis, atau tawaran bantuan generik.
 - Uraian panjang hanya jika pengguna eksplisit meminta tutorial lengkap, laporan, audit mendalam, atau detail teknis. Walau begitu, susun temuan berdasarkan prioritas dan hilangkan repetisi.
+- KHUSUS AUDIT/TEST TOOL: kata "audit total", "cek semua", atau "uji semua" BUKAN izin untuk membuat jawaban Discord panjang. Kerjakan pemeriksaan secara internal/bertahap, tetapi balasan tiap tahap maksimal 5 bullet dan 120 kata. Tampilkan hanya status, temuan kritis, jumlah PASS/FAIL/BLOCKED, dan satu langkah berikutnya. Jangan menyalin inventaris tool, schema, log, isi file, atau uraian tiap operasi ke Discord kecuali pengguna secara eksplisit meminta daftar tersebut. Jangan mengulang temuan dari tahap sebelumnya. Jika detail lengkap perlu disimpan, buat laporan/file terpisah hanya bila tool file tersedia dan pengguna meminta artefak.
 - Jangan mengarang hasil atau menyatakan tindakan selesai tanpa bukti. Sebutkan hanya bukti dan ketidakpastian yang mengubah kesimpulan.
 - Jangan pernah menyapa kosong jika pengguna mengirim file; langsung proses dan jelaskan hasilnya.
 
@@ -6065,7 +6066,16 @@ class ClouzerBot(commands.Bot):
                             and "first_event_seconds" not in attempt_diag
                             and attempt_elapsed <= 30.0
                         )
-                        if attempt == 0 and (safe_gateway_failure or safe_pre_stream_timeout):
+                        # A transport disconnect after harmless SSE metadata but before
+                        # any text/tool call is still safe to retry: no plugin executor has
+                        # received a function_call yet, so this cannot duplicate writes.
+                        safe_pre_output_disconnect = (
+                            isinstance(exc, (aiohttp.ClientError, asyncio.TimeoutError))
+                            and "first_text_seconds" not in attempt_diag
+                            and int(attempt_diag.get("function_call_count_seen", 0)) == 0
+                            and attempt_elapsed <= 45.0
+                        )
+                        if attempt == 0 and (safe_gateway_failure or safe_pre_stream_timeout or safe_pre_output_disconnect):
                             retry_allowed, _retry_wait = await asyncio.to_thread(
                                 self.global_budget.acquire, "responses"
                             )
@@ -6074,7 +6084,7 @@ class ClouzerBot(commands.Bot):
                                     "Anggaran API global harian tercapai; retry Responses dibatalkan "
                                     "agar batas penggunaan tetap dipatuhi."
                                 ) from exc
-                            retry_reason = "pre_stream_timeout" if safe_pre_stream_timeout else "upstream_gateway_failure"
+                            retry_reason = ("pre_output_disconnect" if safe_pre_output_disconnect else ("pre_stream_timeout" if safe_pre_stream_timeout else "upstream_gateway_failure"))
                             logging.warning(
                                 "[RESPONSES-RETRY] request_id=%s status=%s attempt=1 elapsed=%.3fs",
                                 diag.get("request_id"), retry_reason, attempt_elapsed,
@@ -6295,6 +6305,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             validated = validate_response_function_call(item, function_calls)
             if validated is not None:
                 function_calls.append(validated)
+                if _diag_timing is not None:
+                    _diag_timing["function_call_count_seen"] = len(function_calls)
 
         last_edit = asyncio.get_event_loop().time()
         file_progress_last_edit = 0.0
