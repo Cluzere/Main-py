@@ -7283,6 +7283,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_read_not_found_paths = set()
                     github_failed_calls = []
                     github_read_context_chars = 0
+                    github_orchestration_started = time.monotonic()
                     # Keep the model/tool exchange alive until the model has no more GitHub
                     # calls. Force github_read_file after discovery when the user asked for
                     # content, and force further chunks until complete=true.
@@ -7292,6 +7293,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         for github_index, github_call in enumerate(pending_github_calls, 1):
                             github_total_calls += 1
                             call_id = github_call.get("call_id")
+                            github_tool_started = time.monotonic()
                             try:
                                 progress_args = json.loads(github_call.get("arguments") or "{}")
                                 if not isinstance(progress_args, dict):
@@ -7402,14 +7404,20 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     {"success": True, "data": result}, ensure_ascii=False
                                 )
                                 logging.info(
-                                    "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d tool=%s path=%s offset=%s complete=%s",
+                                    "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d tool=%s path=%s offset=%s complete=%s elapsed=%.3fs",
                                     user.id, github_round, github_call.get("name"),
                                     str(github_args.get("path") or "")[:180],
                                     github_args.get("offset", 0),
                                     result.get("complete") if isinstance(result, dict) else None,
+                                    time.monotonic() - github_tool_started,
                                 )
                             except Exception as plugin_exc:
                                 github_error_text = safe_exc_text(plugin_exc)
+                                logging.warning(
+                                    "[GITHUB-TOOL-DIAG] user_id=%s tool=%s elapsed=%.3fs error=%s",
+                                    user.id, github_call.get("name"),
+                                    time.monotonic() - github_tool_started, github_error_text[:240],
+                                )
                                 failed_tool_name = str(github_call.get("name") or "")
                                 failed_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
                                 deterministic_file_404 = (
