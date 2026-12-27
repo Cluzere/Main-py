@@ -361,7 +361,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                     or not ("/pull/" in source.path or "/issues/" in source.path)):
                 raise ValueError("source_url wajib berupa tautan PR atau issue GitHub asal attachment.")
         limit_default = 512 * 1024
-        hard_limit = 1024 * 1024
+        hard_limit = 4 * 1024 * 1024
         limit = args.get("max_bytes",limit_default)
         if isinstance(limit,bool) or not isinstance(limit,int) or not 1024 <= limit <= hard_limit:
             raise ValueError(f"max_bytes harus 1.024–{hard_limit:,}.")
@@ -392,7 +392,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                         advertised_size = int(response.headers.get("Content-Length") or 0)
                     except (TypeError, ValueError):
                         advertised_size = 0
-                    effective_limit = min(hard_limit, max(limit, advertised_size))
+                    effective_limit = min(hard_limit, max(limit, advertised_size or hard_limit))
                     if advertised_size > hard_limit:
                         raise RuntimeError(
                             "Respons GitHub lebih besar dari batas aman 4 MiB; gunakan endpoint "
