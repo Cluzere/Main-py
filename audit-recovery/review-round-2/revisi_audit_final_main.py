@@ -7908,27 +7908,28 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     except Exception:
                         guild_state.pop("pending_resume_turn", None)
                         logging.exception("[RESUME] checkpoint construction failed scope=%s", scope_key)
+                partial_chunks = []
                 if requested_file_format:
                     err_msg = (
                         "⚠️ Penyusunan file " + requested_file_format.upper() + " gagal sebelum lampiran selesai dibuat. "
                         "Konteks permintaan disimpan. Ketik **Ulangi** untuk mencoba lagi."
                     )
                 elif partial_text:
-                    safe_partial = scrub_own_secrets(clean_response_text(partial_text))[:1400]
+                    safe_partial = scrub_own_secrets(clean_response_text(partial_text)).strip()
+                    partial_chunks = split_discord_chunks(safe_partial, limit=DISCORD_MSG_CHUNK_LIMIT) if safe_partial else []
                     err_msg = (
-                        safe_partial
-                        + "\n\n⚠️ Respons terputus sebelum selesai. Bagian di atas adalah teks parsial; "
-                        + "bot tidak mengulang operasi otomatis. Detail: `"
+                        "⚠️ Stream terputus sebelum jawaban selesai. Teks yang sudah diterima dipertahankan pada blok sebelumnya. "
+                        "Bot tidak mengulang request otomatis. Detail: `"
                         + safe_exc_text(e)
                         + "`"
                         + (
-                            "\n\nCheckpoint tersimpan. Tekan tombol **Resume** untuk melanjutkan dari konteks dan hasil tool terakhir."
+                            "\n\nCheckpoint tersimpan. Tekan **Resume** untuk melanjutkan pada blok baru."
                             if resume_checkpoint_saved
                             else "\n\nKonteks permintaan disimpan. Ketik **Ulangi** untuk mencoba operasi yang sama."
                         )
-                    )[:1990]
+                    )[:1900]
                 else:
-                    err_msg = f"⚠️ Error: `{safe_exc_text(e)}`"[:1990]
+                    err_msg = f"⚠️ Error: `{safe_exc_text(e)}`"[:1900]
                     if resume_checkpoint_saved:
                         err_msg += "\n\nCheckpoint tersimpan. Tekan tombol **Resume** untuk melanjutkan."
                     elif clean_content and not is_retry_command(clean_content):
@@ -7938,10 +7939,47 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     await self.save_memory()
                 except Exception:
                     logging.exception("Gagal menyimpan konteks turn yang gagal (%s)", scope_key)
-                await status_msg.edit(
-                    content=err_msg,
-                    view=AIResumeView(self) if resume_checkpoint_saved else None,
-                )
+                    if resume_checkpoint_saved:
+                        resume_checkpoint_saved = False
+                        guild_state.pop("pending_resume_turn", None)
+
+                if partial_chunks:
+                    # The original live message becomes the first immutable partial block.
+                    # Remaining partial text and the Resume control are sent as new messages.
+                    try:
+                        await status_msg.edit(content=partial_chunks[0], view=None)
+                        for partial_chunk in partial_chunks[1:]:
+                            await target_channel.send(partial_chunk)
+                        error_control = await target_channel.send(err_msg)
+                        if resume_checkpoint_saved:
+                            checkpoint = normalize_pending_resume_turn(guild_state.get("pending_resume_turn"))
+                            if checkpoint is not None:
+                                checkpoint["message_id"] = int(error_control.id)
+                                guild_state["pending_resume_turn"] = checkpoint
+                                try:
+                                    await self.save_memory()
+                                except Exception:
+                                    logging.exception("[RESUME] failed to move checkpoint to new control message")
+                                    resume_checkpoint_saved = False
+                            else:
+                                resume_checkpoint_saved = False
+                        if resume_checkpoint_saved:
+                            await error_control.edit(view=AIResumeView(self))
+                    except Exception:
+                        logging.exception("[RESUME] failed to preserve partial stream blocks scope=%s", scope_key)
+                        # Never replace an already visible partial block with a traceback.
+                        try:
+                            await target_channel.send(
+                                "⚠️ Stream terputus. Sebagian teks sebelumnya tetap dipertahankan; "
+                                "status pemulihan gagal dikirim. Periksa log bot."
+                            )
+                        except Exception:
+                            logging.exception("[RESUME] could not send fallback error status")
+                else:
+                    await status_msg.edit(
+                        content=err_msg,
+                        view=AIResumeView(self) if resume_checkpoint_saved else None,
+                    )
                 _turn_diag["total_seconds"] = _turn_loop.time() - _turn_started_at
                 logging.warning(
                     "[TURN-PIPELINE] message_id=%s status_message_id=%s pre_attachment=%s attachments=%.3fs "
