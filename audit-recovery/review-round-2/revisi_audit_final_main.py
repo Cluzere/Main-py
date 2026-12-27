@@ -2291,7 +2291,8 @@ class AIResumeView(discord.ui.View):
                     else:
                         await interaction.message.edit(content=error_message, view=AIResumeView(self.bot_instance))
             except Exception:
-                logging.exception("[RESUME] checkpoint recovery failed")        finally:
+                logging.exception("[RESUME] checkpoint recovery failed")
+        finally:
             self.bot_instance.view_busy.discard(original_control_id)
 
 class AIResponseView(discord.ui.View):
