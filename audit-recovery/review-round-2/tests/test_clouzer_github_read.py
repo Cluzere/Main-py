@@ -181,7 +181,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["chunks_read"], 3)
 
     async def test_preflights_total_context_budget_before_downloading_remaining_chunks(self):
-        source = "x" * 120_000
+        source = "x" * 600_000
         calls = []
 
         async def execute(user_id, tool_name, args, session):
@@ -200,11 +200,12 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
                 execute, 42, {"repository": "owner/repo", "path": "large.md"},
                 object(), max_total_chars=50_000,
             )
-        self.assertEqual(raised.exception.total_chars, 120_000)
+        self.assertEqual(raised.exception.total_chars, 600_000)
         self.assertEqual(raised.exception.remaining_chars, 50_000)
         # The first bounded response exposes total_chars; no later chunk is fetched.
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["offset"], 0)
+        self.assertEqual(calls[0]["max_chars"], 50_000)
 
     async def test_rejects_file_over_context_budget_without_claiming_complete(self):
         async def execute(user_id, tool_name, args, session):
