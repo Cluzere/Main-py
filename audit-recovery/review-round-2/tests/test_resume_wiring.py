@@ -30,7 +30,7 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn("github_read_deferred_paths", self.source)
         self.assertIn("deferred=context_budget", self.source)
         self.assertIn("github_read_completed_paths | github_read_not_found_paths | github_read_deferred_paths", self.source)
-        self.assertIn("File ditunda sebelum seluruh isinya diunduh", self.source)
+        self.assertIn("Batas konteks per giliran tercapai", self.source)
 
     def test_resume_retries_only_read_only_github_tools(self):
         self.assertIn('allowed_read_names = {', self.source)
