@@ -133,7 +133,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app._GITHUB_FILE_CACHE_BYTES, 0)
         self.assertEqual(len(app._GITHUB_FILE_CACHE), 0)
 
-    async def test_github_read_pagination_revalidates_sha_and_uses_cached_blob(self):
+    async def test_github_read_continuation_uses_cached_snapshot_without_redownloading(self):
         import base64
         import json
 
@@ -167,14 +167,15 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
             first = await app.execute_github_tool(12345, "github_read_file", args, session)
             second = await app.execute_github_tool(
-                12345, "github_read_file", {**args, "offset": 1000}, session
+                12345, "github_read_file",
+                {**args, "offset": 1000, "_cache_continuation": True}, session
             )
         self.assertEqual(first["content"], "a" * 1000)
         self.assertFalse(first["cache_hit"])
         self.assertEqual(second["content"], "a" * 500)
         self.assertTrue(second["cache_hit"])
         self.assertEqual(first["sha"], second["sha"])
-        self.assertEqual(session.get_count, 2)
+        self.assertEqual(session.get_count, 1)
 
     async def test_read_file_segment_returns_verified_partial_range(self):
         import base64
