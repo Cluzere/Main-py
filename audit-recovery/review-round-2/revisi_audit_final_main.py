@@ -6012,13 +6012,21 @@ class ClouzerBot(commands.Bot):
                             await asyncio.sleep(0.5)
                             continue
                         diag.update(attempt_diag)
+                        logging.warning(
+                            "[RESPONSES-FAIL-DIAG] request_id=%s attempt=%s error_type=%s elapsed=%.3fs first_event=%s first_text=%s max_event_gap=%s",
+                            diag.get("request_id"), attempt + 1, type(exc).__name__, attempt_elapsed,
+                            f'{attempt_diag["first_event_seconds"]:.3f}s' if "first_event_seconds" in attempt_diag else "n/a",
+                            f'{attempt_diag["first_text_seconds"]:.3f}s' if "first_text_seconds" in attempt_diag else "n/a",
+                            f'{attempt_diag["max_event_gap_seconds"]:.3f}s' if "max_event_gap_seconds" in attempt_diag else "n/a",
+                        )
                         raise
         logging.warning(
-            "[TTFT-DIAG] request_id=%s mode=%s gwm_queue=%.3fs budget=%.3fs semaphore=%.3fs request_to_first_event=%s request_to_first_text=%s total=%.3fs",
+            "[TTFT-DIAG] request_id=%s mode=%s gwm_queue=%.3fs budget=%.3fs semaphore=%.3fs request_to_first_event=%s request_to_first_text=%s max_event_gap=%s total=%.3fs",
             diag.get("request_id"), mode, diag["gwm_queue_seconds"], diag["budget_seconds"],
             diag["semaphore_seconds"],
             f'{diag["first_event_seconds"]:.3f}s' if "first_event_seconds" in diag else "n/a",
             f'{diag["first_text_seconds"]:.3f}s' if "first_text_seconds" in diag else "n/a",
+            f'{diag["max_event_gap_seconds"]:.3f}s' if "max_event_gap_seconds" in diag else "n/a",
             _diag_loop.time() - _diag_start,
         )
         return scrub_own_secrets(text), calls
@@ -6255,6 +6263,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
 
                     etype = event.get("type", "")
                     _diag_now = asyncio.get_running_loop().time()
+                    if _diag_timing is not None:
+                        previous_event_at = _diag_timing.get("last_event_at", _diag_request_start)
+                        event_gap = max(0.0, _diag_now - previous_event_at)
+                        _diag_timing["max_event_gap_seconds"] = max(
+                            float(_diag_timing.get("max_event_gap_seconds", 0.0)),
+                            event_gap,
+                        )
+                        _diag_timing["last_event_at"] = _diag_now
                     if _diag_timing is not None and "first_event_seconds" not in _diag_timing:
                         _diag_timing["first_event_seconds"] = _diag_now - _diag_request_start
 
