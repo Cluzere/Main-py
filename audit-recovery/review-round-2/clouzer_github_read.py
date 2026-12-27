@@ -61,6 +61,11 @@ async def read_complete_github_file(
         isinstance(max_total_chars, bool) or not isinstance(max_total_chars, int) or max_total_chars < 0
     ):
         raise ValueError("Sisa anggaran konteks GitHub tidak valid.")
+    if max_total_chars is not None:
+        if max_total_chars < 1_000:
+            raise GitHubReadContextBudgetExceeded(1_000, max_total_chars)
+        # Never fetch a first chunk larger than the remaining model-context budget.
+        chunk_chars = min(chunk_chars, max_total_chars)
     offset = start_offset
     chunks: list[str] = []
     expected_sha: str | None = None
