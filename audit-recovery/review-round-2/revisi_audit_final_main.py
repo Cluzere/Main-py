@@ -5677,6 +5677,39 @@ class ClouzerBot(commands.Bot):
             await self.http_session.close()
         await super().close()
 
+    @asynccontextmanager
+    async def _gwm_slot_with_status(self, target_msg, *, heavy: bool):
+        """Keep users informed while waiting for a global AI workload slot."""
+        admitted = asyncio.Event()
+        started = asyncio.get_running_loop().time()
+
+        async def heartbeat():
+            while not admitted.is_set():
+                try:
+                    await asyncio.wait_for(admitted.wait(), timeout=12.0)
+                except asyncio.TimeoutError:
+                    if not admitted.is_set():
+                        elapsed = max(0, int(asyncio.get_running_loop().time() - started))
+                        await edit_turn_status_message(
+                            target_msg,
+                            stage="gwm_queue_heartbeat",
+                            content=f"⏳ *Menunggu slot proses AI tersedia...* ({elapsed} dtk)",
+                        )
+
+        heartbeat_task = (
+            asyncio.create_task(heartbeat())
+            if target_msg is not None else None
+        )
+        try:
+            async with self.workload_manager.slot("ai", heavy=heavy):
+                admitted.set()
+                yield
+        finally:
+            admitted.set()
+            if heartbeat_task is not None:
+                heartbeat_task.cancel()
+                await asyncio.gather(heartbeat_task, return_exceptions=True)
+
     async def run_responses_ai(
         self,
         messages: list[dict],
@@ -5724,7 +5757,7 @@ class ClouzerBot(commands.Bot):
             or has_image_payload or has_file_payload or extra_input or additional_tools
         )
         _diag_gwm_start = _diag_loop.time()
-        async with self.workload_manager.slot("ai", heavy=heavy_ai):
+        async with self._gwm_slot_with_status(target_msg, heavy=heavy_ai):
             _diag_gwm_admitted = _diag_loop.time()
             _diag_semaphore_start = _diag_loop.time()
             async with self.ai_semaphore:
