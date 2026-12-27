@@ -7692,8 +7692,27 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 )
                 if source_message_id:
                     retry_task["source_message_id"] = source_message_id
-                if clean_content and not is_retry_command(clean_content):
+                if requested_file_format and clean_content and not is_retry_command(clean_content):
                     guild_state["pending_retry_task"] = retry_task
+                resume_checkpoint_saved = False
+                resume_messages = locals().get("payload_messages")
+                if not requested_file_format and isinstance(resume_messages, list) and resume_messages and clean_content and not is_retry_command(clean_content):
+                    try:
+                        saved_github_history = locals().get("github_history", [])
+                        guild_state["pending_resume_turn"] = normalize_pending_resume_turn({
+                            "owner_id": int(user.id),
+                            "message_id": int(status_msg.id),
+                            "mode": mode,
+                            "messages": copy.deepcopy(resume_messages),
+                            "extra_input": copy.deepcopy(saved_github_history) if isinstance(saved_github_history, list) else [],
+                            "partial_text": partial_text,
+                            "created_at": time.time(),
+                            "updated_at": time.time(),
+                        })
+                        resume_checkpoint_saved = guild_state["pending_resume_turn"] is not None
+                    except Exception:
+                        guild_state.pop("pending_resume_turn", None)
+                        logging.exception("[RESUME] checkpoint construction failed scope=%s", scope_key)
                 if requested_file_format:
                     err_msg = (
                         "⚠️ Penyusunan file " + requested_file_format.upper() + " gagal sebelum lampiran selesai dibuat. "
@@ -7707,18 +7726,27 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         + "bot tidak mengulang operasi otomatis. Detail: `"
                         + safe_exc_text(e)
                         + "`"
-                        + "\n\nKonteks permintaan disimpan. Ketik **Ulangi** untuk mencoba operasi yang sama."
+                        + (
+                            "\n\nCheckpoint tersimpan. Tekan tombol **Resume** untuk melanjutkan dari konteks dan hasil tool terakhir."
+                            if resume_checkpoint_saved
+                            else "\n\nKonteks permintaan disimpan. Ketik **Ulangi** untuk mencoba operasi yang sama."
+                        )
                     )[:1990]
                 else:
                     err_msg = f"⚠️ Error: `{safe_exc_text(e)}`"[:1990]
-                    if clean_content and not is_retry_command(clean_content):
+                    if resume_checkpoint_saved:
+                        err_msg += "\n\nCheckpoint tersimpan. Tekan tombol **Resume** untuk melanjutkan."
+                    elif clean_content and not is_retry_command(clean_content):
                         err_msg += "\n\nKonteks permintaan disimpan. Ketik **Ulangi** untuk mencoba operasi yang sama."
                 preserve_failed_turn_history(history_msgs, turn_user_message, err_msg)
                 try:
                     await self.save_memory()
                 except Exception:
                     logging.exception("Gagal menyimpan konteks turn yang gagal (%s)", scope_key)
-                await status_msg.edit(content=err_msg)
+                await status_msg.edit(
+                    content=err_msg,
+                    view=AIResumeView(self) if resume_checkpoint_saved else None,
+                )
                 _turn_diag["total_seconds"] = _turn_loop.time() - _turn_started_at
                 logging.warning(
                     "[TURN-PIPELINE] message_id=%s status_message_id=%s pre_attachment=%s attachments=%.3fs "
