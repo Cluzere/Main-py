@@ -76,15 +76,49 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["content"], source)
         self.assertTrue(all(call["max_chars"] == 10_000 for call in calls))
 
-    async def test_complete_read_rejects_nonzero_start_offset(self):
+    async def test_complete_read_ignores_model_offset_and_starts_from_zero(self):
+        source = "abcdefghij"
+        calls = []
+
         async def execute(user_id, tool_name, args, session):
-            self.fail("Reader must reject a nonzero starting offset before calling GitHub")
-        with self.assertRaisesRegex(ValueError, "dimulai dari offset 0"):
-            await read_complete_github_file(
-                execute, 42,
-                {"repository": "owner/repo", "path": "memory.md", "offset": 12},
-                object(),
-            )
+            calls.append(dict(args))
+            offset = args["offset"]
+            end = min(len(source), offset + 4)
+            return {
+                "content": source[offset:end],
+                "offset": offset,
+                "next_offset": end if end < len(source) else None,
+                "total_chars": len(source),
+                "sha": "stable-sha",
+                "complete": end >= len(source),
+                "truncated": end < len(source),
+            }
+
+        result = await read_complete_github_file(
+            execute, 42,
+            {"repository": "owner/repo", "path": "memory.md", "offset": 12},
+            object(),
+        )
+        self.assertEqual(result["content"], source)
+        self.assertEqual([call["offset"] for call in calls], [0, 4, 8])
+
+    async def test_invalid_chunk_size_falls_back_to_safe_default(self):
+        calls = []
+
+        async def execute(user_id, tool_name, args, session):
+            calls.append(dict(args))
+            return {
+                "content": "abc", "offset": 0, "next_offset": None,
+                "total_chars": 3, "sha": "stable-sha",
+                "complete": True, "truncated": False,
+            }
+
+        await read_complete_github_file(
+            execute, 42,
+            {"repository": "owner/repo", "path": "memory.md", "max_chars": "invalid"},
+            object(),
+        )
+        self.assertEqual(calls[0]["max_chars"], CHUNK_CHARS)
 
     async def test_rejects_non_advancing_offset(self):
         async def execute(user_id, tool_name, args, session):
