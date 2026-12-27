@@ -26,6 +26,28 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn('read_complete_github_file(', self.source)
         self.assertIn('synthesize_github_final_response(', self.source)
 
+    def test_github_final_synthesis_failure_enters_durable_resume_handler(self):
+        candidates = [
+            node for node in ast.walk(self.tree)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "synthesis_text"
+            and node.orelse
+        ]
+        self.assertTrue(candidates, "GitHub final synthesis branch must exist")
+        self.assertTrue(
+            any(
+                any(isinstance(child, ast.Raise) for child in ast.walk(node))
+                for node in candidates
+            ),
+            "Empty/failed GitHub final synthesis must raise into the failed-turn Resume handler",
+        )
+        self.assertIn('Hasil tool dipertahankan untuk Resume.', self.source)
+
+    def test_resume_button_is_attached_only_to_saved_error_checkpoint(self):
+        self.assertIn('view=AIResumeView(self) if resume_checkpoint_saved else None', self.source)
+        self.assertIn('resume_checkpoint_saved = guild_state["pending_resume_turn"] is not None', self.source)
+
     def test_existing_generation_resume_path_remains(self):
         self.assertIn('allow_tools=False, allow_image_tool=False', self.source)
         self.assertIn('AIResumeView(self.bot_instance)', self.source)
