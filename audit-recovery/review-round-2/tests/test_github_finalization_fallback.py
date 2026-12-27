@@ -19,8 +19,10 @@ class GitHubFinalizationFallbackTests(unittest.TestCase):
         result = build_github_fallback(history)
         self.assertIn("github_read_file", result)
         self.assertIn("README.md", result)
-        self.assertIn("hello", result)
-        self.assertIn("bukan rangkuman AI", result)
+        self.assertIn("konten=5 karakter", result)
+        self.assertNotIn('"content"', result)
+        self.assertNotIn("hello", result)
+        self.assertLess(len(result), 2000)
 
     def test_fallback_does_not_claim_success_without_outputs(self):
         self.assertEqual(build_github_fallback([]), "")
