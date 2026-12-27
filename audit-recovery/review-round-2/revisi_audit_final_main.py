@@ -2060,11 +2060,17 @@ class AIResumeView(discord.ui.View):
                     partial = str(checkpoint.get("partial_text") or "").strip()
                     if checkpoint.get("resume_kind") == "github_read":
                         owner_id = int(checkpoint["owner_id"])
-                        if not await github_is_connected(owner_id) or not await is_plugin_enabled(owner_id, "github"):
-                            raise RuntimeError("GitHub tidak lagi terhubung atau plugin dinonaktifkan. Hubungkan kembali sebelum Resume.")
-                        recovery_tools = select_github_read_recovery_tools(github_tools())
                         history = copy.deepcopy(checkpoint.get("extra_input") or [])
                         pending_calls = checkpoint.get("github_pending_calls") or []
+                        # Completed tool outputs are already durable. Do not require a live
+                        # GitHub connection or re-run anything when there is nothing pending.
+                        recovery_tools = []
+                        if pending_calls:
+                            if not await github_is_connected(owner_id) or not await is_plugin_enabled(owner_id, "github"):
+                                raise RuntimeError("GitHub tidak lagi terhubung atau plugin dinonaktifkan; sambungkan kembali hanya untuk operasi baca yang masih tertunda.")
+                            recovery_tools = select_github_read_recovery_tools(github_tools())
+                            if not recovery_tools:
+                                raise RuntimeError("Katalog tool pembacaan GitHub tidak tersedia untuk operasi yang masih tertunda.")
                         allowed_read_names = {
                             "github_list_repositories", "github_get_repository_tree",
                             "github_list_directory", "github_read_file", "github_read_file_segment",
@@ -2104,8 +2110,6 @@ class AIResumeView(discord.ui.View):
                         checkpoint["github_pending_calls"] = []
                         state["pending_resume_turn"] = checkpoint
                         await self.bot_instance.save_memory()
-                        if not recovery_tools:
-                            raise RuntimeError("Katalog tool pembacaan GitHub tidak tersedia.")
                         synthesis_text, _ignored_calls, synthesis_error = await synthesize_github_final_response(
                             self.bot_instance.run_responses_ai,
                             messages,
