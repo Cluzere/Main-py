@@ -615,6 +615,12 @@ async def execute_github_tool(
     discord_user_id: int, tool_name: str, arguments: dict[str, Any], session: aiohttp.ClientSession
 ) -> dict[str, Any]:
     from clouzer_github_extended import is_extended_github_tool, execute_extended_github_tool
+    cache_continuation = False
+    if isinstance(arguments, dict):
+        arguments = dict(arguments)
+        cache_continuation = arguments.pop("_cache_continuation", False)
+        if not isinstance(cache_continuation, bool):
+            raise ValueError("Penanda cache continuation GitHub tidak valid.")
     if tool_name == "github_read_file_segment":
         if not isinstance(arguments, dict):
             raise ValueError("Argumen segmen GitHub harus berupa objek.")
@@ -736,6 +742,24 @@ async def execute_github_tool(
         url = base + "/contents/" + quote(path, safe="/")
         if ref.strip():
             url += "?ref=" + quote(ref.strip(), safe="")
+        # The first chunk fetches and caches a fresh immutable blob snapshot.
+        # Subsequent chunks in that same verified read use the snapshot directly;
+        # read_complete_github_file checks that SHA and total size stay identical.
+        if cache_continuation and cached is not None:
+            cached_decoded, cached_sha, cached_size = cached
+            if offset > len(cached_decoded):
+                raise ValueError("Offset pembacaan file melampaui ukuran file.")
+            end_offset = min(len(cached_decoded), offset + max_chars)
+            return {
+                "repository": arguments["repository"], "path": path,
+                "content": cached_decoded[offset:end_offset], "sha": cached_sha,
+                "size_bytes": cached_size, "total_chars": len(cached_decoded),
+                "offset": offset,
+                "next_offset": end_offset if end_offset < len(cached_decoded) else None,
+                "complete": end_offset >= len(cached_decoded),
+                "truncated": end_offset < len(cached_decoded),
+                "cache_hit": True, "cache_snapshot": True,
+            }
     elif tool_name == "github_create_branch":
         branch = clean_branch(arguments.get("branch"))
         base_branch = clean_branch(arguments.get("base_branch"))
