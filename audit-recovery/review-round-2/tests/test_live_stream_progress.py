@@ -224,7 +224,8 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         end = SOURCE_TEXT.index('elif etype == "response.output_item.done":', start)
         delta_handler = SOURCE_TEXT[start:end]
         self.assertIn("live_progress.update(cleaned_live)", delta_handler)
-        self.assertNotIn("await edit_turn_status_message", delta_handler)
+        self.assertIn("if not file_generation and live_progress is not None and cleaned_live:", delta_handler)
+        self.assertNotIn("now - last_edit >= 0.8", delta_handler)
 
     def test_resume_uses_a_new_control_message_and_preserves_old_blocks(self):
         start = SOURCE_TEXT.index('async def resume_button(self, interaction: discord.Interaction')
