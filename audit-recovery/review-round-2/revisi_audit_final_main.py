@@ -6269,7 +6269,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
         if plugin_tools_only and not additional_tools:
             raise RuntimeError("Pemulihan GitHub read-only tidak memiliki tool yang tersedia.")
         effective_tool_choice = tool_choice
-        if effective_tool_choice is None and github_read_turn:
+        if effective_tool_choice is None and github_read_turn and not extra_input:
             effective_tool_choice = (
                 {"type": "function", "name": "github_read_file"}
                 if github_requested_paths and all("/" in item for item in github_requested_paths)
