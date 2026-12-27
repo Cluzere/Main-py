@@ -80,6 +80,50 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edits[0][0], "answer_stream_heartbeat")
         self.assertIn("thinking", edits[0][1])
 
+    async def test_partial_stream_pause_creates_separate_status_block(self):
+        target_edits = []
+
+        class StatusMessage:
+            def __init__(self, content):
+                self.content = content
+
+            async def edit(self, *, content):
+                self.content = content
+
+        class Channel:
+            def __init__(self):
+                self.messages = []
+
+            async def send(self, content):
+                message = StatusMessage(content)
+                self.messages.append(message)
+                return message
+
+        class Target:
+            def __init__(self):
+                self.channel = Channel()
+
+        async def editor(target, *, stage, content):
+            target_edits.append((stage, content))
+            return True
+
+        target = Target()
+        progress_type = load_progress_class(editor)
+        loop = asyncio.get_running_loop()
+        progress = progress_type(
+            target, started_at=loop.time(), status_text="thinking",
+            interval=0.02, heartbeat_interval=0.05,
+        )
+        task = asyncio.create_task(progress.run())
+        progress.update("partial answer that must remain visible")
+        await asyncio.sleep(0.09)
+        self.assertTrue(target.channel.messages)
+        self.assertIn("Menunggu kelanjutan", target.channel.messages[0].content)
+        self.assertTrue(any(stage == "answer_stream_delta" for stage, _ in target_edits))
+        progress.stop("stream completed")
+        await task
+        self.assertEqual(target.channel.messages[0].content, "stream completed")
+
     async def test_queue_lock_wait_emits_progress_without_blocking_acquisition(self):
         edits = []
 
@@ -127,6 +171,7 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("await bot.ingress_lock(_scope_key, status_message=_ingress_status)", SOURCE_TEXT)
         self.assertIn('stage="ingress_queue_heartbeat"', SOURCE_TEXT)
         self.assertIn('stage="conversation_queue_heartbeat"', SOURCE_TEXT)
+        self.assertIn('stage="gwm_queue_heartbeat"', SOURCE_TEXT)
 
     def test_resume_checkpoints_each_successful_github_read(self):
         self.assertIn('checkpoint["extra_input"] = history', SOURCE_TEXT)
