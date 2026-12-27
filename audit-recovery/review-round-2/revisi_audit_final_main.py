@@ -1081,8 +1081,9 @@ def preserve_failed_turn_history(
     history_messages: list[dict],
     user_turn_entry: dict | None,
     assistant_error: str,
+    partial_text: str = "",
 ) -> None:
-    """Keep the user's request and an explicit failure marker; discard partial assistant history."""
+    """Keep the request, any delivered partial answer, and an explicit failure marker."""
     if user_turn_entry is None:
         return
     user_index = next(
@@ -1093,6 +1094,9 @@ def preserve_failed_turn_history(
         history_messages.append(user_turn_entry)
     else:
         del history_messages[user_index + 1:]
+    partial = str(partial_text or "").strip()
+    if partial:
+        history_messages.append({"role": "assistant", "content": partial})
     history_messages.append({"role": "assistant", "content": assistant_error})
 
 
@@ -8260,7 +8264,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         err_msg += "\n\nCheckpoint tersimpan. Tekan tombol **Resume** untuk melanjutkan."
                     elif clean_content and not is_retry_command(clean_content):
                         err_msg += "\n\nKonteks permintaan disimpan. Ketik **Ulangi** untuk mencoba operasi yang sama."
-                preserve_failed_turn_history(history_msgs, turn_user_message, err_msg)
+                preserve_failed_turn_history(history_msgs, turn_user_message, err_msg, partial_text=partial_text)
                 try:
                     await self.save_memory()
                 except Exception:
