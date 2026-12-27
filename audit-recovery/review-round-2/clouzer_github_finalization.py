@@ -1,6 +1,66 @@
-"""Bounded final-answer synthesis for completed GitHub tool chains."""
+"""Resilient final-answer synthesis for completed GitHub tool chains.
 
+The final answer must not depend on a second provider call after GitHub work has
+already completed. We retry transient provider failures, then render a truthful
+local fallback from the persisted function_call_output records.
+"""
+
+import asyncio
+import json
 from typing import Any, Awaitable, Callable
+
+
+def build_github_fallback(github_history: list[dict[str, Any]]) -> str:
+    """Render saved GitHub tool results without inventing a model-generated summary."""
+    names_by_call_id: dict[str, str] = {}
+    outputs: list[tuple[str, Any]] = []
+    for item in github_history or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "function_call":
+            call_id = str(item.get("call_id") or "")
+            if call_id:
+                names_by_call_id[call_id] = str(item.get("name") or "GitHub tool")
+        elif item.get("type") == "function_call_output":
+            call_id = str(item.get("call_id") or "")
+            raw = item.get("output", "")
+            if raw is None or raw == "":
+                continue
+            try:
+                parsed = json.loads(raw) if isinstance(raw, str) else raw
+            except (TypeError, ValueError):
+                parsed = raw
+            if parsed is None or parsed == "":
+                continue
+            outputs.append((names_by_call_id.get(call_id, "GitHub tool"), parsed))
+
+    if not outputs:
+        return ""
+
+    parts = [
+        "⚠️ Provider gagal menyusun rangkuman otomatis setelah operasi GitHub selesai.",
+        "Hasil tool yang tersimpan ditampilkan langsung di bawah ini agar tidak hilang.",
+        "",
+    ]
+    remaining = 120000
+    for index, (name, result) in enumerate(outputs, 1):
+        if remaining <= 0:
+            parts.append("\n[Output berikutnya tidak ditampilkan karena batas aman ukuran pesan.]")
+            break
+        if isinstance(result, dict):
+            success = result.get("success")
+            data = result.get("data", result.get("result", result))
+            if success is False:
+                rendered = "GAGAL: " + str(result.get("reason") or result.get("error") or result)
+            else:
+                rendered = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+        else:
+            rendered = str(result)
+        rendered = rendered[:remaining]
+        parts.append(f"### {index}. {name}\n{rendered}")
+        remaining -= len(rendered)
+    parts.append("\nCatatan: ini adalah keluaran langsung dari hasil GitHub yang tersimpan, bukan rangkuman AI. Periksa isi dan status setiap hasil sebelum menganggap seluruh permintaan selesai.")
+    return "\n\n".join(parts)
 
 
 async def synthesize_github_final_response(
@@ -10,21 +70,30 @@ async def synthesize_github_final_response(
     mode: str,
     github_history: list[dict[str, Any]],
 ) -> tuple[str, int, str | None]:
-    """Return final text, ignored call count, and an error marker.
+    """Retry bounded synthesis; always fall back to persisted tool results if possible."""
+    last_error: str | None = None
+    ignored_call_count = 0
+    for attempt in range(3):
+        try:
+            text, calls = await run_responses_ai(
+                payload_messages,
+                status_msg,
+                mode=mode,
+                allow_tools=False,
+                allow_image_tool=False,
+                extra_input=github_history,
+            )
+            ignored_call_count += len(calls or [])
+            normalized = text.strip() if isinstance(text, str) else ""
+            if normalized:
+                return normalized, ignored_call_count, None
+            last_error = "empty"
+        except Exception as exc:
+            last_error = type(exc).__name__
+        if attempt < 2:
+            await asyncio.sleep(1.0 * (attempt + 1))
 
-    Exactly one tool-free provider call is made. Empty output is distinguished from
-    provider exceptions so callers can report an honest, actionable failure.
-    """
-    try:
-        text, calls = await run_responses_ai(
-            payload_messages,
-            status_msg,
-            mode=mode,
-            allow_tools=False,
-            allow_image_tool=False,
-            extra_input=github_history,
-        )
-    except Exception as exc:  # provider/network errors are surfaced as a safe marker
-        return "", 0, type(exc).__name__
-    normalized = text.strip() if isinstance(text, str) else ""
-    return normalized, len(calls or []), None if normalized else "empty"
+    fallback = build_github_fallback(github_history)
+    if fallback:
+        return fallback, ignored_call_count, "fallback:" + str(last_error or "empty")
+    return "", ignored_call_count, last_error or "empty"
