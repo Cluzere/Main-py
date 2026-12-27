@@ -7601,6 +7601,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 return
                             raise
 
+                turn_generation_finalized = True
                 reply_text = reply_text or "Maaf, tidak ada respon."
                 if not attachment_processing_failed:
                     guild_state.pop("pending_retry_task", None)
@@ -7706,6 +7707,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             "messages": copy.deepcopy(resume_messages),
                             "extra_input": copy.deepcopy(saved_github_history) if isinstance(saved_github_history, list) else [],
                             "partial_text": partial_text,
+                            "final_text": str(locals().get("reply_text") or "") if locals().get("turn_generation_finalized") else "",
                             "created_at": time.time(),
                             "updated_at": time.time(),
                         })
