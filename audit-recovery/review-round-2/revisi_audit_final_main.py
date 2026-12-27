@@ -6345,7 +6345,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             # Do not stream raw document source into Discord. It adds
                             # message edits/rate-limit pressure and exposes a partial
                             # draft that users can mistake for the finished deliverable.
-                            if not file_generation and live_progress is not None and cleaned_live and len(cleaned_live) <= DISCORD_MSG_CHUNK_LIMIT:
+                            if not file_generation and live_progress is not None and cleaned_live:
                                 # Update memory only; the background worker coalesces bursts
                                 # and edits Discord without blocking the SSE reader.
                                 live_progress.update(cleaned_live)
