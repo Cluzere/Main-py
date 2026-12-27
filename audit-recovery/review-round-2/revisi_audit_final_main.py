@@ -2956,6 +2956,34 @@ async def edit_turn_status_message(target_msg, *, stage: str, content: str):
     return True
 
 
+async def acquire_lock_with_heartbeat(lock, status_message, *, timeout: float, stage: str, label: str) -> bool:
+    """Wait for a FIFO lock while keeping the user's existing status message alive."""
+    if status_message is None:
+        await asyncio.wait_for(lock.acquire(), timeout=timeout)
+        return True
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    deadline = started + timeout
+    acquire_task = asyncio.create_task(lock.acquire())
+    try:
+        while not acquire_task.done():
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise asyncio.TimeoutError
+            done, _pending = await asyncio.wait({acquire_task}, timeout=min(12.0, remaining))
+            if not done:
+                elapsed = max(0, int(loop.time() - started))
+                await edit_turn_status_message(
+                    status_message, stage=stage, content=f"{label} ({elapsed} dtk)"
+                )
+        return bool(await acquire_task)
+    except BaseException:
+        if not acquire_task.done():
+            acquire_task.cancel()
+        await asyncio.gather(acquire_task, return_exceptions=True)
+        raise
+
+
 class LiveResponseProgress:
     """Coalesce Discord edits off the SSE reader so slow REST calls never stall token intake."""
 
@@ -3253,9 +3281,11 @@ class ClouzerBot(commands.Bot):
         acquired = False
         try:
             try:
-                await asyncio.wait_for(
-                    lock.acquire(),
+                await acquire_lock_with_heartbeat(
+                    lock, status_message,
                     timeout=QUEUE_WAIT_TIMEOUT_SECONDS,
+                    stage="conversation_queue_heartbeat",
+                    label="⏳ *Menunggu giliran percakapan di antrean...*",
                 )
                 acquired = True
             except asyncio.TimeoutError as exc:
@@ -3301,7 +3331,7 @@ class ClouzerBot(commands.Bot):
                 self.guild_lock_refs[key] = remaining
 
     @asynccontextmanager
-    async def ingress_lock(self, key: str):
+    async def ingress_lock(self, key: str, status_message=None):
         """Bounded FIFO gate acquired at message ingress, before attachment I/O."""
         # Count active + waiting message turns across every scope. This bounds
         # the Discord ingress task population independently of per-scope locks.
@@ -3325,9 +3355,11 @@ class ClouzerBot(commands.Bot):
         acquired = False
         try:
             try:
-                await asyncio.wait_for(
-                    lock.acquire(),
+                await acquire_lock_with_heartbeat(
+                    lock, status_message,
                     timeout=QUEUE_WAIT_TIMEOUT_SECONDS,
+                    stage="ingress_queue_heartbeat",
+                    label="⏳ *Pesan menunggu giliran masuk...*",
                 )
                 acquired = True
             except asyncio.TimeoutError:
@@ -6246,6 +6278,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
         reply_to_message: discord.Message | None = None,
         _ingress_seconds: float | None = None,
         _attachment_seconds: float = 0.0,
+        status_message: discord.Message | None = None,
     ):
         _turn_loop = asyncio.get_running_loop()
         _turn_started_at = _turn_loop.time()
@@ -6288,7 +6321,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
 
         # Kirim status segera sebelum menunggu lock; asyncio.Lock melayani waiter secara FIFO.
         _queue_status_started = _turn_loop.time()
-        status_msg = await send_turn_status_message(target_channel, reply_to_message)
+        status_msg = status_message or await send_turn_status_message(target_channel, reply_to_message)
         _turn_diag["queue_status_send_seconds"] = _turn_loop.time() - _queue_status_started
         _queue_wait_started = _turn_loop.time()
         async with self.guild_lock(
