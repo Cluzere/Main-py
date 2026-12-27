@@ -2189,14 +2189,30 @@ class AIResumeView(discord.ui.View):
                     await self.bot_instance.save_memory()
 
                 chunks = split_discord_chunks(checkpoint["final_text"], limit=DISCORD_MSG_CHUNK_LIMIT)
+                live_messages = self.bot_instance.live_stream_deliveries.pop(int(resume_status.id), [])
                 offset = int(checkpoint.get("delivery_offset", 0))
-                # Keep the continuation/status block separate; all answer chunks are new
-                # messages so an interrupted delivery never overwrites an earlier block.
-                for index in range(offset, len(chunks)):
-                    await interaction.channel.send(chunks[index])
-                    checkpoint["delivery_offset"] = index + 1
-                    state["pending_resume_turn"] = checkpoint
-                    await self.bot_instance.save_memory()
+                if live_messages:
+                    # The resumed answer has already streamed into these blocks.
+                    # Reconcile final text and send only blocks not yet emitted.
+                    for index, chunk in enumerate(chunks):
+                        if index < len(live_messages):
+                            await live_messages[index].edit(content=chunk, view=None)
+                        elif index >= offset:
+                            await interaction.channel.send(chunk)
+                        checkpoint["delivery_offset"] = index + 1
+                        state["pending_resume_turn"] = checkpoint
+                        await self.bot_instance.save_memory()
+                    for extra_message in live_messages[len(chunks):]:
+                        try:
+                            await extra_message.delete()
+                        except Exception:
+                            logging.warning("[RESUME] extra live answer block cleanup failed", exc_info=True)
+                else:
+                    for index in range(offset, len(chunks)):
+                        await interaction.channel.send(chunks[index])
+                        checkpoint["delivery_offset"] = index + 1
+                        state["pending_resume_turn"] = checkpoint
+                        await self.bot_instance.save_memory()
 
                 history = state.get("messages", [])
                 if history and history[-1].get("role") == "assistant" and str(history[-1].get("content", "")).startswith("⚠️"):
@@ -2206,7 +2222,10 @@ class AIResumeView(discord.ui.View):
                 state["messages"] = history[-MAX_RECENT_MESSAGES:]
                 state.pop("pending_resume_turn", None)
                 await self.bot_instance.save_memory()
-                await resume_status.edit(content="✅ Resume selesai. Jawaban dilanjutkan pada blok pesan di atas.", view=None)
+                if live_messages:
+                    await interaction.channel.send("✅ Resume selesai. Jawaban dilanjutkan pada blok pesan di atas.")
+                else:
+                    await resume_status.edit(content="✅ Resume selesai. Jawaban dilanjutkan pada blok pesan di atas.", view=None)
         except Exception as exc:
             logging.exception("[RESUME] failed message_id=%s", original_control_id)
             try:
