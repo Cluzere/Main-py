@@ -6,6 +6,7 @@ on:
       - audit-recovery-gpt-2026-11-23
       - audit-7z-diagnostics-fix
       - fix/github-read-generation-routing-2026-12-27
+      - fix/github-read-resume-button
     paths:
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/clouzer_workload.py"
