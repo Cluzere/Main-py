@@ -2195,14 +2195,67 @@ class AIResumeView(discord.ui.View):
                 chunks = split_discord_chunks(checkpoint["final_text"], limit=DISCORD_MSG_CHUNK_LIMIT)
                 live_messages = self.bot_instance.live_stream_deliveries.pop(int(resume_status.id), [])
                 offset = int(checkpoint.get("delivery_offset", 0))
+
+                # Resume must restore the same response controls as a normal AI turn.
+                # Register state before attaching the view so every button can resolve it.
+                resumed_messages = copy.deepcopy(checkpoint.get("messages") or [])
+                resumed_prompt = next(
+                    (
+                        _content_to_text(item.get("content"))[0]
+                        for item in reversed(resumed_messages)
+                        if isinstance(item, dict) and item.get("role") == "user"
+                    ),
+                    "",
+                )
+                resumed_images = []
+                for item in resumed_messages:
+                    if not isinstance(item, dict):
+                        continue
+                    body = item.get("content")
+                    if isinstance(body, list):
+                        resumed_images.extend(
+                            block.get("image_url", {}).get("url")
+                            for block in body
+                            if isinstance(block, dict)
+                            and block.get("type") == "image_url"
+                            and isinstance(block.get("image_url"), dict)
+                        )
+                resumed_images = merge_image_sources(resumed_images)
+                self.bot_instance.view_states.put(
+                    resume_status.id,
+                    owner_id=int(checkpoint["owner_id"]),
+                    messages=resumed_messages,
+                    mode=checkpoint.get("mode", "fast"),
+                    allow_image_tool=False,
+                    user_prompt_text=resumed_prompt,
+                    source_images=resumed_images,
+                )
+                response_view = AIResponseView(self.bot_instance)
+                clipboard_source = scrub_secrets(
+                    scrub_base64_text(checkpoint["final_text"] or "")
+                ).strip()
+                if clipboard_source:
+                    try:
+                        clipboard_token = create_clipboard_payload(clipboard_source)
+                        response_view.set_clipboard_url(clipboard_public_url(clipboard_token))
+                    except (ValueError, RuntimeError):
+                        logging.warning("[RESUME] clipboard link unavailable for resumed answer", exc_info=True)
+
+                delivered_messages = []
                 if live_messages:
-                    # The resumed answer has already streamed into these blocks.
-                    # Reconcile final text and send only blocks not yet emitted.
+                    # Reconcile existing streamed blocks and attach controls to the final block.
                     for index, chunk in enumerate(chunks):
+                        is_last = index == len(chunks) - 1
                         if index < len(live_messages):
-                            await live_messages[index].edit(content=chunk, view=None)
+                            message = live_messages[index]
+                            await message.edit(content=chunk, view=response_view if is_last else None)
                         elif index >= offset:
-                            await interaction.channel.send(chunk)
+                            message = await interaction.channel.send(
+                                chunk, view=response_view if is_last else None
+                            )
+                        else:
+                            continue
+                        delivered_messages.append(message)
                         checkpoint["delivery_offset"] = index + 1
                         state["pending_resume_turn"] = checkpoint
                         await self.bot_instance.save_memory()
@@ -2213,10 +2266,38 @@ class AIResumeView(discord.ui.View):
                             logging.warning("[RESUME] extra live answer block cleanup failed", exc_info=True)
                 else:
                     for index in range(offset, len(chunks)):
-                        await interaction.channel.send(chunks[index])
+                        is_last = index == len(chunks) - 1
+                        message = await interaction.channel.send(
+                            chunks[index], view=response_view if is_last else None
+                        )
+                        delivered_messages.append(message)
                         checkpoint["delivery_offset"] = index + 1
                         state["pending_resume_turn"] = checkpoint
                         await self.bot_instance.save_memory()
+
+                if delivered_messages:
+                    first_response_id = int(
+                        delivered_messages[0].id if not live_messages
+                        else (live_messages[0].id if live_messages else delivered_messages[0].id)
+                    )
+                    control_message = delivered_messages[-1]
+                    chunk_ids = [
+                        int(message.id) for message in delivered_messages[1:]
+                    ]
+                    button_state = self.bot_instance.view_states.get(resume_status.id)
+                    if button_state is not None:
+                        button_state["first_message_id"] = first_response_id
+                        button_state["chunk_message_ids"] = chunk_ids
+                        button_state["channel_id"] = int(interaction.channel_id or 0)
+                        self.bot_instance.view_states.rekey(resume_status.id, control_message.id)
+                        self.bot_instance.view_states.register_copy_target(
+                            control_message.id,
+                            owner_id=int(checkpoint["owner_id"]),
+                            channel_id=int(interaction.channel_id or 0),
+                            first_message_id=first_response_id,
+                            chunk_message_ids=chunk_ids,
+                        )
+                        await self.bot_instance.view_states.save()
 
                 history = state.get("messages", [])
                 if history and history[-1].get("role") == "assistant" and str(history[-1].get("content", "")).startswith("⚠️"):
