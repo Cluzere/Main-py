@@ -68,9 +68,12 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         progress.stop()
         await task
 
-        self.assertEqual(len(edits), 1)
-        self.assertEqual(edits[0][0], "answer_stream_delta")
-        self.assertEqual(edits[0][1], "latest complete prefix ▌")
+        self.assertTrue(any(
+            stage == "answer_stream_delta" and content == "latest complete prefix ▌"
+            for stage, content in edits
+        ))
+        self.assertEqual(edits[-1][1], "latest complete prefix")
+        self.assertFalse(any(content == "first ▌" for _stage, content in edits))
 
     async def test_long_response_streams_into_new_blocks_before_completion(self):
         edits = []
