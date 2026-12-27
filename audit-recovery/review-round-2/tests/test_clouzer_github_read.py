@@ -47,7 +47,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["chunks_read"], 3)
         self.assertEqual([x["offset"] for x in calls], [0, 4, 8])
         self.assertTrue(all(x["max_chars"] == CHUNK_CHARS for x in calls))
-        self.assertEqual(CHUNK_CHARS, 32_000)
+        self.assertEqual(CHUNK_CHARS, 250_000)
         self.assertEqual(progress[-1]["read_chars"], len(source))
 
     async def test_honors_smaller_requested_chunk_size(self):
@@ -176,7 +176,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(result["complete"])
         self.assertEqual(len(result["content"]), 504_730)
-        self.assertGreater(result["chunks_read"], 15)
+        self.assertEqual(result["chunks_read"], 3)
 
     async def test_rejects_file_over_context_budget_without_claiming_complete(self):
         async def execute(user_id, tool_name, args, session):

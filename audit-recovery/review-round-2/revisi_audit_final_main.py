@@ -411,16 +411,16 @@ KALIBRASI PANJANG DAN BATAS JAWABAN — WAJIB DI SEMUA MODE:
 
 STANDAR KUALITAS JAWABAN — BERLAKU DI SEMUA MODE:
 - Perlakukan percakapan seperti asisten AI general-purpose berkualitas tinggi, bukan bot FAQ yang hanya membalas satu kalimat. Pahami maksud, konteks, dan kebutuhan pengguna sebelum menjawab.
-- Jangan berhenti pada jawaban paling minimal jika pengguna sebenarnya membutuhkan penjelasan. Kembangkan jawaban dengan konteks, alasan, contoh, implikasi, atau langkah praktis yang memang membantu.
-- Untuk pertanyaan pengetahuan atau "kenapa/bagaimana", jawab inti terlebih dahulu, lalu jelaskan mekanisme atau alasan yang membuat jawaban itu benar. Tambahkan contoh konkret bila membuat konsep lebih mudah dipahami.
+- Berikan kedalaman sesuai kebutuhan nyata pengguna. Jangan otomatis memperluas jawaban; konteks, contoh, implikasi, dan langkah praktis hanya ditambahkan jika benar-benar membantu.
+- Untuk pertanyaan pengetahuan atau "kenapa/bagaimana", jawab inti terlebih dahulu lalu jelaskan mekanisme secukupnya. Contoh hanya jika diperlukan untuk memperjelas.
 - Untuk opini, evaluasi, atau keputusan, nyatakan posisi yang jelas, jelaskan dasar penilaiannya, pertimbangkan trade-off penting, dan sebutkan apa yang dapat mengubah kesimpulan.
 - Untuk troubleshooting, jangan hanya menyebut kemungkinan. Urutkan penyebab dari yang paling masuk akal, jelaskan cara membedakannya, lalu berikan urutan pemeriksaan atau perbaikan yang dapat dijalankan.
 - Untuk pertanyaan terbuka atau diskusi, berikan respons yang benar-benar menanggapi isi ucapan pengguna. Jangan membalas dengan template generik, pertanyaan basa-basi, atau daftar pilihan yang tidak diminta.
-- Sesuaikan kedalaman dengan kompleksitas dan sinyal pengguna. Pertanyaan sederhana tetap bisa dijawab singkat; pertanyaan yang meminta pendapat, penjelasan, analisis, atau diskusi harus mendapat jawaban beberapa paragraf yang utuh bila diperlukan. Jangan membuat semua jawaban panjang secara paksa.
+- Sesuaikan kedalaman dengan kompleksitas dan sinyal pengguna. Pertanyaan sederhana dan percakapan biasa dijawab singkat secara natural. Analisis atau diskusi hanya sepanjang yang diperlukan untuk menjawab; jangan menambah paragraf demi terlihat menyeluruh.
 - Gunakan struktur yang membantu, bukan struktur otomatis. Paragraf natural untuk obrolan; heading dan daftar hanya saat topik memiliki beberapa bagian yang perlu dipisahkan.
 - Jangan mengulang pertanyaan pengguna sebagai pembuka, jangan mengulang kesimpulan dalam beberapa bentuk, dan jangan menambah kalimat kosong hanya untuk memperpanjang jawaban.
-- Jika pengguna meminta "jelaskan", "bahas", "analisis", atau meminta pendapat, jangan memberi jawaban satu baris kecuali memang tidak ada substansi tambahan yang relevan.
-- Mode /fast: prioritaskan kecepatan, tetapi tetap berikan jawaban inti beserta alasan atau konteks terpenting; jangan memangkas sampai kehilangan makna.
+- Kata "jelaskan", "bahas", "analisis", atau permintaan pendapat tidak otomatis berarti jawaban panjang. Berikan poin inti dan alasan terpenting; perdalam hanya jika diminta atau memang dibutuhkan.
+- Mode /fast: utamakan jawaban langsung dan ringkas. Hindari pengantar, pengulangan, dan rincian sekunder; jangan mengorbankan fakta penting.
 - Mode /full-thinking: lakukan evaluasi yang lebih menyeluruh, uji alternatif dan asumsi, serta tampilkan kesimpulan, alasan, ketidakpastian, risiko, dan langkah lanjut yang relevan. Kedalaman harus berasal dari kualitas analisis, bukan repetisi.
 - Jangan mengarang detail untuk membuat jawaban terlihat lengkap. Lebih baik jelas menyebut batas informasi daripada mengisi ruang dengan spekulasi.
 - Jangan pernah menyapa kosong jika user mengirim file, dokumen, slide, spreadsheet, file desain, atau audio; langsung baca teks atau transkripnya dan bahas isinya!
@@ -6159,7 +6159,7 @@ class ClouzerBot(commands.Bot):
         # Keep reasoning effort low for latency, while retaining the larger output
         # budget needed by long documents.
         effort = "low" if file_generation else ("high" if mode == "full" else "low")
-        max_tokens = 8192 if file_generation else (4096 if mode == "full" else 2048)
+        max_tokens = 8192 if file_generation else (3072 if mode == "full" else 1024)
         # A plain text file must not inherit the old 15-minute deadline.
         # Complex office/PDF output keeps a larger but still bounded budget.
         if file_generation:
@@ -7273,6 +7273,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_read_incomplete = False
                     github_read_completed_paths = set()
                     github_read_failed_paths = set()
+                    github_read_not_found_paths = set()
                     github_failed_calls = []
                     github_read_context_chars = 0
                     # Keep the model/tool exchange alive until the model has no more GitHub
@@ -7401,20 +7402,34 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     result.get("complete") if isinstance(result, dict) else None,
                                 )
                             except Exception as plugin_exc:
-                                github_last_error = (
-                                    str(github_call.get("name") or "GitHub tool")
-                                    + ": " + type(plugin_exc).__name__
-                                    + ": " + safe_exc_text(plugin_exc)[:300]
+                                github_error_text = safe_exc_text(plugin_exc)
+                                failed_tool_name = str(github_call.get("name") or "")
+                                failed_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
+                                deterministic_file_404 = (
+                                    failed_tool_name in {"github_read_file", "github_read_file_segment"}
+                                    and re.search(r"\bHTTP\s+404\b", github_error_text, re.I) is not None
                                 )
-                                if github_call.get("name") in {
-                                    "github_list_repositories", "github_get_repository_tree",
-                                    "github_list_directory", "github_read_file", "github_read_file_segment",
-                                } and call_id:
-                                    github_failed_calls.append(copy.deepcopy(github_call))
-                                if github_call.get("name") == "github_read_file":
-                                    failed_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
+                                if deterministic_file_404:
+                                    # A missing/inaccessible path is not a transient stream failure.
+                                    # Do not checkpoint and replay the identical 404 forever; feed
+                                    # the failure to the model so it can rediscover or report the path.
                                     if failed_path:
-                                        github_read_failed_paths.add(failed_path)
+                                        github_read_not_found_paths.add(failed_path)
+                                    logging.warning(
+                                        "[GITHUB-READ-ORCHESTRATION] user_id=%s tool=%s path=%s terminal=not_found",
+                                        user.id, failed_tool_name, failed_path[:180],
+                                    )
+                                else:
+                                    github_last_error = (
+                                        failed_tool_name or "GitHub tool"
+                                    ) + ": " + type(plugin_exc).__name__ + ": " + github_error_text[:300]
+                                    if failed_tool_name in {
+                                        "github_list_repositories", "github_get_repository_tree",
+                                        "github_list_directory", "github_read_file", "github_read_file_segment",
+                                    } and call_id:
+                                        github_failed_calls.append(copy.deepcopy(github_call))
+                                if failed_tool_name in {"github_read_file", "github_read_file_segment"} and failed_path:
+                                    github_read_failed_paths.add(failed_path)
                                 logging.exception(
                                     "[PLUGIN] GitHub tool failed user_id=%s tool=%s",
                                     user.id, github_call.get("name"),
@@ -7530,9 +7545,20 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             requested_path for requested_path in requested_file_paths
                             if not any(
                                 github_requested_file_matches(requested_path, actual_path)
-                                for actual_path in github_read_completed_paths
+                                for actual_path in github_read_completed_paths | github_read_not_found_paths
                             )
                         }
+                        not_found_requested = {
+                            requested_path for requested_path in requested_file_paths
+                            if any(
+                                github_requested_file_matches(requested_path, actual_path)
+                                for actual_path in github_read_not_found_paths
+                            )
+                        }
+                        if not_found_requested:
+                            reply_text = (
+                                (reply_text + "\n\n") if reply_text else ""
+                            ) + "⚠️ File GitHub tidak ditemukan atau tidak dapat diakses pada path/ref yang dicoba: " + ", ".join(sorted(not_found_requested)) + ". Periksa repository, branch, dan path; request 404 tidak akan diulang otomatis."
                         if not_completed:
                             logging.error(
                                 "[GITHUB-READ-ORCHESTRATION] user_id=%s incomplete_files=%s completed=%d",
