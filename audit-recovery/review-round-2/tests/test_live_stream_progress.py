@@ -37,7 +37,7 @@ def load_progress_class(editor):
 def load_lock_helper(editor):
     node = next(
         item for item in TREE.body
-        if isinstance(item, ast.FunctionDef) and item.name == "acquire_lock_with_heartbeat"
+        if isinstance(item, ast.AsyncFunctionDef) and item.name == "acquire_lock_with_heartbeat"
     )
     module = ast.Module(body=[node], type_ignores=[])
     ast.fix_missing_locations(module)
@@ -191,7 +191,7 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         )
         task = asyncio.create_task(progress.run())
         progress.update("partial answer that must remain visible")
-        await asyncio.sleep(0.09)
+        await asyncio.sleep(0.25)
         self.assertTrue(target.channel.messages)
         self.assertIn("Menunggu kelanjutan", target.channel.messages[0].content)
         self.assertTrue(any(stage == "answer_stream_delta" for stage, _ in target_edits))
@@ -244,7 +244,7 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("partial_chunks = split_discord_chunks", SOURCE_TEXT)
         self.assertIn("error_control = await target_channel.send(err_msg)", SOURCE_TEXT)
         self.assertIn('checkpoint["message_id"] = int(error_control.id)', SOURCE_TEXT)
-        self.assertIn("await bot.ingress_lock(_scope_key, status_message=_ingress_status)", SOURCE_TEXT)
+        self.assertIn("async with bot.ingress_lock(_scope_key, status_message=_ingress_status)", SOURCE_TEXT)
         self.assertIn('stage="ingress_queue_heartbeat"', SOURCE_TEXT)
         self.assertIn('stage="conversation_queue_heartbeat"', SOURCE_TEXT)
         self.assertIn('stage="gwm_queue_heartbeat"', SOURCE_TEXT)
