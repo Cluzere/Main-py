@@ -1963,6 +1963,146 @@ async def reply_ephemeral(interaction: "discord.Interaction", text: str) -> None
         logging.exception("Gagal mengirim balasan ephemeral")
 
 
+
+def normalize_pending_resume_turn(raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    owner_id, message_id = raw.get("owner_id"), raw.get("message_id")
+    messages = raw.get("messages")
+    if not isinstance(owner_id, int) or isinstance(owner_id, bool) or owner_id <= 0:
+        return None
+    if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
+        return None
+    if not isinstance(messages, list) or not messages:
+        return None
+    def clean(value):
+        if isinstance(value, str):
+            return scrub_secrets(scrub_base64_text(value))
+        if isinstance(value, list):
+            return [clean(x) for x in value[:5000]]
+        if isinstance(value, dict):
+            return {str(k)[:120]: clean(v) for k, v in list(value.items())[:5000]}
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        return str(value)[:1000]
+    safe_messages = []
+    for item in messages[-MAX_RECENT_MESSAGES:]:
+        if not isinstance(item, dict) or item.get("role") not in ("system", "developer", "user", "assistant"):
+            continue
+        content = item.get("content", "")
+        if isinstance(content, list):
+            content = [{"type": "text", "text": clean(str(x.get("text") or ""))}
+                       for x in content if isinstance(x, dict) and x.get("type") == "text"]
+        elif isinstance(content, str):
+            content = clean(content)
+        else:
+            continue
+        safe_messages.append({"role": item["role"], "content": content})
+    if not safe_messages:
+        return None
+    checkpoint = {
+        "owner_id": owner_id, "message_id": message_id,
+        "mode": "full" if raw.get("mode") == "full" else "fast",
+        "messages": safe_messages,
+        "extra_input": clean(raw.get("extra_input") if isinstance(raw.get("extra_input"), list) else []),
+        "partial_text": clean(str(raw.get("partial_text") or ""))[:200000],
+        "final_text": clean(str(raw.get("final_text") or ""))[:200000],
+        "delivery_offset": max(0, min(100, int(raw.get("delivery_offset") or 0))),
+        "created_at": float(raw.get("created_at") or time.time()),
+        "updated_at": float(raw.get("updated_at") or time.time()),
+    }
+    try:
+        if len(json.dumps(checkpoint, ensure_ascii=False)) > 1500000:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return checkpoint
+
+
+class AIResumeView(discord.ui.View):
+    def __init__(self, bot_instance):
+        super().__init__(timeout=None)
+        self.bot_instance = bot_instance
+
+    @discord.ui.button(label="Resume", style=discord.ButtonStyle.success, custom_id="ai_resume_failed_turn")
+    async def resume_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.message is None:
+            await reply_ephemeral(interaction, "Checkpoint tidak ditemukan.")
+            return
+        scope = self.bot_instance.get_scope_key(interaction.guild, interaction.user.id, interaction.channel_id)
+        state = self.bot_instance.get_guild_state(interaction.guild, interaction.user.id, interaction.channel_id)
+        checkpoint = normalize_pending_resume_turn(state.get("pending_resume_turn"))
+        if not checkpoint or checkpoint.get("message_id") != interaction.message.id:
+            await reply_ephemeral(interaction, "Checkpoint Resume sudah kedaluwarsa.")
+            return
+        if checkpoint.get("owner_id") != interaction.user.id:
+            await reply_ephemeral(interaction, "Tombol ini hanya bisa digunakan pemilik permintaan.")
+            return
+        mid = interaction.message.id
+        if mid in self.bot_instance.view_busy:
+            await reply_ephemeral(interaction, "Permintaan sedang dilanjutkan.")
+            return
+        allowed, wait = self.bot_instance.rate_limiter.acquire("regen", interaction.user.id)
+        if not allowed:
+            await reply_ephemeral(interaction, rate_limit_text(wait))
+            return
+        self.bot_instance.view_busy.add(mid)
+        try:
+            await interaction.response.edit_message(content="⏯️ Melanjutkan dari checkpoint terakhir...", view=None)
+            async with self.bot_instance.guild_lock(scope):
+                checkpoint = normalize_pending_resume_turn(state.get("pending_resume_turn"))
+                if not checkpoint or checkpoint.get("message_id") != mid:
+                    raise RuntimeError("Checkpoint tidak tersedia.")
+                if not checkpoint.get("final_text"):
+                    messages = copy.deepcopy(checkpoint["messages"])
+                    partial = str(checkpoint.get("partial_text") or "").strip()
+                    if partial:
+                        messages.append({"role": "assistant", "content": partial})
+                    messages.append({"role": "user", "content": "Lanjutkan jawaban asli dari konteks dan hasil tool yang sudah tersedia. Jangan ulangi operasi GitHub yang sudah sukses dan jangan mengulang bagian yang sudah ada pada pesan assistant sebelumnya. Susun jawaban akhir."})
+                    text, _ = await self.bot_instance.run_responses_ai(
+                        messages, interaction.message, checkpoint.get("mode", "fast"),
+                        allow_tools=False, allow_image_tool=False,
+                        extra_input=copy.deepcopy(checkpoint.get("extra_input") or []),
+                    )
+                    if not str(text or "").strip():
+                        raise RuntimeError("Model tidak menghasilkan jawaban lanjutan.")
+                    checkpoint["final_text"] = clean_response_text(text).strip()
+                    checkpoint["delivery_offset"] = 0
+                    state["pending_resume_turn"] = checkpoint
+                    await self.bot_instance.save_memory()
+                chunks = split_discord_chunks(checkpoint["final_text"], limit=DISCORD_MSG_CHUNK_LIMIT)
+                offset = int(checkpoint.get("delivery_offset", 0))
+                if offset == 0 and chunks:
+                    await interaction.message.edit(content=chunks[0], view=None)
+                    offset = 1
+                    checkpoint["delivery_offset"] = offset
+                    state["pending_resume_turn"] = checkpoint
+                    await self.bot_instance.save_memory()
+                for index in range(offset, len(chunks)):
+                    await interaction.channel.send(chunks[index])
+                    checkpoint["delivery_offset"] = index + 1
+                    state["pending_resume_turn"] = checkpoint
+                    await self.bot_instance.save_memory()
+                history = state.get("messages", [])
+                if history and history[-1].get("role") == "assistant" and str(history[-1].get("content", "")).startswith("⚠️"):
+                    history[-1] = {"role": "assistant", "content": checkpoint["final_text"]}
+                else:
+                    history.append({"role": "assistant", "content": checkpoint["final_text"]})
+                state["messages"] = history[-MAX_RECENT_MESSAGES:]
+                state.pop("pending_resume_turn", None)
+                await self.bot_instance.save_memory()
+        except Exception as exc:
+            logging.exception("[RESUME] failed message_id=%s", mid)
+            try:
+                state["pending_resume_turn"] = checkpoint
+                await self.bot_instance.save_memory()
+                await interaction.message.edit(content=("⚠️ Resume gagal: " + safe_exc_text(exc) + "\nCheckpoint tetap disimpan. Tekan Resume untuk mencoba lagi.")[:1900], view=AIResumeView(self.bot_instance))
+            except Exception:
+                logging.exception("[RESUME] checkpoint recovery failed")
+        finally:
+            self.bot_instance.view_busy.discard(mid)
+
+
 class AIResponseView(discord.ui.View):
     """View PERSISTEN & stateless untuk tombol di bawah jawaban AI.
 
@@ -3160,6 +3300,7 @@ class ClouzerBot(commands.Bot):
             "turn_count": 0,
             "users": {},
             "pending_retry_task": None,
+            "pending_resume_turn": None,
         }
         if not isinstance(raw_state, dict):
             return base
@@ -3213,6 +3354,9 @@ class ClouzerBot(commands.Bot):
         if pending_retry_task:
             pending_retry_task["prompt"] = scrub_secrets(pending_retry_task["prompt"])
             merged["pending_retry_task"] = pending_retry_task
+        pending_resume = normalize_pending_resume_turn(raw_state.get("pending_resume_turn"))
+        if pending_resume:
+            merged["pending_resume_turn"] = pending_resume
 
         summary_val = raw_state.get("summary")
         if isinstance(summary_val, str):
@@ -5271,8 +5415,10 @@ class ClouzerBot(commands.Bot):
         # View persisten: satu instance stateless menangani semua tombol Regenerate/DM,
         # termasuk pada pesan lama setelah bot restart.
         self.persistent_view = AIResponseView(self)
+        self.resume_view = AIResumeView(self)
         try:
             self.add_view(self.persistent_view)
+            self.add_view(self.resume_view)
         except Exception as exc:
             # Jangan diam-diam menjalankan bot dengan tombol yang tampak aktif tetapi tidak persisten.
             raise RuntimeError("Gagal mendaftarkan view persisten Discord; startup dihentikan.") from exc
@@ -5801,6 +5947,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 for part in item.get("content", []):
                                     if part.get("type") in ("output_text", "text"):
                                         raw_full_text = append_bounded_response_text(raw_full_text, part.get("text", ""))
+                        break  # response.completed is terminal; do not wait for EOF or [DONE].
 
                     elif etype == "response.incomplete":
                         if web_badge_shown and not web_status_transitioned:
