@@ -8043,14 +8043,42 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     except (ValueError, RuntimeError):
                         logging.warning("Clipboard link tidak dibuat untuk jawaban ini.", exc_info=True)
                 _discord_delivery_started = _turn_loop.time()
-                await status_msg.edit(content=chunks[0], view=ui_view if len(chunks) == 1 else None)
+                live_messages = self.live_stream_deliveries.pop(int(status_msg.id), [])
                 chunk_message_ids = []
                 control_message = status_msg
-                for index, chunk in enumerate(chunks[1:], start=1):
-                    is_last = index == len(chunks) - 1
-                    sent_chunk = await target_channel.send(chunk, view=ui_view if is_last else None)
-                    chunk_message_ids.append(sent_chunk.id)
-                    control_message = sent_chunk
+                if live_messages:
+                    # The live stream already delivered these blocks. Reconcile final
+                    # normalized text and attach controls without sending duplicates.
+                    for index, chunk in enumerate(chunks):
+                        if index < len(live_messages):
+                            live_message = live_messages[index]
+                            is_last = index == len(chunks) - 1
+                            await live_message.edit(
+                                content=chunk,
+                                view=ui_view if is_last else None,
+                            )
+                            if index > 0:
+                                chunk_message_ids.append(live_message.id)
+                            control_message = live_message
+                        else:
+                            is_last = index == len(chunks) - 1
+                            sent_chunk = await target_channel.send(
+                                chunk, view=ui_view if is_last else None
+                            )
+                            chunk_message_ids.append(sent_chunk.id)
+                            control_message = sent_chunk
+                    for extra_message in live_messages[len(chunks):]:
+                        try:
+                            await extra_message.delete()
+                        except Exception:
+                            logging.warning("[RESPONSES-PROGRESS] extra live block cleanup failed", exc_info=True)
+                else:
+                    await status_msg.edit(content=chunks[0], view=ui_view if len(chunks) == 1 else None)
+                    for index, chunk in enumerate(chunks[1:], start=1):
+                        is_last = index == len(chunks) - 1
+                        sent_chunk = await target_channel.send(chunk, view=ui_view if is_last else None)
+                        chunk_message_ids.append(sent_chunk.id)
+                        control_message = sent_chunk
                 try:
                     button_state = self.view_states.get(status_msg.id)
                     if button_state is not None:
