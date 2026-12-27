@@ -105,6 +105,8 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
 
         async def editor(target, *, stage, content):
             target_edits.append((stage, content))
+            if hasattr(target, "content"):
+                target.content = content
             return True
 
         target = Target()
