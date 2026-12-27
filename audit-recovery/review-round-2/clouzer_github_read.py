@@ -58,6 +58,7 @@ async def read_complete_github_file(
             "path": path,
             "offset": offset,
             "max_chars": chunk_chars,
+            "_cache_continuation": chunk_count > 0,
         }
         if ref is not None:
             request["ref"] = ref
@@ -167,17 +168,17 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
         positive_text,
     ))
     has_github_target = bool(re.search(
-        r"\b(github|repo|repository|branch)\b|master[\s_-]*memory",
+        r"\b(github|repo|repository|branch|project|proyek|codebase)\b|master[\s_-]*memory",
         positive_text,
         re.I,
     )) or repository_path_mentioned
     has_content_target = bool(re.search(
-        r"\b(repo|repository|file|berkas|isi|content|source|kode)\b|master[\s_-]*memory|[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
+        r"\b(repo|repository|project|proyek|codebase|file|berkas|isi|content|source|kode)\b|master[\s_-]*memory|[A-Za-z0-9_.-]+\.(?:md|py|json|ya?ml|toml|txt|csv|xml|ini|log|sql|sh)\b",
         positive_text,
         re.I,
     )) or repository_path_mentioned
     has_read_action = bool(re.search(
-        r"\b(baca|membaca|read|isi|konten|content|pahami|memuat|muat|load|cek|periksa|lihat|open|fetch|ambil|akses|retrieve|summarize|summarise|ringkas|rangkum|review)\b",
+        r"\b(audit|auditing|analisis|analisa|inspeksi|inspect|examine|scan|telusuri|baca|membaca|read|isi|konten|content|pahami|memuat|muat|load|cek|periksa|lihat|open|fetch|ambil|akses|retrieve|summarize|summarise|ringkas|rangkum|review)\b",
         positive_text,
         re.I,
     ))

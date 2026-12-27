@@ -20,6 +20,10 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn('raise ResponsesStreamInterrupted(', self.source)
         self.assertIn('if github_last_error or (github_read_intent and not_completed):', self.source)
 
+    def test_verified_github_read_output_is_not_cut_below_context_budget(self):
+        self.assertIn('result_text[:MAX_GITHUB_READ_CONTEXT_CHARS + 50_000]', self.source)
+        self.assertNotIn('result_text[:500000]', self.source)
+
     def test_resume_retries_only_read_only_github_tools(self):
         self.assertIn('allowed_read_names = {', self.source)
         self.assertIn('"github_read_file", "github_read_file_segment"', self.source)

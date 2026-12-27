@@ -211,6 +211,56 @@ def _safe_segment(value: Any, label: str) -> str:
         return quote(raw, safe="/-._")
     return quote(raw, safe="-._")
 
+async def _fetch_directory_entries_with_retry(
+    session: aiohttp.ClientSession, url: str, headers: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Retry one safe directory GET when GitHub returns an invalid JSON body with HTTP 200."""
+    last_error: Exception | None = None
+    for attempt in range(2):
+        retry_body = False
+        try:
+            async with session.get(
+                url, headers=headers, timeout=aiohttp.ClientTimeout(total=45),
+                allow_redirects=False,
+            ) as response:
+                raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    raise RuntimeError("Respons daftar direktori GitHub melewati batas ukuran.")
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"GitHub github_list_directory gagal: HTTP {response.status}; "
+                        f"request_id={_github_request_id(response)}"
+                    )
+                try:
+                    data = _parse_github_json(raw, response, "github_list_directory")
+                except RuntimeError as exc:
+                    if attempt == 0 and "non-JSON" in str(exc):
+                        last_error = exc
+                        retry_body = True
+                    else:
+                        raise
+                if not retry_body:
+                    if not isinstance(data, list):
+                        raise RuntimeError("Path bukan direktori; gunakan github_read_file untuk file.")
+                    return [
+                        {"name": item.get("name"), "path": item.get("path"),
+                         "type": item.get("type"), "size": item.get("size"),
+                         "sha": item.get("sha")}
+                        for item in data[:200] if isinstance(item, dict)
+                    ]
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            if attempt != 0:
+                raise RuntimeError(
+                    "GitHub gagal membaca direktori setelah satu retry koneksi."
+                ) from exc
+            last_error = exc
+            retry_body = True
+        if retry_body:
+            await asyncio.sleep(0.25)
+            continue
+    raise RuntimeError("GitHub directory read gagal setelah satu retry respons.") from last_error
+
+
 async def execute_extended_github_tool(discord_user_id: int, name: str, args: dict[str,Any], session: aiohttp.ClientSession) -> dict[str,Any]:
     spec=OPS[name]
     permissions, method, endpoint, required, optional, body_fields=spec
@@ -458,6 +508,8 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         if name=="github_search_issues" and "is:issue" not in q: q += " is:issue"
         query["q"]=q
     if query: url += "?"+urlencode(query)
+    if name == "github_list_directory":
+        return {"entries": await _fetch_directory_entries_with_retry(session, url, headers)}
     payload={key:args[key] for key in body_fields if key in args and key}
     if method=="POST" and name=="github_dispatch_workflow":
         payload={"ref":args["ref"],"inputs":args.get("inputs") or {}}
