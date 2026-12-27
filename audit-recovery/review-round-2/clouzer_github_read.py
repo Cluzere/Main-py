@@ -12,6 +12,18 @@ MAX_CHUNKS = 128
 MAX_READ_CHARS = 1_500_000
 
 
+class GitHubReadContextBudgetExceeded(RuntimeError):
+    """A file is larger than the remaining per-turn model-context allowance."""
+
+    def __init__(self, total_chars: int, remaining_chars: int):
+        self.total_chars = total_chars
+        self.remaining_chars = remaining_chars
+        super().__init__(
+            f"File berisi {total_chars:,} karakter, melebihi sisa anggaran konteks "
+            f"{remaining_chars:,} karakter. File ditunda tanpa mengunduh seluruh isinya."
+        )
+
+
 async def read_complete_github_file(
     execute_tool: Callable[..., Awaitable[dict[str, Any]]],
     discord_user_id: int,
@@ -19,6 +31,7 @@ async def read_complete_github_file(
     session: Any,
     *,
     progress_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    max_total_chars: int | None = None,
 ) -> dict[str, Any]:
     """Read every chunk sequentially and return only after EOF is verified.
 
@@ -44,6 +57,10 @@ async def read_complete_github_file(
         requested_chunk_chars = CHUNK_CHARS
     requested_chunk_chars = max(1000, min(requested_chunk_chars, 300000))
     chunk_chars = max(MIN_CHUNK_CHARS, min(requested_chunk_chars, CHUNK_CHARS))
+    if max_total_chars is not None and (
+        isinstance(max_total_chars, bool) or not isinstance(max_total_chars, int) or max_total_chars < 0
+    ):
+        raise ValueError("Sisa anggaran konteks GitHub tidak valid.")
     offset = start_offset
     chunks: list[str] = []
     expected_sha: str | None = None
@@ -88,6 +105,10 @@ async def read_complete_github_file(
             expected_sha = sha
             expected_total = total_chars
             first_result = dict(result)
+            # total_chars is known from the first bounded chunk. Reject oversized
+            # files before downloading the remaining chunks into RAM/context.
+            if max_total_chars is not None and total_chars > max_total_chars:
+                raise GitHubReadContextBudgetExceeded(total_chars, max_total_chars)
         elif sha != expected_sha or total_chars != expected_total:
             raise RuntimeError("File GitHub berubah saat sedang dibaca; hasil parsial tidak akan dianggap lengkap.")
         if len(content) == 0 and not complete:
