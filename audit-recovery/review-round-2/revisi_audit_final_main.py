@@ -175,8 +175,8 @@ MAX_TEXT_FILE_CHARS = _env_int_capped("MAX_TEXT_FILE_CHARS", 60_000, minimum=1_0
 MAX_DOCUMENT_TEXT_CHARS = _env_int_capped("MAX_DOCUMENT_TEXT_CHARS", 50_000, minimum=5_000, maximum=100_000)
 MAX_ATTACHMENT_CONTEXT_CHARS = _env_int_capped("MAX_ATTACHMENT_CONTEXT_CHARS", 100_000, minimum=10_000, maximum=200_000)
 # Antrean per percakapan dibatasi agar satu pengguna tidak dapat menumpuk tugas tanpa batas.
-MAX_QUEUE_PENDING_PER_SCOPE = _env_int_capped("MAX_QUEUE_PENDING_PER_SCOPE", 10, minimum=1, maximum=10)
-QUEUE_WAIT_TIMEOUT_SECONDS = min(600.0, _env_float("QUEUE_WAIT_TIMEOUT_SECONDS", 300.0, minimum=1.0))
+MAX_QUEUE_PENDING_PER_SCOPE = _env_int_capped("MAX_QUEUE_PENDING_PER_SCOPE", 3, minimum=1, maximum=5)
+QUEUE_WAIT_TIMEOUT_SECONDS = min(180.0, _env_float("QUEUE_WAIT_TIMEOUT_SECONDS", 180.0, minimum=1.0))
 
 # Pemakaian API: konkurensi provider dan anggaran panjang prompt riwayat.
 MAX_CONCURRENT_AI_CALLS = _env_int_capped("MAX_CONCURRENT_AI_CALLS", 4, minimum=1, maximum=8)
@@ -184,7 +184,7 @@ MAX_CONCURRENT_IMAGE_CALLS = _env_int_capped("MAX_CONCURRENT_IMAGE_CALLS", 2, mi
 MAX_CONCURRENT_AUDIO_CALLS = _env_int_capped("MAX_CONCURRENT_AUDIO_CALLS", 2, minimum=1, maximum=4)
 GWM_MAX_ACTIVE = _env_int_capped("GWM_MAX_ACTIVE", 3, minimum=1, maximum=5)
 GWM_MAX_PENDING = _env_int_capped("GWM_MAX_PENDING", 24, minimum=4, maximum=100)
-GWM_QUEUE_TIMEOUT_SECONDS = min(600.0, _env_float("GWM_QUEUE_TIMEOUT_SECONDS", 300.0, minimum=1.0))
+GWM_QUEUE_TIMEOUT_SECONDS = min(180.0, _env_float("GWM_QUEUE_TIMEOUT_SECONDS", 180.0, minimum=1.0))
 # File output uses a bounded deadline separate from deep-chat requests.
 FILE_GENERATION_TIMEOUT_SECONDS = min(600.0, _env_float("FILE_GENERATION_TIMEOUT_SECONDS", 240.0, minimum=90.0))
 FILE_GENERATION_SOCK_READ_SECONDS = min(120.0, _env_float("FILE_GENERATION_SOCK_READ_SECONDS", 60.0, minimum=15.0))
