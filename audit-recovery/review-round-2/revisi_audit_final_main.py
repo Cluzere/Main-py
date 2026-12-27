@@ -6283,6 +6283,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         raise RuntimeError(f"Responses Stream Error: {err_msg}")
 
             except asyncio.CancelledError:
+                if live_progress is not None:
+                    live_progress.stop("⚠️ Permintaan dihentikan sebelum jawaban selesai.")
                 logging.warning(
                     "[RESPONSES-STREAM] request_id=%s outcome=cancelled web_badge_shown=%s web_status_transitioned=%s",
                     getattr(target_msg, "id", None),
@@ -6297,6 +6299,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     )
                 raise
             except Exception as stream_exc:
+                if live_progress is not None:
+                    live_progress.stop("⚠️ Stream terputus. Teks sebelumnya dipertahankan; gunakan blok Resume untuk melanjutkan.")
                 logging.warning(
                     "[RESPONSES-STREAM] request_id=%s outcome=exception error_type=%s web_badge_shown=%s web_status_transitioned=%s partial_chars=%d",
                     getattr(target_msg, "id", None),
@@ -6319,11 +6323,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     ) from stream_exc
                 raise
             finally:
-                if live_progress is not None:
-                    live_progress.stop()
+                if live_progress is not None and not live_progress.stopped:
+                    live_progress.stop("✅ Model selesai menyusun respons. Hasil akhir sedang dikirim.")
                 if live_progress_task is not None:
-                    live_progress_task.cancel()
-                    await asyncio.gather(live_progress_task, return_exceptions=True)
+                    try:
+                        await asyncio.wait_for(live_progress_task, timeout=2.0)
+                    except asyncio.TimeoutError:
+                        live_progress_task.cancel()
+                        await asyncio.gather(live_progress_task, return_exceptions=True)
         if not response_completed:
             if raw_full_text:
                 raise ResponsesStreamInterrupted(
