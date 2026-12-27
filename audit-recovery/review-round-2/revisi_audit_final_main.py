@@ -6380,6 +6380,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 for part in item.get("content", []):
                                     if part.get("type") in ("output_text", "text"):
                                         raw_full_text = append_bounded_response_text(raw_full_text, part.get("text", ""))
+                        if live_progress is not None and raw_full_text:
+                            live_progress.update(clean_response_text(raw_full_text))
                         break  # response.completed is terminal; do not wait for EOF or [DONE].
 
                     elif etype == "response.incomplete":
