@@ -8188,13 +8188,26 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         resume_checkpoint_saved = False
                         guild_state.pop("pending_resume_turn", None)
 
+                live_messages = self.live_stream_deliveries.pop(int(status_msg.id), [])
                 if partial_chunks:
-                    # The original live message becomes the first immutable partial block.
-                    # Remaining partial text and the Resume control are sent as new messages.
+                    # Reuse chunks already emitted live; only send blocks that were not
+                    # delivered before the stream failed. Never overwrite prior blocks.
                     try:
-                        await status_msg.edit(content=partial_chunks[0], view=None)
-                        for partial_chunk in partial_chunks[1:]:
-                            await target_channel.send(partial_chunk)
+                        if live_messages:
+                            for index, partial_chunk in enumerate(partial_chunks):
+                                if index < len(live_messages):
+                                    await live_messages[index].edit(content=partial_chunk, view=None)
+                                else:
+                                    await target_channel.send(partial_chunk)
+                            for extra_message in live_messages[len(partial_chunks):]:
+                                try:
+                                    await extra_message.delete()
+                                except Exception:
+                                    logging.warning("[RESUME] extra partial block cleanup failed", exc_info=True)
+                        else:
+                            await status_msg.edit(content=partial_chunks[0], view=None)
+                            for partial_chunk in partial_chunks[1:]:
+                                await target_channel.send(partial_chunk)
                         error_control = await target_channel.send(err_msg)
                         if resume_checkpoint_saved:
                             checkpoint = normalize_pending_resume_turn(guild_state.get("pending_resume_turn"))
