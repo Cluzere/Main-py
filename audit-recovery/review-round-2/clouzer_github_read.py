@@ -58,6 +58,7 @@ async def read_complete_github_file(
             "path": path,
             "offset": offset,
             "max_chars": chunk_chars,
+            "_cache_continuation": chunk_count > 0,
         }
         if ref is not None:
             request["ref"] = ref
