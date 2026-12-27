@@ -2084,6 +2084,7 @@ class AIResumeView(discord.ui.View):
                         owner_id = int(checkpoint["owner_id"])
                         history = copy.deepcopy(checkpoint.get("extra_input") or [])
                         pending_calls = list(checkpoint.get("github_pending_calls") or [])
+                        remaining_pending_calls = list(pending_calls)
                         # Completed outputs are checkpointed after EACH successful call.
                         # A later failure therefore cannot cause successful reads to run twice.
                         recovery_tools = []
@@ -2129,10 +2130,11 @@ class AIResumeView(discord.ui.View):
                                 },
                             ])
                             checkpoint["extra_input"] = history
-                            checkpoint["github_pending_calls"] = [
-                                item for item in pending_calls
+                            remaining_pending_calls = [
+                                item for item in remaining_pending_calls
                                 if not isinstance(item, dict) or str(item.get("call_id") or "") != call_id
                             ]
+                            checkpoint["github_pending_calls"] = remaining_pending_calls
                             state["pending_resume_turn"] = checkpoint
                             await self.bot_instance.save_memory()
                         checkpoint["extra_input"] = history
@@ -2187,11 +2189,25 @@ class AIResumeView(discord.ui.View):
         except Exception as exc:
             logging.exception("[RESUME] failed message_id=%s", original_control_id)
             try:
+                resume_partial = str(getattr(exc, "partial_text", "") or "").strip()
+                if resume_partial:
+                    clean_resume_partial = scrub_own_secrets(clean_response_text(resume_partial)).strip()
+                    previous_partial = str(checkpoint.get("partial_text") or "").strip()
+                    combined_partial = (previous_partial + "\n\n" + clean_resume_partial).strip()
+                    checkpoint["partial_text"] = combined_partial[-200000:]
                 checkpoint["message_id"] = int(resume_status.id) if resume_status is not None else original_control_id
                 state["pending_resume_turn"] = checkpoint
                 await self.bot_instance.save_memory()
+                if resume_partial and clean_resume_partial:
+                    for partial_chunk in split_discord_chunks(clean_resume_partial, limit=DISCORD_MSG_CHUNK_LIMIT):
+                        try:
+                            await interaction.channel.send(partial_chunk)
+                        except Exception:
+                            logging.exception("[RESUME] failed to deliver an interrupted continuation chunk")
+                            break
                 error_message = (
                     "⚠️ Resume gagal: " + safe_exc_text(exc)
+                    + "\nTeks lanjutan yang sempat diterima dipertahankan pada blok baru."
                     + "\nCheckpoint tetap tersimpan. Tekan Resume untuk mencoba lagi."
                 )[:1900]
                 if resume_status is not None:
