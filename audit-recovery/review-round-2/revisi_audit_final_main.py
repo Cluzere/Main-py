@@ -2964,8 +2964,8 @@ class LiveResponseProgress:
         self.target_msg = target_msg
         self.started_at = started_at
         self.status_text = status_text
-        self.interval = max(1.0, float(interval))
-        self.heartbeat_interval = max(5.0, float(heartbeat_interval))
+        self.interval = max(0.05, float(interval))
+        self.heartbeat_interval = max(0.05, float(heartbeat_interval))
         self.latest_text = ""
         self.dirty = False
         self.stopped = False
