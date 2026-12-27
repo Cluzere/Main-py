@@ -8688,7 +8688,13 @@ async def on_message(message: discord.Message):
             return
 
     _scope_key = bot.get_scope_key(message.guild, message.author.id, message.channel.id)
-    async with bot.ingress_lock(_scope_key) as (_ingress_acquired, _ingress_reason):
+    _ingress_status = None
+    try:
+        _ingress_status = await send_turn_status_message(message.channel, message)
+    except Exception:
+        logging.exception("[INGRESS] failed to create initial queue status")
+
+    async with bot.ingress_lock(_scope_key, status_message=_ingress_status) as (_ingress_acquired, _ingress_reason):
         if not _ingress_acquired:
             if _ingress_reason == "full":
                 _queue_notice = "⚠️ Antrean pesan masuk per percakapan penuh. Pesan ini belum diproses; tunggu lalu kirim ulang."
@@ -8696,16 +8702,30 @@ async def on_message(message: discord.Message):
                 _queue_notice = "⚠️ Antrean global CLOUZER penuh. Pesan ini belum diproses; coba lagi setelah antrean longgar."
             else:
                 _queue_notice = "⚠️ Waktu tunggu antrean pesan masuk habis. Pesan ini belum diproses; kirim ulang."
-            try:
-                await message.reply(_queue_notice, mention_author=False)
-            except Exception:
+            if _ingress_status is not None:
+                await edit_turn_status_message(
+                    _ingress_status, stage="ingress_rejected", content=_queue_notice
+                )
+            else:
                 try:
-                    await message.channel.send(_queue_notice)
+                    await message.reply(_queue_notice, mention_author=False)
                 except Exception:
-                    logging.warning("Gagal mengirim notifikasi antrean ingress", exc_info=True)
+                    try:
+                        await message.channel.send(_queue_notice)
+                    except Exception:
+                        logging.warning("Gagal mengirim notifikasi antrean ingress", exc_info=True)
             return
 
         _attachment_started_at = asyncio.get_running_loop().time()
+        await edit_turn_status_message(
+            _ingress_status,
+            stage="ingress_admitted",
+            content=(
+                "📎 *Sedang menyiapkan dan membaca lampiran...*"
+                if message.attachments or message.reference is not None
+                else "💬 *Pesan masuk. Sedang menyiapkan konteks percakapan...*"
+            ),
+        )
         _pre_attachment_seconds = _attachment_started_at - _ingress_started_at
         image_data_urls: list[str] = []
         llm_image_urls: list[str] = []
@@ -8836,6 +8856,11 @@ async def on_message(message: discord.Message):
             elif image_data_urls or llm_image_urls:
                 clean_content = "Tolong jelaskan isi gambar ini."
             else:
+                await edit_turn_status_message(
+                    _ingress_status,
+                    stage="ingress_empty",
+                    content="⚠️ Pesan tidak memiliki konten yang bisa diproses.",
+                )
                 return
 
         await bot.process_ai_turn(
@@ -8849,6 +8874,7 @@ async def on_message(message: discord.Message):
             reply_to_message=message,
             _ingress_seconds=_pre_attachment_seconds,
             _attachment_seconds=asyncio.get_running_loop().time() - _attachment_started_at,
+            status_message=_ingress_status,
         )
 
 
