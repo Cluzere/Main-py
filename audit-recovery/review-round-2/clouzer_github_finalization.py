@@ -37,30 +37,40 @@ def build_github_fallback(github_history: list[dict[str, Any]]) -> str:
     if not outputs:
         return ""
 
+    # Keep the emergency fallback useful in Discord. Raw JSON dumps made a
+    # failed synthesis look like a multi-page answer and buried the actual status.
     parts = [
-        "⚠️ Provider gagal menyusun rangkuman otomatis setelah operasi GitHub selesai.",
-        "Hasil tool yang tersimpan ditampilkan langsung di bawah ini agar tidak hilang.",
-        "",
+        "⚠️ Rangkuman otomatis gagal; status singkat hasil GitHub yang tersimpan:",
     ]
-    remaining = 120000
-    for index, (name, result) in enumerate(outputs, 1):
+    remaining = 9000
+    for index, (name, result) in enumerate(outputs[:8], 1):
         if remaining <= 0:
-            parts.append("\n[Output berikutnya tidak ditampilkan karena batas aman ukuran pesan.]")
+            parts.append("[Hasil lain tidak ditampilkan agar pesan tetap ringkas.]")
             break
         if isinstance(result, dict):
             success = result.get("success")
             data = result.get("data", result.get("result", result))
             if success is False:
-                rendered = "GAGAL: " + str(result.get("reason") or result.get("error") or result)
+                rendered = "GAGAL: " + str(result.get("reason") or result.get("error") or "operasi gagal")
+            elif isinstance(data, dict):
+                fields = []
+                for key in ("path", "ref", "sha", "complete", "total", "count", "url", "message", "state"):
+                    value = data.get(key)
+                    if value is not None:
+                        fields.append(f"{key}={value}")
+                rendered = "; ".join(fields) or "Berhasil; detail tersimpan."
+                if data.get("content"):
+                    rendered += f"; konten={len(str(data['content']))} karakter"
             else:
-                rendered = json.dumps(data, ensure_ascii=False, indent=2, default=str)
+                rendered = "Berhasil."
         else:
             rendered = str(result)
-        rendered = rendered[:remaining]
-        parts.append(f"### {index}. {name}\n{rendered}")
-        remaining -= len(rendered)
-    parts.append("\nCatatan: ini adalah keluaran langsung dari hasil GitHub yang tersimpan, bukan rangkuman AI. Periksa isi dan status setiap hasil sebelum menganggap seluruh permintaan selesai.")
-    return "\n\n".join(parts)
+        block = f"{index}. **{name}** — {rendered[:1200]}"
+        parts.append(block)
+        remaining -= len(block)
+    if len(outputs) > 8:
+        parts.append(f"[{len(outputs) - 8} hasil lain tidak ditampilkan.]")
+    return "\n".join(parts)
 
 
 async def synthesize_github_final_response(
