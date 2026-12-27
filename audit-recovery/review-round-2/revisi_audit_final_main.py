@@ -7156,7 +7156,11 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     result.get("complete") if isinstance(result, dict) else None,
                                 )
                             except Exception as plugin_exc:
-                                github_last_error = type(plugin_exc).__name__
+                                github_last_error = (
+                                    str(github_call.get("name") or "GitHub tool")
+                                    + ": " + type(plugin_exc).__name__
+                                    + ": " + safe_exc_text(plugin_exc)[:300]
+                                )
                                 if github_call.get("name") in {
                                     "github_list_repositories", "github_get_repository_tree",
                                     "github_list_directory", "github_read_file", "github_read_file_segment",
