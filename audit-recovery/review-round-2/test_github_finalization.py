@@ -18,7 +18,7 @@ class GithubFinalSynthesisTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(text, "Ringkasan berhasil dibaca.")
         self.assertEqual((ignored, error), (0, None))
-        runner.assert_awaited_once()
+        self.assertEqual(runner.await_count, 1)
         self.assertEqual(runner.await_args.kwargs["allow_tools"], False)
         self.assertEqual(runner.await_args.kwargs["allow_image_tool"], False)
         self.assertIs(runner.await_args.kwargs["extra_input"], history)
@@ -29,8 +29,9 @@ class GithubFinalSynthesisTests(unittest.IsolatedAsyncioTestCase):
             runner, [], object(), "fast", [{"type": "function_call_output"}]
         )
         self.assertEqual(text, "")
-        self.assertEqual(ignored, 1)
+        self.assertEqual(ignored, 3)
         self.assertEqual(error, "empty")
+        self.assertEqual(runner.await_count, 3)
 
     async def test_provider_exception_is_returned_as_error_marker(self):
         runner = AsyncMock(side_effect=TimeoutError("provider timeout"))
@@ -40,6 +41,7 @@ class GithubFinalSynthesisTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(text, "")
         self.assertEqual(ignored, 0)
         self.assertEqual(error, "TimeoutError")
+        self.assertEqual(runner.await_count, 3)
 
 
 if __name__ == "__main__":
