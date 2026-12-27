@@ -3006,7 +3006,7 @@ async def acquire_lock_with_heartbeat(
 
 
 class LiveResponseProgress:
-    """Coalesce Discord edits off the SSE reader so slow REST calls never stall token intake."""
+    """Coalesce Discord edits off the SSE reader and preserve a separate status block during long pauses."""
 
     def __init__(self, target_msg, *, started_at: float, status_text: str,
                  interval: float = 1.5, heartbeat_interval: float = 12.0):
@@ -3018,32 +3018,76 @@ class LiveResponseProgress:
         self.latest_text = ""
         self.dirty = False
         self.stopped = False
+        self.final_status = None
+        self.status_message = None
+        self.resumed = False
         self.wake = asyncio.Event()
-        self.last_edit = asyncio.get_running_loop().time()
-        self.last_heartbeat = self.last_edit
+        now = asyncio.get_running_loop().time()
+        self.last_edit = now
+        self.last_delta_at = now
+        self.last_status_at = now
 
     def update(self, text: str) -> None:
         self.latest_text = str(text or "")
         self.dirty = bool(self.latest_text)
+        self.last_delta_at = asyncio.get_running_loop().time()
+        if self.status_message is not None:
+            self.resumed = True
         self.wake.set()
 
-    def stop(self) -> None:
+    def stop(self, final_status: str | None = None) -> None:
+        self.final_status = final_status
         self.stopped = True
         self.wake.set()
 
+    async def _edit_status_block(self, content: str, stage: str) -> None:
+        if self.status_message is None:
+            try:
+                self.status_message = await self.target_msg.channel.send(content)
+            except Exception:
+                logging.warning("[RESPONSES-PROGRESS] failed to create separate status block", exc_info=True)
+        else:
+            await edit_turn_status_message(
+                self.status_message, stage=stage, content=content
+            )
+
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
-        while not self.stopped:
+        while True:
+            if self.stopped:
+                if self.status_message is not None and self.final_status:
+                    await edit_turn_status_message(
+                        self.status_message,
+                        stage="answer_stream_finished",
+                        content=self.final_status,
+                    )
+                return
+
             now = loop.time()
-            deadline = self.last_edit + self.interval if self.dirty else self.last_heartbeat + self.heartbeat_interval
+            if self.dirty:
+                deadline = self.last_edit + self.interval
+            elif self.latest_text:
+                deadline = max(self.last_delta_at, self.last_status_at) + self.heartbeat_interval
+            else:
+                deadline = self.last_status_at + self.heartbeat_interval
+
             try:
                 await asyncio.wait_for(self.wake.wait(), timeout=max(0.05, deadline - now))
             except asyncio.TimeoutError:
                 pass
             self.wake.clear()
             if self.stopped:
-                break
+                continue
+
             now = loop.time()
+            if self.resumed and self.status_message is not None:
+                await self._edit_status_block(
+                    "▶️ *Model melanjutkan stream. Teks sebelumnya tetap tersimpan di blok jawaban.*",
+                    "answer_stream_resumed",
+                )
+                self.resumed = False
+                self.last_status_at = loop.time()
+
             if self.dirty and now - self.last_edit >= self.interval:
                 snapshot = self.latest_text
                 success = await edit_turn_status_message(
@@ -3052,14 +3096,21 @@ class LiveResponseProgress:
                 if success and snapshot == self.latest_text:
                     self.dirty = False
                 self.last_edit = loop.time()
-            elif not self.latest_text and now - self.last_heartbeat >= self.heartbeat_interval:
+            elif self.latest_text and now - max(self.last_delta_at, self.last_status_at) >= self.heartbeat_interval:
+                elapsed = max(0, int(now - self.started_at))
+                await self._edit_status_block(
+                    f"💭 *Menunggu kelanjutan respons dari model...* ({elapsed} dtk)",
+                    "answer_stream_wait_heartbeat",
+                )
+                self.last_status_at = loop.time()
+            elif not self.latest_text and now - self.last_status_at >= self.heartbeat_interval:
                 elapsed = max(0, int(now - self.started_at))
                 await edit_turn_status_message(
                     self.target_msg,
                     stage="answer_stream_heartbeat",
                     content=f"{self.status_text} ({elapsed} dtk)",
                 )
-                self.last_heartbeat = loop.time()
+                self.last_status_at = loop.time()
 
 
 class ClouzerBot(commands.Bot):
