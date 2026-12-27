@@ -1,0 +1,138 @@
+import ast
+import asyncio
+import unittest
+from pathlib import Path
+
+SOURCE = Path(__file__).parents[1] / "revisi_audit_final_main.py"
+SOURCE_TEXT = SOURCE.read_text(encoding="utf-8")
+TREE = ast.parse(SOURCE_TEXT)
+
+
+def load_progress_class(editor):
+    node = next(
+        item for item in TREE.body
+        if isinstance(item, ast.ClassDef) and item.name == "LiveResponseProgress"
+    )
+    module = ast.Module(body=[node], type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {"asyncio": asyncio, "edit_turn_status_message": editor}
+    exec(compile(module, str(SOURCE), "exec"), namespace)
+    return namespace["LiveResponseProgress"]
+
+
+def load_lock_helper(editor):
+    node = next(
+        item for item in TREE.body
+        if isinstance(item, ast.FunctionDef) and item.name == "acquire_lock_with_heartbeat"
+    )
+    module = ast.Module(body=[node], type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {"asyncio": asyncio, "edit_turn_status_message": editor}
+    exec(compile(module, str(SOURCE), "exec"), namespace)
+    return namespace["acquire_lock_with_heartbeat"]
+
+
+class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rapid_deltas_are_coalesced_to_latest_text(self):
+        edits = []
+
+        async def editor(target, *, stage, content):
+            edits.append((stage, content))
+            return True
+
+        progress_type = load_progress_class(editor)
+        loop = asyncio.get_running_loop()
+        progress = progress_type(
+            object(), started_at=loop.time(), status_text="thinking",
+            interval=0.05, heartbeat_interval=1.0,
+        )
+        task = asyncio.create_task(progress.run())
+        progress.update("first")
+        await asyncio.sleep(0.01)
+        progress.update("latest complete prefix")
+        await asyncio.sleep(0.09)
+        progress.stop()
+        await task
+
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[0][0], "answer_stream_delta")
+        self.assertEqual(edits[0][1], "latest complete prefix ▌")
+
+    async def test_quiet_model_emits_heartbeat_without_stream_tokens(self):
+        edits = []
+
+        async def editor(target, *, stage, content):
+            edits.append((stage, content))
+            return True
+
+        progress_type = load_progress_class(editor)
+        loop = asyncio.get_running_loop()
+        progress = progress_type(
+            object(), started_at=loop.time(), status_text="💭 thinking",
+            interval=0.05, heartbeat_interval=0.05,
+        )
+        task = asyncio.create_task(progress.run())
+        await asyncio.sleep(0.09)
+        progress.stop()
+        await task
+
+        self.assertTrue(edits)
+        self.assertEqual(edits[0][0], "answer_stream_heartbeat")
+        self.assertIn("thinking", edits[0][1])
+
+    async def test_queue_lock_wait_emits_progress_without_blocking_acquisition(self):
+        edits = []
+
+        async def editor(target, *, stage, content):
+            edits.append((stage, content))
+            return True
+
+        acquire = load_lock_helper(editor)
+        lock = asyncio.Lock()
+        await lock.acquire()
+        task = asyncio.create_task(
+            acquire(
+                lock, object(), timeout=1.0, stage="ingress_queue_heartbeat",
+                label="waiting", heartbeat_interval=0.02,
+            )
+        )
+        await asyncio.sleep(0.06)
+        lock.release()
+        self.assertTrue(await task)
+        self.assertTrue(edits)
+        self.assertEqual(edits[0][0], "ingress_queue_heartbeat")
+        self.assertIn("waiting", edits[0][1])
+
+    def test_sse_delta_handler_never_awaits_discord_edit(self):
+        start = SOURCE_TEXT.index('elif etype == "response.output_text.delta":')
+        end = SOURCE_TEXT.index('elif etype == "response.output_item.done":', start)
+        delta_handler = SOURCE_TEXT[start:end]
+        self.assertIn("live_progress.update(cleaned_live)", delta_handler)
+        self.assertNotIn("await edit_turn_status_message", delta_handler)
+
+    def test_resume_uses_a_new_control_message_and_preserves_old_blocks(self):
+        start = SOURCE_TEXT.index('async def resume_button(self, interaction: discord.Interaction')
+        end = SOURCE_TEXT.index("\n\nclass AIResponseView", start)
+        resume_handler = SOURCE_TEXT[start:end]
+        self.assertIn("interaction.followup.send(", resume_handler)
+        self.assertIn('await interaction.message.edit(view=None)', resume_handler)
+        self.assertIn("await interaction.channel.send(chunks[index])", resume_handler)
+        self.assertIn('checkpoint["message_id"] = int(resume_status.id)', resume_handler)
+        self.assertNotIn("interaction.message.edit(content=chunks[0]", resume_handler)
+
+    def test_partial_stream_is_split_from_new_resume_control_block(self):
+        self.assertIn("partial_chunks = split_discord_chunks", SOURCE_TEXT)
+        self.assertIn("error_control = await target_channel.send(err_msg)", SOURCE_TEXT)
+        self.assertIn('checkpoint["message_id"] = int(error_control.id)', SOURCE_TEXT)
+        self.assertIn("await bot.ingress_lock(_scope_key, status_message=_ingress_status)", SOURCE_TEXT)
+        self.assertIn('stage="ingress_queue_heartbeat"', SOURCE_TEXT)
+        self.assertIn('stage="conversation_queue_heartbeat"', SOURCE_TEXT)
+
+    def test_resume_checkpoints_each_successful_github_read(self):
+        self.assertIn('checkpoint["extra_input"] = history', SOURCE_TEXT)
+        self.assertIn('checkpoint["github_pending_calls"] = [', SOURCE_TEXT)
+        self.assertIn("await self.bot_instance.save_memory()", SOURCE_TEXT)
+
+
+if __name__ == "__main__":
+    unittest.main()
