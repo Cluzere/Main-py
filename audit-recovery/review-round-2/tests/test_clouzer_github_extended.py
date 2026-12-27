@@ -416,9 +416,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         end = source.index("                unsupported_calls = ", start)
         block = source[start:end]
         self.assertIn("while pending_github_calls", block)
-        self.assertIn("github_round < 64", block)
-        self.assertIn("github_total_calls < 320", block)
-        self.assertIn("github_total_calls < 320", block)
+        self.assertIn("github_round < 16", block)
+        self.assertIn("github_total_calls < 64", block)
         self.assertIn("allow_tools=True", block)
         self.assertIn("additional_tools=turn_plugin_tools", block)
         self.assertIn("extra_input=github_history", block)
