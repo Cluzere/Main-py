@@ -7089,18 +7089,17 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         github_last_error = github_last_error or (
                             "final_synthesis_" + (synthesis_error or "empty")
                         )
-                        if synthesis_error and synthesis_error != "empty":
-                            reply_text = (
-                                "⚠️ Tool GitHub sudah dijalankan, tetapi model gagal menyusun jawaban akhir "
-                                f"({synthesis_error}). Coba **Ulangi**; hasil tidak akan diklaim "
-                                "sebagai rangkuman yang berhasil."
-                            )
-                        else:
-                            reply_text = (
-                                "⚠️ Pembacaan GitHub telah mencapai tahap analisis, tetapi model tidak "
-                                "menghasilkan teks jawaban akhir. Coba **Ulangi**. Tidak ada rangkuman "
-                                "yang akan dikarang dari hasil tool."
-                            )
+                        # A failed final synthesis is a failed turn, not a successful
+                        # three-button answer. Raise into the durable checkpoint handler so
+                        # the already completed GitHub tool outputs are saved and Resume is
+                        # attached to this error message. Resume will synthesize from the
+                        # saved history with GitHub tools disabled, avoiding duplicate reads.
+                        synthesis_reason = str(synthesis_error or "empty final response")
+                        raise ResponsesStreamInterrupted(
+                            "Tool GitHub sudah dijalankan, tetapi model gagal menyusun jawaban akhir "
+                            f"({synthesis_reason}). Hasil tool dipertahankan untuk Resume.",
+                            partial_text="",
+                        )
 
                 if github_read_intent and not github_calls and github_route_failure:
                     reply_text = (
