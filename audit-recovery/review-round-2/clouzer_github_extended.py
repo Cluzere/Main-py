@@ -379,11 +379,31 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                         raise RuntimeError("Redirect attachment menuju host di luar allowlist GitHub.")
                     current_url = next_url
                     continue
-                raw = await response.content.read(limit+1)
-                if len(raw) > limit:
-                    raise RuntimeError("Konten GitHub melewati batas unduhan yang diminta.")
                 if response.status != 200:
                     raise RuntimeError(f"GitHub fetch gagal (HTTP {response.status}; request_id={_github_request_id(response)}).")
+                # github_fetch's max_bytes is a hint, not a reason to abort a valid
+                # read. API trees, diffs, and search pages can exceed the default
+                # estimate. Expand only within a strict 4 MiB ceiling; attachments
+                # continue to honor their explicit caller-supplied limit.
+                effective_limit = limit
+                if name == "github_fetch":
+                    hard_limit = 4 * 1024 * 1024
+                    try:
+                        advertised_size = int(response.headers.get("Content-Length") or 0)
+                    except (TypeError, ValueError):
+                        advertised_size = 0
+                    effective_limit = min(hard_limit, max(limit, advertised_size))
+                    if advertised_size > hard_limit:
+                        raise RuntimeError(
+                            "Respons GitHub lebih besar dari batas aman 4 MiB; gunakan endpoint "
+                            "lebih spesifik atau paginasi agar hasil tidak terpotong."
+                        )
+                raw = await response.content.read(effective_limit+1)
+                if len(raw) > effective_limit:
+                    raise RuntimeError(
+                        f"Konten GitHub melebihi batas aman {effective_limit:,} byte; "
+                        "gunakan endpoint lebih spesifik atau paginasi."
+                    )
                 content_type = str(response.headers.get("Content-Type","application/octet-stream"))[:120]
                 try:
                     decoded = raw.decode("utf-8")
