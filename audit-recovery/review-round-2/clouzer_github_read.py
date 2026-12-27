@@ -33,17 +33,16 @@ async def read_complete_github_file(
         raise ValueError("Repository GitHub tidak valid.")
     if not isinstance(path, str) or not path.strip():
         raise ValueError("Path file GitHub tidak valid.")
-    start_offset = arguments.get("offset", 0)
-    if isinstance(start_offset, bool) or not isinstance(start_offset, int) or start_offset < 0:
-        raise ValueError("Offset awal pembacaan GitHub tidak valid.")
-    if start_offset != 0:
-        raise ValueError("Pembacaan file lengkap harus dimulai dari offset 0; pagination dikelola internal.")
+    # This helper always reads the COMPLETE file. Ignore any model-supplied
+    # offset so a valid segment hint cannot accidentally turn into a failed
+    # full-read orchestration or make the bot claim that earlier bytes were read.
+    start_offset = 0
 
     ref = arguments.get("ref")
     requested_chunk_chars = arguments.get("max_chars", CHUNK_CHARS)
-    if (isinstance(requested_chunk_chars, bool) or not isinstance(requested_chunk_chars, int)
-            or not 1000 <= requested_chunk_chars <= 300000):
-        raise ValueError("Ukuran potongan GitHub harus 1.000–300.000 karakter.")
+    if isinstance(requested_chunk_chars, bool) or not isinstance(requested_chunk_chars, int):
+        requested_chunk_chars = CHUNK_CHARS
+    requested_chunk_chars = max(1000, min(requested_chunk_chars, 300000))
     chunk_chars = max(MIN_CHUNK_CHARS, min(requested_chunk_chars, CHUNK_CHARS))
     offset = start_offset
     chunks: list[str] = []
