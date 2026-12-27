@@ -96,6 +96,11 @@ async def read_complete_github_file(
             raise RuntimeError("Ukuran total file dari GitHub tidak valid.")
         if not isinstance(sha, str) or not sha:
             raise RuntimeError("GitHub tidak mengembalikan blob SHA untuk verifikasi konsistensi.")
+        # Check the per-turn allowance before the larger absolute file ceiling.
+        # This makes every over-budget file a controlled deferral, even if it also
+        # exceeds MAX_READ_CHARS, instead of a fatal orchestration exception.
+        if max_total_chars is not None and total_chars > max_total_chars:
+            raise GitHubReadContextBudgetExceeded(total_chars, max_total_chars)
         if total_chars > MAX_READ_CHARS:
             raise RuntimeError(
                 f"File berisi {total_chars:,} karakter, melewati batas analisis aman {MAX_READ_CHARS:,}. "
@@ -105,10 +110,6 @@ async def read_complete_github_file(
             expected_sha = sha
             expected_total = total_chars
             first_result = dict(result)
-            # total_chars is known from the first bounded chunk. Reject oversized
-            # files before downloading the remaining chunks into RAM/context.
-            if max_total_chars is not None and total_chars > max_total_chars:
-                raise GitHubReadContextBudgetExceeded(total_chars, max_total_chars)
         elif sha != expected_sha or total_chars != expected_total:
             raise RuntimeError("File GitHub berubah saat sedang dibaca; hasil parsial tidak akan dianggap lengkap.")
         if len(content) == 0 and not complete:
