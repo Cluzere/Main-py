@@ -2009,7 +2009,7 @@ def normalize_pending_resume_turn(raw: object) -> dict | None:
         "final_text": clean(str(raw.get("final_text") or ""))[:200000],
         "resume_kind": "github_read" if raw.get("resume_kind") == "github_read" else "generation",
         "github_pending_calls": clean(raw.get("github_pending_calls") if isinstance(raw.get("github_pending_calls"), list) else [])[:64],
-        "delivery_offset": max(0, min(100, int(raw.get("delivery_offset") or 0))),
+        "delivery_offset": max(0, min(1000, int(raw.get("delivery_offset") or 0))),
         "created_at": float(raw.get("created_at") or time.time()),
         "updated_at": float(raw.get("updated_at") or time.time()),
     }
@@ -2040,20 +2040,42 @@ class AIResumeView(discord.ui.View):
         if checkpoint.get("owner_id") != interaction.user.id:
             await reply_ephemeral(interaction, "Tombol ini hanya bisa digunakan pemilik permintaan.")
             return
-        mid = interaction.message.id
-        if mid in self.bot_instance.view_busy:
+        original_control_id = interaction.message.id
+        if original_control_id in self.bot_instance.view_busy:
             await reply_ephemeral(interaction, "Permintaan sedang dilanjutkan.")
             return
         allowed, wait = self.bot_instance.rate_limiter.acquire("regen", interaction.user.id)
         if not allowed:
             await reply_ephemeral(interaction, rate_limit_text(wait))
             return
-        self.bot_instance.view_busy.add(mid)
+
+        self.bot_instance.view_busy.add(original_control_id)
+        resume_status = None
         try:
-            await interaction.response.edit_message(content="⏯️ Melanjutkan dari checkpoint terakhir...", view=None)
-            async with self.bot_instance.guild_lock(scope):
+            # Never overwrite the failed response/partial stream. Create a fresh
+            # continuation block and move the durable checkpoint to that message.
+            await interaction.response.defer()
+            resume_status = await interaction.followup.send(
+                "⏯️ Melanjutkan dari checkpoint terakhir...", wait=True
+            )
+            checkpoint["message_id"] = int(resume_status.id)
+            state["pending_resume_turn"] = checkpoint
+            await self.bot_instance.save_memory()
+            try:
+                await interaction.message.edit(view=None)
+            except Exception:
+                logging.warning("[RESUME] old control button could not be cleared message_id=%s", original_control_id, exc_info=True)
+
+            async with self.bot_instance.guild_lock(scope, status_message=resume_status) as queue_acquired:
+                if not queue_acquired:
+                    await resume_status.edit(
+                        content="⚠️ Antrean percakapan sedang penuh. Checkpoint tetap tersimpan; tekan Resume lagi setelah antrean longgar.",
+                        view=AIResumeView(self.bot_instance),
+                    )
+                    return
+
                 checkpoint = normalize_pending_resume_turn(state.get("pending_resume_turn"))
-                if not checkpoint or checkpoint.get("message_id") != mid:
+                if not checkpoint or checkpoint.get("message_id") != resume_status.id:
                     raise RuntimeError("Checkpoint tidak tersedia.")
                 if not checkpoint.get("final_text"):
                     messages = copy.deepcopy(checkpoint["messages"])
@@ -2061,9 +2083,9 @@ class AIResumeView(discord.ui.View):
                     if checkpoint.get("resume_kind") == "github_read":
                         owner_id = int(checkpoint["owner_id"])
                         history = copy.deepcopy(checkpoint.get("extra_input") or [])
-                        pending_calls = checkpoint.get("github_pending_calls") or []
-                        # Completed tool outputs are already durable. Do not require a live
-                        # GitHub connection or re-run anything when there is nothing pending.
+                        pending_calls = list(checkpoint.get("github_pending_calls") or [])
+                        # Completed outputs are checkpointed after EACH successful call.
+                        # A later failure therefore cannot cause successful reads to run twice.
                         recovery_tools = []
                         if pending_calls:
                             if not await github_is_connected(owner_id) or not await is_plugin_enabled(owner_id, "github"):
@@ -2106,6 +2128,13 @@ class AIResumeView(discord.ui.View):
                                     "output": json.dumps({"success": True, "data": tool_result}, ensure_ascii=False)[:500000 if tool_name == "github_read_file" else 30000],
                                 },
                             ])
+                            checkpoint["extra_input"] = history
+                            checkpoint["github_pending_calls"] = [
+                                item for item in pending_calls
+                                if not isinstance(item, dict) or str(item.get("call_id") or "") != call_id
+                            ]
+                            state["pending_resume_turn"] = checkpoint
+                            await self.bot_instance.save_memory()
                         checkpoint["extra_input"] = history
                         checkpoint["github_pending_calls"] = []
                         state["pending_resume_turn"] = checkpoint
@@ -2113,7 +2142,7 @@ class AIResumeView(discord.ui.View):
                         synthesis_text, _ignored_calls, synthesis_error = await synthesize_github_final_response(
                             self.bot_instance.run_responses_ai,
                             messages,
-                            interaction.message,
+                            resume_status,
                             checkpoint.get("mode", "fast"),
                             history,
                         )
@@ -2125,7 +2154,7 @@ class AIResumeView(discord.ui.View):
                             messages.append({"role": "assistant", "content": partial})
                         messages.append({"role": "user", "content": "Lanjutkan jawaban asli dari konteks dan hasil tool yang sudah tersedia. Jangan ulangi operasi yang sudah sukses dan jangan mengulang bagian yang sudah ada pada pesan assistant sebelumnya. Susun jawaban akhir."})
                         text, _ = await self.bot_instance.run_responses_ai(
-                            messages, interaction.message, checkpoint.get("mode", "fast"),
+                            messages, resume_status, checkpoint.get("mode", "fast"),
                             allow_tools=False, allow_image_tool=False,
                             extra_input=copy.deepcopy(checkpoint.get("extra_input") or []),
                         )
@@ -2135,19 +2164,17 @@ class AIResumeView(discord.ui.View):
                     checkpoint["delivery_offset"] = 0
                     state["pending_resume_turn"] = checkpoint
                     await self.bot_instance.save_memory()
+
                 chunks = split_discord_chunks(checkpoint["final_text"], limit=DISCORD_MSG_CHUNK_LIMIT)
                 offset = int(checkpoint.get("delivery_offset", 0))
-                if offset == 0 and chunks:
-                    await interaction.message.edit(content=chunks[0], view=None)
-                    offset = 1
-                    checkpoint["delivery_offset"] = offset
-                    state["pending_resume_turn"] = checkpoint
-                    await self.bot_instance.save_memory()
+                # Keep the continuation/status block separate; all answer chunks are new
+                # messages so an interrupted delivery never overwrites an earlier block.
                 for index in range(offset, len(chunks)):
                     await interaction.channel.send(chunks[index])
                     checkpoint["delivery_offset"] = index + 1
                     state["pending_resume_turn"] = checkpoint
                     await self.bot_instance.save_memory()
+
                 history = state.get("messages", [])
                 if history and history[-1].get("role") == "assistant" and str(history[-1].get("content", "")).startswith("⚠️"):
                     history[-1] = {"role": "assistant", "content": checkpoint["final_text"]}
@@ -2156,17 +2183,25 @@ class AIResumeView(discord.ui.View):
                 state["messages"] = history[-MAX_RECENT_MESSAGES:]
                 state.pop("pending_resume_turn", None)
                 await self.bot_instance.save_memory()
+                await resume_status.edit(content="✅ Resume selesai. Jawaban dilanjutkan pada blok pesan di atas.", view=None)
         except Exception as exc:
-            logging.exception("[RESUME] failed message_id=%s", mid)
+            logging.exception("[RESUME] failed message_id=%s", original_control_id)
             try:
+                checkpoint["message_id"] = int(resume_status.id) if resume_status is not None else original_control_id
                 state["pending_resume_turn"] = checkpoint
                 await self.bot_instance.save_memory()
-                await interaction.message.edit(content=("⚠️ Resume gagal: " + safe_exc_text(exc) + "\nCheckpoint tetap disimpan. Tekan Resume untuk mencoba lagi.")[:1900], view=AIResumeView(self.bot_instance))
+                error_message = (
+                    "⚠️ Resume gagal: " + safe_exc_text(exc)
+                    + "\nCheckpoint tetap tersimpan. Tekan Resume untuk mencoba lagi."
+                )[:1900]
+                if resume_status is not None:
+                    await resume_status.edit(content=error_message, view=AIResumeView(self.bot_instance))
+                else:
+                    await interaction.message.edit(content=error_message, view=AIResumeView(self.bot_instance))
             except Exception:
                 logging.exception("[RESUME] checkpoint recovery failed")
         finally:
-            self.bot_instance.view_busy.discard(mid)
-
+            self.bot_instance.view_busy.discard(original_control_id)
 
 class AIResponseView(discord.ui.View):
     """View PERSISTEN & stateless untuk tombol di bawah jawaban AI.
