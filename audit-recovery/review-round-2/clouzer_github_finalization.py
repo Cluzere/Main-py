@@ -24,10 +24,14 @@ def build_github_fallback(github_history: list[dict[str, Any]]) -> str:
         elif item.get("type") == "function_call_output":
             call_id = str(item.get("call_id") or "")
             raw = item.get("output", "")
+            if raw is None or raw == "":
+                continue
             try:
                 parsed = json.loads(raw) if isinstance(raw, str) else raw
             except (TypeError, ValueError):
                 parsed = raw
+            if parsed is None or parsed == "":
+                continue
             outputs.append((names_by_call_id.get(call_id, "GitHub tool"), parsed))
 
     if not outputs:
