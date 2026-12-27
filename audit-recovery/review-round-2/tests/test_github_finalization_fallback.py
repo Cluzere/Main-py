@@ -1,6 +1,12 @@
+import importlib.util
 import unittest
+from pathlib import Path
 
-from audit_recovery.review_round_2.clouzer_github_finalization import build_github_fallback
+MODULE_PATH = Path("audit-recovery/review-round-2/clouzer_github_finalization.py")
+SPEC = importlib.util.spec_from_file_location("clouzer_github_finalization", MODULE_PATH)
+MODULE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(MODULE)
+build_github_fallback = MODULE.build_github_fallback
 
 
 class GitHubFinalizationFallbackTests(unittest.TestCase):
