@@ -713,7 +713,7 @@ class ArchiveReaderTests(unittest.TestCase):
                 return f"dm_{user_id}_ch_{channel_id}"
 
             @module.asynccontextmanager
-            async def ingress_lock(self, key):
+            async def ingress_lock(self, key, status_message=None):
                 yield True, None
 
             async def encode_attachment(self, attachment):
@@ -774,7 +774,7 @@ class ArchiveReaderTests(unittest.TestCase):
                 return f"dm_{user_id}_ch_{channel_id}"
 
             @module.asynccontextmanager
-            async def ingress_lock(self, key):
+            async def ingress_lock(self, key, status_message=None):
                 yield True, None
 
             async def encode_attachment(self, attachment):
@@ -946,7 +946,7 @@ class ArchiveReaderTests(unittest.TestCase):
                 return f"dm_{user_id}_ch_{channel_id}"
 
             @module.asynccontextmanager
-            async def ingress_lock(self, key):
+            async def ingress_lock(self, key, status_message=None):
                 yield True, None
 
             async def encode_attachment(self, attachment):
@@ -1330,7 +1330,7 @@ class ArchiveReaderTests(unittest.TestCase):
                 return f"dm_{user_id}_ch_{channel_id}"
 
             @module.asynccontextmanager
-            async def ingress_lock(self, key):
+            async def ingress_lock(self, key, status_message=None):
                 yield True, None
 
             async def encode_attachment(self, attachment):
