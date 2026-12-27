@@ -2098,7 +2098,7 @@ class AIResumeView(discord.ui.View):
                             "github_list_repositories", "github_get_repository_tree",
                             "github_list_directory", "github_read_file", "github_read_file_segment",
                         }
-                        for pending_call in pending_calls:
+                        for pending_index, pending_call in enumerate(pending_calls, 1):
                             if not isinstance(pending_call, dict):
                                 continue
                             tool_name = str(pending_call.get("name") or "")
@@ -2111,10 +2111,31 @@ class AIResumeView(discord.ui.View):
                                 raise RuntimeError("Argumen tool GitHub pada checkpoint tidak valid.")
                             if not isinstance(tool_args, dict):
                                 raise RuntimeError("Argumen tool GitHub pada checkpoint harus berupa objek.")
+                            await edit_turn_status_message(
+                                resume_status,
+                                stage="github_resume_tool",
+                                content=github_tool_progress_text(
+                                    tool_name, tool_args, pending_index, len(pending_calls)
+                                ),
+                            )
                             if tool_name == "github_read_file":
+                                async def _resume_github_read_progress(progress):
+                                    total = max(1, int(progress.get("total_chars") or 1))
+                                    done = min(total, int(progress.get("read_chars") or 0))
+                                    percent = min(100, int(done * 100 / total))
+                                    await edit_turn_status_message(
+                                        resume_status,
+                                        stage="github_resume_read_chunk",
+                                        content=(
+                                            "◉ **GitHub** · *Melanjutkan pembacaan "
+                                            + str(progress.get("path") or tool_args.get("path") or "file")
+                                            + " — " + str(percent) + "% selesai*"
+                                        ),
+                                    )
                                 tool_result = await read_complete_github_file(
                                     execute_github_tool, owner_id, tool_args,
                                     self.bot_instance.http_session,
+                                    progress_callback=_resume_github_read_progress,
                                 )
                             else:
                                 tool_result = await execute_github_tool(
