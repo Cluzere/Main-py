@@ -9,9 +9,11 @@ def is_lightweight_file_format(format_name: str | None) -> bool:
 
 
 _GITHUB_PROGRESS_LABELS = {
+    "github_list_repositories": "Memeriksa repository GitHub",
     "github_get_repository_tree": "Membaca struktur repository",
     "github_list_directory": "Membuka direktori repository",
     "github_read_file": "Membaca file di GitHub",
+    "github_read_file_segment": "Membaca rentang file di GitHub",
     "github_search_code": "Mencari kode di GitHub",
     "github_search_branches": "Memeriksa branch GitHub",
     "github_search_commits": "Memeriksa riwayat commit GitHub",
