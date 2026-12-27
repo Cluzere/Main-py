@@ -4,8 +4,12 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable
 
 
-CHUNK_CHARS = 300_000
+CHUNK_CHARS = 32_000
+MIN_CHUNK_CHARS = 8_000
 MAX_CHUNKS = 128
+# Full UTF-8 text is read in verified chunks. The orchestration layer separately
+# enforces a lower, model-context-aware budget before forwarding it to Responses.
+MAX_READ_CHARS = 1_500_000
 
 
 async def read_complete_github_file(
@@ -36,19 +40,25 @@ async def read_complete_github_file(
         raise ValueError("Pembacaan file lengkap harus dimulai dari offset 0; pagination dikelola internal.")
 
     ref = arguments.get("ref")
+    requested_chunk_chars = arguments.get("max_chars", CHUNK_CHARS)
+    if (isinstance(requested_chunk_chars, bool) or not isinstance(requested_chunk_chars, int)
+            or not 1000 <= requested_chunk_chars <= 300000):
+        raise ValueError("Ukuran potongan GitHub harus 1.000–300.000 karakter.")
+    chunk_chars = max(MIN_CHUNK_CHARS, min(requested_chunk_chars, CHUNK_CHARS))
     offset = start_offset
     chunks: list[str] = []
     expected_sha: str | None = None
     expected_total: int | None = None
     first_result: dict[str, Any] | None = None
     chunk_count = 0
+    read_chars = 0
 
     while chunk_count < MAX_CHUNKS:
         request = {
             "repository": repository,
             "path": path,
             "offset": offset,
-            "max_chars": CHUNK_CHARS,
+            "max_chars": chunk_chars,
         }
         if ref is not None:
             request["ref"] = ref
@@ -69,6 +79,11 @@ async def read_complete_github_file(
             raise RuntimeError("Ukuran total file dari GitHub tidak valid.")
         if not isinstance(sha, str) or not sha:
             raise RuntimeError("GitHub tidak mengembalikan blob SHA untuk verifikasi konsistensi.")
+        if total_chars > MAX_READ_CHARS:
+            raise RuntimeError(
+                f"File berisi {total_chars:,} karakter, melewati batas analisis aman {MAX_READ_CHARS:,}. "
+                "Tidak akan dipotong atau ditandai complete; gunakan github_read_file_segment untuk membaca rentang terpilih secara berurutan."
+            )
         if expected_sha is None:
             expected_sha = sha
             expected_total = total_chars
@@ -77,9 +92,11 @@ async def read_complete_github_file(
             raise RuntimeError("File GitHub berubah saat sedang dibaca; hasil parsial tidak akan dianggap lengkap.")
         if len(content) == 0 and not complete:
             raise RuntimeError("GitHub mengembalikan potongan kosong sebelum akhir file.")
+        if len(content) > chunk_chars:
+            raise RuntimeError("Ukuran potongan GitHub melebihi batas chunk yang diminta.")
         chunks.append(content)
         chunk_count += 1
-        read_chars = sum(len(part) for part in chunks)
+        read_chars += len(content)
         if progress_callback is not None:
             await progress_callback({
                 "repository": repository,
@@ -89,6 +106,9 @@ async def read_complete_github_file(
                 "total_chars": total_chars,
                 "complete": complete is True,
             })
+        truncated = result.get("truncated")
+        if not isinstance(truncated, bool) or truncated is complete:
+            raise RuntimeError("Flag truncated tidak konsisten dengan complete dari GitHub.")
         if complete is True:
             if next_offset is not None:
                 raise RuntimeError("GitHub menandai file selesai tetapi masih mengirim next_offset.")
@@ -126,6 +146,7 @@ GITHUB_READ_RECOVERY_TOOLS = frozenset({
     "github_get_repository_tree",
     "github_list_directory",
     "github_read_file",
+    "github_read_file_segment",
 })
 
 

@@ -4,6 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
+from clouzer_activity import activity_tool_definition, normalize_activity_message
 from clouzer_file_creation import create_document_file
 
 
@@ -40,8 +41,38 @@ class FileGenerationProgressTests(unittest.TestCase):
         )
         self.assertIn("Membaca struktur repository", label)
         self.assertIn("Cluzere/Main-py", label)
-        self.assertIn("(2/3)", label)
+        self.assertIn("GitHub", label)
+        self.assertNotIn("🐙", label)
+        self.assertNotIn("(2/3)", label)
 
+
+
+    def test_activity_status_uses_service_specific_identity(self):
+        github = normalize_activity_message(
+            "Sedang membandingkan hasil CI dengan perubahan workflow.",
+            "github",
+        )
+        box = normalize_activity_message(
+            "Sedang memeriksa isi dokumen yang tersimpan.",
+            "box",
+        )
+        self.assertIn("GitHub", github)
+        self.assertTrue(github.startswith("◉"))
+        self.assertIn("Box", box)
+        self.assertTrue(box.startswith("▣"))
+
+    def test_activity_status_can_infer_github_service(self):
+        label = normalize_activity_message(
+            "Sedang menelusuri regex pada repository untuk mencari penyebab error."
+        )
+        self.assertIn("GitHub", label)
+        self.assertTrue(label.startswith("◉"))
+
+    def test_activity_tool_exposes_service_selection(self):
+        definition = activity_tool_definition()
+        self.assertIn("service", definition["parameters"]["properties"])
+        self.assertIn("github", definition["parameters"]["properties"]["service"]["enum"])
+        self.assertIn("box", definition["parameters"]["properties"]["service"]["enum"])
 
     def test_txt_is_scheduled_as_lightweight_but_pdf_is_not(self):
         self.assertTrue(is_lightweight_file_format("txt"))

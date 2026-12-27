@@ -15,6 +15,7 @@ import re
 import tempfile
 import time
 from pathlib import Path
+from collections import OrderedDict
 from typing import Any
 from urllib.parse import quote
 
@@ -30,7 +31,52 @@ STORE_LOCK = asyncio.Lock()
 _TOKEN_CACHE: dict[str, tuple[str, float]] = {}
 _REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 MAX_FILE_BYTES = 20 * 1024 * 1024
+
 MAX_RESPONSE_BYTES = 1024 * 1024
+# Cache a decoded blob during multi-chunk reads so pagination does not download
+# the same GitHub Contents/Blob response repeatedly. Keys include Discord user
+# identity to prevent cross-account content reuse.
+_GITHUB_FILE_CACHE: OrderedDict[tuple[str, str, str, str], tuple[float, str, str, int, int]] = OrderedDict()
+_GITHUB_FILE_CACHE_BYTES = 0
+_GITHUB_FILE_CACHE_LIMIT = 24 * 1024 * 1024
+_GITHUB_FILE_CACHE_TTL = 90.0
+
+
+def _github_file_cache_get(key):
+    global _GITHUB_FILE_CACHE_BYTES
+    entry = _GITHUB_FILE_CACHE.get(key)
+    if entry is None:
+        return None
+    expires_at, decoded, sha, size_bytes, weight = entry
+    if expires_at <= time.monotonic():
+        _GITHUB_FILE_CACHE.pop(key, None)
+        _GITHUB_FILE_CACHE_BYTES = max(0, _GITHUB_FILE_CACHE_BYTES - weight)
+        return None
+    _GITHUB_FILE_CACHE.move_to_end(key)
+    return decoded, sha, size_bytes
+
+
+def _github_file_cache_set(key, decoded, sha, size_bytes):
+    global _GITHUB_FILE_CACHE_BYTES
+    weight = len(decoded.encode("utf-8"))
+    if weight <= 0 or weight > _GITHUB_FILE_CACHE_LIMIT:
+        return
+    old = _GITHUB_FILE_CACHE.pop(key, None)
+    if old is not None:
+        _GITHUB_FILE_CACHE_BYTES = max(0, _GITHUB_FILE_CACHE_BYTES - old[4])
+    while _GITHUB_FILE_CACHE and _GITHUB_FILE_CACHE_BYTES + weight > _GITHUB_FILE_CACHE_LIMIT:
+        _, evicted = _GITHUB_FILE_CACHE.popitem(last=False)
+        _GITHUB_FILE_CACHE_BYTES = max(0, _GITHUB_FILE_CACHE_BYTES - evicted[4])
+    _GITHUB_FILE_CACHE[key] = (
+        time.monotonic() + _GITHUB_FILE_CACHE_TTL, decoded, sha, size_bytes, weight
+    )
+    _GITHUB_FILE_CACHE_BYTES += weight
+
+
+def _github_file_cache_clear():
+    global _GITHUB_FILE_CACHE_BYTES
+    _GITHUB_FILE_CACHE.clear()
+    _GITHUB_FILE_CACHE_BYTES = 0
 
 
 def _env(name: str) -> str:
@@ -525,9 +571,17 @@ def _base_github_tools() -> list[dict[str, Any]]:
     def text_arg(description: str, maximum: int = 500) -> dict[str, Any]:
         return {"type": "string", "minLength": 1, "maxLength": maximum, "description": description}
     return [
+        {"type": "function", "name": "github_get_user_login",
+         "description": "Return the GitHub account login bound to this Discord user's GitHub App installation.",
+         "parameters": {"type": "object", "properties": {}, "required": []}},
         {"type": "function", "name": "github_list_repositories",
          "description": "List repository yang dipilih untuk instalasi GitHub App Clouzer.",
-         "parameters": {"type": "object", "properties": {"page": {"type": "integer", "minimum": 1, "maximum": 10}}, "required": []}},
+         "parameters": {"type": "object", "properties": {
+             "page": {"type": "integer", "minimum": 1},
+             "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
+             "page_offset": {"type": "integer", "minimum": 0},
+             "owner": text_arg("Filter repository by owner login.", 100)
+         }, "required": []}},
         {"type": "function", "name": "github_get_repository",
          "description": "Baca metadata repository yang diizinkan.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201)}, "required": ["repository"]}},
@@ -537,6 +591,9 @@ def _base_github_tools() -> list[dict[str, Any]]:
         {"type": "function", "name": "github_read_file",
          "description": "Baca isi file GitHub. Orkestrator Clouzer akan mengambil semua potongan secara otomatis, mengikuti next_offset secara internal, lalu memverifikasi offset, blob SHA, total karakter, dan complete=true sebelum hasil dianggap lengkap. Jangan mengarang status selesai dari metadata. Mengembalikan blob SHA untuk update yang aman.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100), "offset": {"type": "integer", "minimum": 0, "maximum": 20971520}, "max_chars": {"type": "integer", "minimum": 1000, "maximum": 300000}}, "required": ["repository", "path"]}},
+        {"type": "function", "name": "github_read_file_segment",
+         "description": "Baca satu rentang file GitHub berdasarkan offset untuk file yang terlalu besar untuk dimasukkan utuh ke konteks. Ini hanya satu segmen, bukan bukti seluruh file sudah terbaca. Gunakan offset dan next_offset berurutan; jangan klaim complete untuk seluruh file.",
+         "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "path": text_arg("Path file.", 500), "ref": text_arg("Branch, tag, atau commit.", 100), "offset": {"type": "integer", "minimum": 0, "maximum": 20971520}, "max_chars": {"type": "integer", "minimum": 1000, "maximum": 25000}}, "required": ["repository", "path", "offset"]}},
         {"type": "function", "name": "github_create_branch",
          "description": "Buat branch kerja dari base_branch. Jangan menulis langsung ke branch produksi.",
          "parameters": {"type": "object", "properties": {"repository": text_arg("Format owner/repository.", 201), "branch": text_arg("Nama branch baru.", 200), "base_branch": text_arg("Branch sumber.", 100)}, "required": ["repository", "branch", "base_branch"]}},
@@ -558,11 +615,32 @@ async def execute_github_tool(
     discord_user_id: int, tool_name: str, arguments: dict[str, Any], session: aiohttp.ClientSession
 ) -> dict[str, Any]:
     from clouzer_github_extended import is_extended_github_tool, execute_extended_github_tool
+    if tool_name == "github_read_file_segment":
+        if not isinstance(arguments, dict):
+            raise ValueError("Argumen segmen GitHub harus berupa objek.")
+        segment_args = dict(arguments)
+        max_chars = segment_args.get("max_chars", 25000)
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 1000 <= max_chars <= 25000:
+            raise ValueError("Ukuran segmen GitHub harus 1.000–25.000 karakter.")
+        result = await execute_github_tool(
+            discord_user_id, "github_read_file", segment_args, session
+        )
+        if not isinstance(result, dict):
+            raise RuntimeError("GitHub tidak mengembalikan segmen file yang valid.")
+        result["segment_only"] = True
+        return result
+    if tool_name == "github_get_user_login":
+        info = await github_installation_info(discord_user_id)
+        if not info or not info.get("account_login"):
+            raise RuntimeError("GitHub belum terhubung untuk akun Discord ini.")
+        return {"login": str(info["account_login"]), "account_type": info.get("account_type"),
+                "account_id": info.get("account_id")}
     if is_extended_github_tool(tool_name):
         return await execute_extended_github_tool(discord_user_id, tool_name, arguments, session)
     read_args = {
-        "github_list_repositories": {"page"}, "github_get_repository": {"repository"},
+        "github_list_repositories": {"page","page_size","page_offset","owner"}, "github_get_repository": {"repository"},
         "github_list_branches": {"repository"}, "github_read_file": {"repository", "path", "ref", "offset", "max_chars"},
+        "github_read_file_segment": {"repository", "path", "ref", "offset", "max_chars"},
     }
     write_args = {
         "github_create_branch": {"repository", "branch", "base_branch"},
@@ -618,10 +696,21 @@ async def execute_github_tool(
     base = None if tool_name == "github_list_repositories" else repo_base(arguments.get("repository"))
     method, url, payload = "GET", "", None
     if tool_name == "github_list_repositories":
-        page = arguments.get("page", 1)
-        if isinstance(page, bool) or not isinstance(page, int):
-            raise ValueError("Nomor halaman repository harus integer.")
-        url = f"{API}/installation/repositories?per_page=100&page={max(1, min(page, 10))}"
+        page_size = arguments.get("page_size", 100)
+        page_offset = arguments.get("page_offset")
+        if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 100:
+            raise ValueError("page_size harus integer 1–100.")
+        if page_offset is not None:
+            if isinstance(page_offset, bool) or not isinstance(page_offset, int) or page_offset < 0:
+                raise ValueError("page_offset harus integer non-negatif.")
+            page = page_offset // page_size + 1
+            trim = page_offset % page_size
+        else:
+            page = arguments.get("page", 1)
+            trim = 0
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            raise ValueError("Nomor halaman repository harus integer positif.")
+        url = f"{API}/installation/repositories?per_page={page_size}&page={page}"
     elif tool_name == "github_get_repository":
         url = base
     elif tool_name == "github_list_branches":
@@ -631,6 +720,19 @@ async def execute_github_tool(
         ref = arguments.get("ref", "")
         if not isinstance(ref, str) or len(ref) > 100 or any(ord(ch) < 32 for ch in ref):
             raise ValueError("Ref Git tidak valid.")
+        offset = arguments.get("offset", 0)
+        max_chars = arguments.get("max_chars", 12000)
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("Offset pembacaan file tidak valid.")
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 1000 <= max_chars <= 300000:
+            raise ValueError("Ukuran potongan file harus 1.000–300.000 karakter.")
+        cache_key = (
+            str(int(discord_user_id)), str(arguments["repository"]).casefold(),
+            path, ref.strip(),
+        )
+        # Revalidate the current GitHub blob SHA on every chunk request before
+        # serving cached bytes; branch names can move between separate reads.
+        cached = _github_file_cache_get(cache_key)
         url = base + "/contents/" + quote(path, safe="/")
         if ref.strip():
             url += "?ref=" + quote(ref.strip(), safe="")
@@ -734,6 +836,21 @@ async def execute_github_tool(
     if tool_name == "github_read_file":
         if not isinstance(data, dict) or data.get("type") != "file":
             raise RuntimeError("Path tidak menunjuk ke file biasa.")
+        if cached is not None and data.get("sha") == cached[1]:
+            cached_decoded, cached_sha, cached_size = cached
+            if offset > len(cached_decoded):
+                raise ValueError("Offset pembacaan file melampaui ukuran file.")
+            end_offset = min(len(cached_decoded), offset + max_chars)
+            return {
+                "repository": arguments["repository"], "path": path,
+                "content": cached_decoded[offset:end_offset], "sha": cached_sha,
+                "size_bytes": cached_size, "total_chars": len(cached_decoded),
+                "offset": offset,
+                "next_offset": end_offset if end_offset < len(cached_decoded) else None,
+                "complete": end_offset >= len(cached_decoded),
+                "truncated": end_offset < len(cached_decoded),
+                "cache_hit": True,
+            }
         blob_data = data
         if data.get("encoding") != "base64" or not data.get("content"):
             blob_sha = data.get("sha")
@@ -755,23 +872,31 @@ async def execute_github_tool(
             raise RuntimeError("Konten file GitHub tidak valid.") from exc
         if len(content) > MAX_FILE_BYTES:
             raise RuntimeError("File melampaui kapasitas pembacaan 20 MB.")
-        decoded = content.decode("utf-8", errors="replace")
-        offset = arguments.get("offset", 0)
-        max_chars = arguments.get("max_chars", 12000)
-        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset > len(decoded):
-            raise ValueError("Offset pembacaan file tidak valid.")
-        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 1000 <= max_chars <= 300000:
-            raise ValueError("Ukuran potongan file harus 1.000–300.000 karakter.")
+        try:
+            decoded = content.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise RuntimeError("File GitHub bukan teks UTF-8 yang valid; konten tidak akan diganti karakter pengganti.") from exc
+        if offset > len(decoded):
+            raise ValueError("Offset pembacaan file melampaui ukuran file.")
+        _github_file_cache_set(cache_key, decoded, str(data.get("sha") or ""), len(content))
         end_offset = min(len(decoded), offset + max_chars)
-        return {"repository": arguments["repository"], "path": arguments["path"],
+        return {"repository": arguments["repository"], "path": path,
                 "content": decoded[offset:end_offset], "sha": data.get("sha"),
                 "size_bytes": len(content), "total_chars": len(decoded),
                 "offset": offset, "next_offset": end_offset if end_offset < len(decoded) else None,
-                "complete": end_offset >= len(decoded), "truncated": end_offset < len(decoded)}
+                "complete": end_offset >= len(decoded), "truncated": end_offset < len(decoded),
+                "cache_hit": False}
     if tool_name == "github_list_repositories":
         items = data.get("repositories", []) if isinstance(data, dict) else []
-        return {"repositories": [{"full_name": x.get("full_name"), "private": x.get("private"),
-                                  "default_branch": x.get("default_branch")} for x in items[:100] if isinstance(x, dict)]}
+        items = items[trim:]
+        owner_filter = str(arguments.get("owner") or "").casefold()
+        if owner_filter:
+            items = [item for item in items if str((item.get("owner") or {}).get("login") or "").casefold() == owner_filter]
+        return {"repositories": [{"full_name": item.get("full_name"), "private": item.get("private"),
+                                  "default_branch": item.get("default_branch"), "description": item.get("description"),
+                                  "owner": (item.get("owner") or {}).get("login")} for item in items[:page_size] if isinstance(item, dict)],
+                "page": page, "page_size": page_size, "total_count": data.get("total_count") if isinstance(data, dict) else None,
+                "has_more": len(items) >= page_size}
     if tool_name == "github_list_branches":
         return {"branches": [{"name": x.get("name"), "protected": x.get("protected")}
                              for x in data[:100] if isinstance(x, dict)]}

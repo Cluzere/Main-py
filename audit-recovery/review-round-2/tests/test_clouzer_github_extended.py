@@ -388,7 +388,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
     def test_runtime_keeps_github_tools_enabled_for_multi_step_continuation(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
-        start = source.index("                if github_calls:")
+        routing_anchor = source.index("STATUS INTEGRASI GITHUB")
+        start = source.index("                if github_calls:", routing_anchor)
         end = source.index("                unsupported_calls = ", start)
         block = source[start:end]
         self.assertIn("while pending_github_calls", block)
@@ -447,6 +448,13 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('result.get("complete") is True', source)
 
 
+    def test_runtime_supports_segment_reads_after_full_read_budget(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        self.assertIn('"github_read_file_segment"', source)
+        self.assertIn("github_read_context_chars += read_content_chars", source)
+        self.assertIn("jika file melewati batas baca utuh, gunakan github_read_file_segment", source)
+
     def test_responses_impl_accepts_plugin_tools_only_forwarded_by_wrapper(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = source_path.read_text(encoding="utf-8")
@@ -483,6 +491,13 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("max_chars", props)
         self.assertEqual(props["max_chars"]["maximum"], 300000)
         self.assertIn("next_offset", tool["description"])
+
+    async def test_segment_tool_schema_is_explicitly_partial_and_bounded(self):
+        tool = next(x for x in app._base_github_tools() if x["name"] == "github_read_file_segment")
+        props = tool["parameters"]["properties"]
+        self.assertEqual(props["max_chars"]["maximum"], 25000)
+        self.assertIn("offset", tool["parameters"]["required"])
+        self.assertIn("bukan bukti seluruh file", tool["description"])
 
     async def test_read_file_accepts_automatic_300k_chunk_size(self):
         import base64

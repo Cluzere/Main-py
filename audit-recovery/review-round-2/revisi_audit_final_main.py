@@ -32,6 +32,7 @@ if _SCRIPT_MODULE_DIR not in sys.path:
 from clouzer_workload import WorkloadManager, WorkloadQueueFull
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
 from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
+from clouzer_github_finalization import synthesize_github_final_response
 from clouzer_github_read import (
     read_complete_github_file,
     github_read_request_metadata,
@@ -155,6 +156,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on", "y"}
 
 MAX_VISION_IMAGES_PER_TURN = _env_int_capped("MAX_VISION_IMAGES_PER_TURN", 10, minimum=1, maximum=10)
+MAX_GITHUB_READ_CONTEXT_CHARS = _env_int_capped("MAX_GITHUB_READ_CONTEXT_CHARS", 700_000, minimum=32_000, maximum=1_500_000)
 
 
 def _env_id_set(name: str) -> frozenset[int]:
@@ -1961,6 +1963,146 @@ async def reply_ephemeral(interaction: "discord.Interaction", text: str) -> None
         logging.exception("Gagal mengirim balasan ephemeral")
 
 
+
+def normalize_pending_resume_turn(raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    owner_id, message_id = raw.get("owner_id"), raw.get("message_id")
+    messages = raw.get("messages")
+    if not isinstance(owner_id, int) or isinstance(owner_id, bool) or owner_id <= 0:
+        return None
+    if not isinstance(message_id, int) or isinstance(message_id, bool) or message_id <= 0:
+        return None
+    if not isinstance(messages, list) or not messages:
+        return None
+    def clean(value):
+        if isinstance(value, str):
+            return scrub_secrets(scrub_base64_text(value))
+        if isinstance(value, list):
+            return [clean(x) for x in value[:5000]]
+        if isinstance(value, dict):
+            return {str(k)[:120]: clean(v) for k, v in list(value.items())[:5000]}
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        return str(value)[:1000]
+    safe_messages = []
+    for item in messages[-MAX_RECENT_MESSAGES:]:
+        if not isinstance(item, dict) or item.get("role") not in ("system", "developer", "user", "assistant"):
+            continue
+        content = item.get("content", "")
+        if isinstance(content, list):
+            content = [{"type": "text", "text": clean(str(x.get("text") or ""))}
+                       for x in content if isinstance(x, dict) and x.get("type") == "text"]
+        elif isinstance(content, str):
+            content = clean(content)
+        else:
+            continue
+        safe_messages.append({"role": item["role"], "content": content})
+    if not safe_messages:
+        return None
+    checkpoint = {
+        "owner_id": owner_id, "message_id": message_id,
+        "mode": "full" if raw.get("mode") == "full" else "fast",
+        "messages": safe_messages,
+        "extra_input": clean(raw.get("extra_input") if isinstance(raw.get("extra_input"), list) else []),
+        "partial_text": clean(str(raw.get("partial_text") or ""))[:200000],
+        "final_text": clean(str(raw.get("final_text") or ""))[:200000],
+        "delivery_offset": max(0, min(100, int(raw.get("delivery_offset") or 0))),
+        "created_at": float(raw.get("created_at") or time.time()),
+        "updated_at": float(raw.get("updated_at") or time.time()),
+    }
+    try:
+        if len(json.dumps(checkpoint, ensure_ascii=False)) > 1500000:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return checkpoint
+
+
+class AIResumeView(discord.ui.View):
+    def __init__(self, bot_instance):
+        super().__init__(timeout=None)
+        self.bot_instance = bot_instance
+
+    @discord.ui.button(label="Resume", style=discord.ButtonStyle.success, custom_id="ai_resume_failed_turn")
+    async def resume_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.message is None:
+            await reply_ephemeral(interaction, "Checkpoint tidak ditemukan.")
+            return
+        scope = self.bot_instance.get_scope_key(interaction.guild, interaction.user.id, interaction.channel_id)
+        state = self.bot_instance.get_guild_state(interaction.guild, interaction.user.id, interaction.channel_id)
+        checkpoint = normalize_pending_resume_turn(state.get("pending_resume_turn"))
+        if not checkpoint or checkpoint.get("message_id") != interaction.message.id:
+            await reply_ephemeral(interaction, "Checkpoint Resume sudah kedaluwarsa.")
+            return
+        if checkpoint.get("owner_id") != interaction.user.id:
+            await reply_ephemeral(interaction, "Tombol ini hanya bisa digunakan pemilik permintaan.")
+            return
+        mid = interaction.message.id
+        if mid in self.bot_instance.view_busy:
+            await reply_ephemeral(interaction, "Permintaan sedang dilanjutkan.")
+            return
+        allowed, wait = self.bot_instance.rate_limiter.acquire("regen", interaction.user.id)
+        if not allowed:
+            await reply_ephemeral(interaction, rate_limit_text(wait))
+            return
+        self.bot_instance.view_busy.add(mid)
+        try:
+            await interaction.response.edit_message(content="⏯️ Melanjutkan dari checkpoint terakhir...", view=None)
+            async with self.bot_instance.guild_lock(scope):
+                checkpoint = normalize_pending_resume_turn(state.get("pending_resume_turn"))
+                if not checkpoint or checkpoint.get("message_id") != mid:
+                    raise RuntimeError("Checkpoint tidak tersedia.")
+                if not checkpoint.get("final_text"):
+                    messages = copy.deepcopy(checkpoint["messages"])
+                    partial = str(checkpoint.get("partial_text") or "").strip()
+                    if partial:
+                        messages.append({"role": "assistant", "content": partial})
+                    messages.append({"role": "user", "content": "Lanjutkan jawaban asli dari konteks dan hasil tool yang sudah tersedia. Jangan ulangi operasi GitHub yang sudah sukses dan jangan mengulang bagian yang sudah ada pada pesan assistant sebelumnya. Susun jawaban akhir."})
+                    text, _ = await self.bot_instance.run_responses_ai(
+                        messages, interaction.message, checkpoint.get("mode", "fast"),
+                        allow_tools=False, allow_image_tool=False,
+                        extra_input=copy.deepcopy(checkpoint.get("extra_input") or []),
+                    )
+                    if not str(text or "").strip():
+                        raise RuntimeError("Model tidak menghasilkan jawaban lanjutan.")
+                    checkpoint["final_text"] = clean_response_text(text).strip()
+                    checkpoint["delivery_offset"] = 0
+                    state["pending_resume_turn"] = checkpoint
+                    await self.bot_instance.save_memory()
+                chunks = split_discord_chunks(checkpoint["final_text"], limit=DISCORD_MSG_CHUNK_LIMIT)
+                offset = int(checkpoint.get("delivery_offset", 0))
+                if offset == 0 and chunks:
+                    await interaction.message.edit(content=chunks[0], view=None)
+                    offset = 1
+                    checkpoint["delivery_offset"] = offset
+                    state["pending_resume_turn"] = checkpoint
+                    await self.bot_instance.save_memory()
+                for index in range(offset, len(chunks)):
+                    await interaction.channel.send(chunks[index])
+                    checkpoint["delivery_offset"] = index + 1
+                    state["pending_resume_turn"] = checkpoint
+                    await self.bot_instance.save_memory()
+                history = state.get("messages", [])
+                if history and history[-1].get("role") == "assistant" and str(history[-1].get("content", "")).startswith("⚠️"):
+                    history[-1] = {"role": "assistant", "content": checkpoint["final_text"]}
+                else:
+                    history.append({"role": "assistant", "content": checkpoint["final_text"]})
+                state["messages"] = history[-MAX_RECENT_MESSAGES:]
+                state.pop("pending_resume_turn", None)
+                await self.bot_instance.save_memory()
+        except Exception as exc:
+            logging.exception("[RESUME] failed message_id=%s", mid)
+            try:
+                state["pending_resume_turn"] = checkpoint
+                await self.bot_instance.save_memory()
+                await interaction.message.edit(content=("⚠️ Resume gagal: " + safe_exc_text(exc) + "\nCheckpoint tetap disimpan. Tekan Resume untuk mencoba lagi.")[:1900], view=AIResumeView(self.bot_instance))
+            except Exception:
+                logging.exception("[RESUME] checkpoint recovery failed")
+        finally:
+            self.bot_instance.view_busy.discard(mid)
+
+
 class AIResponseView(discord.ui.View):
     """View PERSISTEN & stateless untuk tombol di bawah jawaban AI.
 
@@ -1971,9 +2113,24 @@ class AIResponseView(discord.ui.View):
       tidak menahan riwayat/gambar di RAM.
     """
 
-    def __init__(self, bot_instance):
+    def __init__(self, bot_instance, clipboard_url: str | None = None):
         super().__init__(timeout=None)
         self.bot_instance = bot_instance
+        self._clipboard_button = None
+        if clipboard_url:
+            self.set_clipboard_url(clipboard_url)
+
+    def set_clipboard_url(self, clipboard_url: str) -> None:
+        """Attach a native Discord link button that opens the one-tap clipboard handoff."""
+        if self._clipboard_button is not None:
+            self.remove_item(self._clipboard_button)
+        button = discord.ui.Button(
+            label="📋 Salin Teks",
+            style=discord.ButtonStyle.link,
+            url=clipboard_url,
+        )
+        self.add_item(button)
+        self._clipboard_button = button
 
     async def _authorize(self, interaction: discord.Interaction) -> dict | None:
         """Ambil state pesan + pastikan yang menekan adalah pemilik percakapan."""
@@ -2062,13 +2219,254 @@ class AIResponseView(discord.ui.View):
 
         try:
             async with self.bot_instance.guild_lock(scope_key):
+                # Regenerate uses the same connected GitHub catalog as a normal turn.
+                turn_plugin_tools = []
+                try:
+                    if await github_is_connected(user_id) and await is_plugin_enabled(user_id, "github"):
+                        turn_plugin_tools = github_tools()
+                except Exception:
+                    logging.exception("[REGENERATE-PLUGIN] failed to load GitHub tools user_id=%s", user_id)
+
                 new_reply, function_calls = await self.bot_instance.run_responses_ai(
-                    original_messages,
-                    interaction.message,
-                    mode,
-                    allow_tools=True,
-                    allow_image_tool=allow_image_tool,
+                    original_messages, interaction.message, mode,
+                    allow_tools=True, allow_image_tool=allow_image_tool,
+                    additional_tools=turn_plugin_tools,
                 )
+
+                activity_history = []
+                async def _consume_regen_activity(calls):
+                    nonlocal activity_history
+                    for activity_call in [fc for fc in (calls or []) if fc.get("name") == ACTIVITY_TOOL_NAME]:
+                        try:
+                            activity_args = json.loads(activity_call.get("arguments") or "{}")
+                        except Exception:
+                            activity_args = {}
+                        activity_message = normalize_activity_message(
+                            activity_args.get("message") if isinstance(activity_args, dict) else None,
+                            activity_args.get("service") if isinstance(activity_args, dict) else None,
+                        )
+                        displayed = False
+                        if activity_message and interaction.message is not None:
+                            displayed = await edit_turn_status_message(
+                                interaction.message, stage="regenerate_model_activity",
+                                content=activity_message,
+                            )
+                        if activity_call.get("call_id"):
+                            activity_history.extend([
+                                activity_call,
+                                {"type": "function_call_output", "call_id": activity_call["call_id"],
+                                 "output": activity_tool_output(bool(displayed))},
+                            ])
+                    return [fc for fc in (calls or []) if fc.get("name") != ACTIVITY_TOOL_NAME]
+
+                function_calls = await _consume_regen_activity(function_calls)
+                github_tool_names = {tool.get("name") for tool in turn_plugin_tools if isinstance(tool, dict)}
+                github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
+                github_read_intent, requested_file_paths = github_read_request_metadata(user_prompt_text)
+                github_read_completed_paths = set()
+
+                if activity_history and not function_calls and not str(new_reply or "").strip():
+                    new_reply, function_calls = await self.bot_instance.run_responses_ai(
+                        original_messages, interaction.message, mode,
+                        allow_tools=True, allow_image_tool=allow_image_tool,
+                        extra_input=activity_history, additional_tools=turn_plugin_tools,
+                    )
+                    function_calls = await _consume_regen_activity(function_calls)
+                    github_calls = [fc for fc in function_calls if fc.get("name") in github_tool_names]
+
+                if github_read_intent and not github_calls and turn_plugin_tools:
+                    recovery_tools = select_github_read_recovery_tools(turn_plugin_tools)
+                    if recovery_tools:
+                        await edit_turn_status_message(
+                            interaction.message, stage="regenerate_github_recovery",
+                            content="◉ **GitHub** · *Memastikan permintaan baca diarahkan ke tool pembacaan file.*",
+                        )
+                        recovery_text, recovery_calls = await self.bot_instance.run_responses_ai(
+                            original_messages, interaction.message, mode,
+                            allow_tools=False, allow_image_tool=False,
+                            extra_input=activity_history, additional_tools=recovery_tools,
+                            tool_choice=(
+                                {"type": "function", "name": "github_read_file"}
+                                if requested_file_paths and all("/" in x for x in requested_file_paths)
+                                else "required"
+                            ),
+                            plugin_tools_only=True,
+                        )
+                        if recovery_text:
+                            new_reply = recovery_text
+                        function_calls.extend(
+                            fc for fc in (recovery_calls or []) if fc.get("name") not in github_tool_names
+                        )
+                        github_calls = [
+                            fc for fc in (recovery_calls or []) if fc.get("name") in github_tool_names
+                        ]
+
+                if github_read_intent and not turn_plugin_tools:
+                    new_reply = ((new_reply + "\n\n") if new_reply else "") + (
+                        "⚠️ Regenerate mendeteksi permintaan baca GitHub, tetapi akun ini belum memiliki tool GitHub yang aktif."
+                    )
+
+                if github_calls:
+                    github_history = list(activity_history)
+                    pending_github_calls = list(github_calls)
+                    github_round = 0
+                    github_total_calls = 0
+                    github_read_context_chars = 0
+                    while pending_github_calls and github_round < 64 and github_total_calls < 320:
+                        github_round += 1
+                        round_outputs = []
+                        for github_call in pending_github_calls:
+                            github_total_calls += 1
+                            call_id = github_call.get("call_id")
+                            github_args = {}
+                            try:
+                                github_args = json.loads(github_call.get("arguments") or "{}")
+                                if not isinstance(github_args, dict):
+                                    raise ValueError("Argumen GitHub harus berupa objek.")
+                                await edit_turn_status_message(
+                                    interaction.message, stage="regenerate_github_tool",
+                                    content=github_tool_progress_text(github_call.get("name"), github_args),
+                                )
+                                if not await is_plugin_enabled(user_id, "github"):
+                                    raise PluginPolicyError("Plugin GitHub sedang dinonaktifkan.")
+                                from clouzer_github_extended import github_tool_permission, is_extended_github_tool
+                                write_tools = {"github_create_branch", "github_create_file", "github_update_file"}
+                                permission = (
+                                    github_tool_permission(github_call["name"])
+                                    if is_extended_github_tool(github_call["name"])
+                                    else ("write" if github_call["name"] in write_tools else "read")
+                                )
+                                decision = await evaluate_plugin_call(
+                                    user_id, "github", [permission], requires_approval=False
+                                )
+                                if decision["requires_approval"] and not await request_github_approval(
+                                    interaction.user, github_call["name"], github_args
+                                ):
+                                    raise PluginPolicyError("Persetujuan GitHub tidak diberikan; operasi dibatalkan.")
+
+                                if github_call.get("name") == "github_read_file":
+                                    async def _regen_read_progress(progress):
+                                        total = max(1, int(progress.get("total_chars") or 1))
+                                        done = min(total, int(progress.get("read_chars") or 0))
+                                        percent = min(100, int(done * 100 / total))
+                                        await edit_turn_status_message(
+                                            interaction.message, stage="regenerate_github_read",
+                                            content=(
+                                                "◉ **GitHub** · *Membaca "
+                                                + str(progress.get("path") or github_args.get("path") or "file")
+                                                + " — " + str(percent) + "% selesai*"
+                                            ),
+                                        )
+                                    result = await read_complete_github_file(
+                                        execute_github_tool, user_id, github_args,
+                                        self.bot_instance.http_session,
+                                        progress_callback=_regen_read_progress,
+                                    )
+                                    read_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
+                                    read_chars = len(result.get("content") or "")
+                                    if github_read_context_chars + read_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Konten GitHub pada Regenerate melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter; file ini tidak diteruskan ke model."
+                                        )
+                                    github_read_context_chars += read_chars
+                                    if result.get("complete") is True:
+                                        github_read_completed_paths.add(read_path)
+                                elif github_call.get("name") == "github_read_file_segment":
+                                    result = await execute_github_tool(
+                                        user_id, github_call["name"], github_args,
+                                        self.bot_instance.http_session,
+                                    )
+                                    read_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
+                                    if github_read_context_chars + read_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Segmen GitHub melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter."
+                                        )
+                                    github_read_context_chars += read_chars
+                                else:
+                                    result = await execute_github_tool(
+                                        user_id, github_call["name"], github_args,
+                                        self.bot_instance.http_session,
+                                    )
+                                result_text = json.dumps({"success": True, "data": result}, ensure_ascii=False)
+                            except Exception as plugin_exc:
+                                logging.exception(
+                                    "[REGENERATE-GITHUB] tool failed user_id=%s tool=%s",
+                                    user_id, github_call.get("name"),
+                                )
+                                result_text = json.dumps(
+                                    {"success": False, "reason": str(plugin_exc)[:1000]}, ensure_ascii=False
+                                )
+                            if call_id:
+                                round_outputs.extend([
+                                    github_call,
+                                    {"type": "function_call_output", "call_id": call_id,
+                                     "output": result_text[:MAX_GITHUB_READ_CONTEXT_CHARS + 50_000] if github_call.get("name") == "github_read_file" else result_text[:30000]},
+                                ])
+                        github_history.extend(round_outputs)
+                        follow_text, next_calls = await self.bot_instance.run_responses_ai(
+                            original_messages, interaction.message, mode,
+                            allow_tools=True, allow_image_tool=allow_image_tool,
+                            extra_input=github_history, additional_tools=turn_plugin_tools,
+                        )
+                        if follow_text:
+                            new_reply = follow_text
+                        next_calls_raw = list(next_calls or [])
+                        activity_before = len(activity_history)
+                        next_calls = await _consume_regen_activity(next_calls_raw)
+                        if len(activity_history) > activity_before:
+                            github_history.extend(activity_history[activity_before:])
+                        pending_github_calls = [
+                            fc for fc in (next_calls or []) if fc.get("name") in github_tool_names
+                        ]
+                        function_calls.extend(
+                            fc for fc in (next_calls or []) if fc.get("name") not in github_tool_names
+                        )
+                        # A status-only response is not the final answer. Continue with the
+                        # same conversation/tool outputs until the model chooses an action
+                        # or returns actual user-facing text.
+                        for _status_retry in range(3):
+                            had_activity_only = (
+                                any(fc.get("name") == ACTIVITY_TOOL_NAME for fc in next_calls_raw)
+                                and not pending_github_calls and not follow_text
+                            )
+                            if not had_activity_only:
+                                break
+                            follow_text, next_calls_raw = await self.bot_instance.run_responses_ai(
+                                original_messages, interaction.message, mode,
+                                allow_tools=True, allow_image_tool=allow_image_tool,
+                                extra_input=github_history, additional_tools=turn_plugin_tools,
+                            )
+                            if follow_text:
+                                new_reply = follow_text
+                            activity_before = len(activity_history)
+                            next_calls = await _consume_regen_activity(next_calls_raw)
+                            if len(activity_history) > activity_before:
+                                github_history.extend(activity_history[activity_before:])
+                            pending_github_calls = [
+                                fc for fc in (next_calls or []) if fc.get("name") in github_tool_names
+                            ]
+                            function_calls.extend(
+                                fc for fc in (next_calls or []) if fc.get("name") not in github_tool_names
+                            )
+                    if pending_github_calls:
+                        new_reply = ((new_reply + "\n\n") if new_reply else "") + (
+                            "⚠️ Regenerate berhenti pada batas langkah GitHub; hasil tidak dinyatakan lengkap."
+                        )
+                    if github_read_intent:
+                        incomplete = [
+                            requested for requested in requested_file_paths
+                            if not any(github_requested_file_matches(requested, done) for done in github_read_completed_paths)
+                        ]
+                        if incomplete:
+                            new_reply = ((new_reply + "\n\n") if new_reply else "") + (
+                                "⚠️ Pembacaan GitHub belum terverifikasi lengkap untuk: "
+                                + ", ".join(sorted(incomplete)) + "."
+                            )
+                    function_calls = [
+                        fc for fc in function_calls if fc.get("name") not in github_tool_names
+                    ]
 
                 img_calls = [fc for fc in function_calls if fc.get("name") == "generate_image"]
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
@@ -2263,10 +2661,19 @@ class AIResponseView(discord.ui.View):
                             combined = f"**Hasil Regenerate:**\n\n{(new_reply or '').strip()}{extra_note}".strip()
                             final_content = combined[:DISCORD_MSG_CHUNK_LIMIT] if combined else None
 
+                            regenerated_view = AIResponseView(self.bot_instance)
+                            if combined:
+                                try:
+                                    clipboard_token = create_clipboard_payload(
+                                        scrub_secrets(scrub_base64_text(combined)).strip()
+                                    )
+                                    regenerated_view.set_clipboard_url(clipboard_public_url(clipboard_token))
+                                except (ValueError, RuntimeError):
+                                    logging.warning("Clipboard link tidak dibuat untuk hasil regenerate gambar.", exc_info=True)
                             if interaction.message is not None:
-                                await interaction.message.edit(content=final_content, embed=embed, attachments=[file], view=self)
+                                await interaction.message.edit(content=final_content, embed=embed, attachments=[file], view=regenerated_view)
                             else:
-                                await interaction.edit_original_response(content=final_content, embed=embed, attachments=[file], view=self)
+                                await interaction.edit_original_response(content=final_content, embed=embed, attachments=[file], view=regenerated_view)
                             return
                         except Exception as img_exc:
                             if unresolved_img_calls:
@@ -2298,6 +2705,14 @@ class AIResponseView(discord.ui.View):
                             raise
 
             regenerated_text = f"**Hasil Regenerate:**\n\n{(new_reply or 'Tidak ada respons.')}"
+            regenerated_view = AIResponseView(self.bot_instance)
+            try:
+                clipboard_token = create_clipboard_payload(
+                    scrub_secrets(scrub_base64_text(regenerated_text)).strip()
+                )
+                regenerated_view.set_clipboard_url(clipboard_public_url(clipboard_token))
+            except (ValueError, RuntimeError):
+                logging.warning("Clipboard link tidak dibuat untuk hasil regenerate.", exc_info=True)
             regenerated_chunks = split_discord_chunks(regenerated_text, limit=DISCORD_MSG_CHUNK_LIMIT)
             if interaction.message is not None:
                 channel = interaction.channel
@@ -2343,11 +2758,11 @@ class AIResponseView(discord.ui.View):
                 control_message = first_message
                 for index, chunk in enumerate(regenerated_chunks[1:], start=1):
                     is_last = index == len(regenerated_chunks) - 1
-                    sent = await channel.send(chunk, view=self if is_last else None)
+                    sent = await channel.send(chunk, view=regenerated_view if is_last else None)
                     new_chunk_ids.append(sent.id)
                     control_message = sent
                 if len(regenerated_chunks) == 1:
-                    await first_message.edit(content=regenerated_chunks[0], view=self)
+                    await first_message.edit(content=regenerated_chunks[0], view=regenerated_view)
                 state["response_text"] = ""
                 state["chunk_message_ids"] = new_chunk_ids
                 state["first_message_id"] = first_message_id
@@ -2358,7 +2773,7 @@ class AIResponseView(discord.ui.View):
                     first_message_id=first_message_id, chunk_message_ids=new_chunk_ids)
                 await self.bot_instance.view_states.save()
             else:
-                await interaction.edit_original_response(content=regenerated_chunks[0], view=self)
+                await interaction.edit_original_response(content=regenerated_chunks[0], view=regenerated_view)
         except Exception as exc:
             logging.exception("Regenerate gagal untuk scope %s", scope_key)
             err_content = f"⚠️ Regenerate gagal: `{safe_exc_text(exc)}`"[:1990]
@@ -2366,43 +2781,6 @@ class AIResponseView(discord.ui.View):
                 await interaction.message.edit(content=err_content, view=self)
             else:
                 await interaction.edit_original_response(content=err_content, view=self)
-
-    @discord.ui.button(label="📋 Salin Teks", style=discord.ButtonStyle.secondary, custom_id="ai_copy_text")
-    async def copy_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        """Ambil ulang semua blok dari Discord; Wispbyte hanya menyimpan ID pesan."""
-        message = interaction.message
-        target = self.bot_instance.view_states.get_copy_target(message.id) if message else None
-        if not target:
-            await reply_ephemeral(interaction, "⌛ Indeks salin tidak ditemukan. Pesan ini mungkin dibuat sebelum fitur permanen aktif.")
-            return
-        if interaction.user.id != target["owner_id"]:
-            await reply_ephemeral(interaction, "⚠️ Tombol ini hanya bisa digunakan oleh pemilik jawaban.")
-            return
-        try:
-            await interaction.response.defer(ephemeral=True, thinking=True)
-            channel = self.bot_instance.get_channel(target["channel_id"])
-            if channel is None:
-                channel = await self.bot_instance.fetch_channel(target["channel_id"])
-            chunks = []
-            for mid in target["message_ids"]:
-                source = await channel.fetch_message(mid)
-                if source.author.id != self.bot_instance.user.id:
-                    raise RuntimeError("Sumber jawaban bukan pesan bot.")
-                chunks.append(source.content or "")
-            text_value = scrub_secrets(scrub_base64_text("\n".join(chunks))).strip()
-            if not text_value:
-                await reply_ephemeral(interaction, "⚠️ Isi jawaban di Discord sudah tidak tersedia atau kosong.")
-                return
-            token = create_clipboard_payload(text_value)
-            view = discord.ui.View(timeout=300)
-            view.add_item(discord.ui.Button(label="Buka Clipboard", style=discord.ButtonStyle.link,
-                                            url=clipboard_public_url(token), emoji="📋"))
-            await interaction.followup.send("📋 **Teks lengkap siap disalin.** Data sementara hanya dibuat saat tombol dipakai dan dihapus setelah disalin atau setelah 5 menit.", view=view, ephemeral=True)
-        except discord.NotFound:
-            await reply_ephemeral(interaction, "⚠️ Sebagian pesan sumber sudah dihapus dari Discord.")
-        except Exception:
-            logging.exception("Gagal mengambil ulang teks Discord untuk clipboard")
-            await reply_ephemeral(interaction, "⚠️ Gagal mengambil teks dari Discord. Coba lagi nanti.")
 
     @discord.ui.button(label="\U0001f4cb Kirim Teks via DM", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
     async def dm_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -2922,6 +3300,7 @@ class ClouzerBot(commands.Bot):
             "turn_count": 0,
             "users": {},
             "pending_retry_task": None,
+            "pending_resume_turn": None,
         }
         if not isinstance(raw_state, dict):
             return base
@@ -2975,6 +3354,9 @@ class ClouzerBot(commands.Bot):
         if pending_retry_task:
             pending_retry_task["prompt"] = scrub_secrets(pending_retry_task["prompt"])
             merged["pending_retry_task"] = pending_retry_task
+        pending_resume = normalize_pending_resume_turn(raw_state.get("pending_resume_turn"))
+        if pending_resume:
+            merged["pending_resume_turn"] = pending_resume
 
         summary_val = raw_state.get("summary")
         if isinstance(summary_val, str):
@@ -5033,8 +5415,10 @@ class ClouzerBot(commands.Bot):
         # View persisten: satu instance stateless menangani semua tombol Regenerate/DM,
         # termasuk pada pesan lama setelah bot restart.
         self.persistent_view = AIResponseView(self)
+        self.resume_view = AIResumeView(self)
         try:
             self.add_view(self.persistent_view)
+            self.add_view(self.resume_view)
         except Exception as exc:
             # Jangan diam-diam menjalankan bot dengan tombol yang tampak aktif tetapi tidak persisten.
             raise RuntimeError("Gagal mendaftarkan view persisten Discord; startup dihentikan.") from exc
@@ -5563,6 +5947,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 for part in item.get("content", []):
                                     if part.get("type") in ("output_text", "text"):
                                         raw_full_text = append_bounded_response_text(raw_full_text, part.get("text", ""))
+                        break  # response.completed is terminal; do not wait for EOF or [DONE].
 
                     elif etype == "response.incomplete":
                         if web_badge_shown and not web_status_transitioned:
@@ -6023,6 +6408,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     "WAJIB mulai dari github_get_repository_tree atau github_list_directory untuk menemukan path, " 
                                     "lalu WAJIB membaca isi file dengan github_read_file; tree/list hanya metadata, bukan isi. "
                                     "Untuk file besar, baca berulang memakai offset=next_offset sampai complete=true; "
+                                    "jika file melewati batas baca utuh, gunakan github_read_file_segment untuk rentang yang relevan dan lanjutkan offset secara eksplisit; "
+                                    "segmen tidak berarti seluruh file sudah terbaca, jadi jangan mengklaim complete untuk seluruh file; "
                                     "jangan berhenti setelah potongan pertama, jangan mengklaim file sudah terbaca penuh sebelum complete=true, "
                                     "dan jangan pernah menyatakan tool pembaca konten tidak tersedia jika github_read_file ada. "
                                     "Jangan menebak isi dari nama, ukuran, SHA, atau metadata. "
@@ -6174,7 +6561,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     except Exception:
                         activity_args = {}
                     activity_message = normalize_activity_message(
-                        activity_args.get("message") if isinstance(activity_args, dict) else None
+                        activity_args.get("message") if isinstance(activity_args, dict) else None,
+                        activity_args.get("service") if isinstance(activity_args, dict) else None,
                     )
                     activity_displayed = False
                     if activity_message:
@@ -6314,6 +6702,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_read_incomplete = False
                     github_read_completed_paths = set()
                     github_read_failed_paths = set()
+                    github_read_context_chars = 0
                     # Keep the model/tool exchange alive until the model has no more GitHub
                     # calls. Force github_read_file after discovery when the user asked for
                     # content, and force further chunks until complete=true.
@@ -6371,10 +6760,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             status_msg,
                                             stage="github_file_read_chunk",
                                             content=(
-                                                "🐙 *Membaca isi GitHub: "
+                                                "◉ **GitHub** · *Membaca `"
                                                 + str(progress.get("path") or github_args.get("path") or "file")
-                                                + " — potongan " + str(progress.get("chunk") or 1)
-                                                + ", " + str(percent) + "%...*"
+                                                + "` — " + str(percent) + "% selesai*"
                                             ),
                                         )
                                     result = await read_complete_github_file(
@@ -6384,6 +6772,28 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         self.http_session,
                                         progress_callback=_github_read_progress,
                                     )
+                                    read_content_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
+                                    if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Total konten GitHub yang diminta melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter. File ini tidak ditambahkan "
+                                            "ke konteks dan tidak dihitung selesai; pecah permintaan menjadi beberapa giliran."
+                                        )
+                                    github_read_context_chars += read_content_chars
+                                elif github_call.get("name") == "github_read_file_segment":
+                                    result = await execute_github_tool(
+                                        user.id, github_call["name"], github_args, self.http_session
+                                    )
+                                    read_content_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
+                                    if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
+                                        raise RuntimeError(
+                                            "Segmen GitHub melewati anggaran konteks aman "
+                                            f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter; "
+                                            "segmen ini tidak ditambahkan ke konteks."
+                                        )
+                                    github_read_context_chars += read_content_chars
+                                    github_read_seen = True
+                                    github_read_incomplete = False
                                 else:
                                     result = await execute_github_tool(
                                         user.id, github_call["name"], github_args, self.http_session
@@ -6392,10 +6802,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     serialized_read_result = json.dumps(
                                         {"success": True, "data": result}, ensure_ascii=False
                                     )
-                                    if len(serialized_read_result) > 500000:
+                                    if len(serialized_read_result) > MAX_GITHUB_READ_CONTEXT_CHARS + 50_000:
                                         raise RuntimeError(
                                             "File berhasil diambil dari GitHub, tetapi terlalu besar untuk dikirim utuh "
-                                            "ke konteks analisis dalam satu respons (batas aman 500.000 karakter). "
+                                            "ke konteks analisis dalam satu respons (batas aman " + f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter). "
                                             "Tidak akan ditandai complete untuk peringkasan."
                                         )
                                 if github_call["name"] in {"github_get_repository_tree", "github_list_directory"}:
@@ -6442,14 +6852,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     },
                                 ])
                         github_history.extend(round_outputs)
-                        await edit_turn_status_message(
-                            status_msg,
-                            stage="github_tools_completed",
-                            content=(
-                                "🐙 *GitHub: hasil tahap " + str(github_round)
-                                + " diterima. Memeriksa apakah masih ada file/chunk lanjutan...*"
-                            ),
-                        )
+                        # The next model-authored activity describes the next meaningful step.
                         try:
                             remaining_requested_files = {
                                 requested_path for requested_path in requested_file_paths
@@ -6484,13 +6887,39 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             )
                             if plugin_follow_text:
                                 reply_text = plugin_follow_text
+                            # Activity narration may be returned alongside (or before) the next
+                            # connector call. Display it and preserve its function-call pair.
+                            next_calls = list(next_calls or [])
+                            next_activity_calls = [
+                                fc for fc in next_calls if fc.get("name") == ACTIVITY_TOOL_NAME
+                            ]
+                            for activity_call in next_activity_calls:
+                                try:
+                                    activity_args = json.loads(activity_call.get("arguments") or "{}")
+                                except Exception:
+                                    activity_args = {}
+                                activity_message = normalize_activity_message(
+                                    activity_args.get("message") if isinstance(activity_args, dict) else None,
+                                    activity_args.get("service") if isinstance(activity_args, dict) else None,
+                                )
+                                displayed = bool(activity_message) and await edit_turn_status_message(
+                                    status_msg, stage="model_authored_activity",
+                                    content=activity_message,
+                                )
+                                if activity_call.get("call_id"):
+                                    github_history.extend([
+                                        activity_call,
+                                        {"type": "function_call_output", "call_id": activity_call["call_id"],
+                                         "output": activity_tool_output(bool(displayed))},
+                                    ])
+                            next_calls = [
+                                fc for fc in next_calls if fc.get("name") != ACTIVITY_TOOL_NAME
+                            ]
                             pending_github_calls = [
-                                fc for fc in (next_calls or [])
-                                if fc.get("name") in github_tool_names
+                                fc for fc in next_calls if fc.get("name") in github_tool_names
                             ]
                             function_calls = [
-                                fc for fc in (next_calls or [])
-                                if fc.get("name") not in github_tool_names
+                                fc for fc in next_calls if fc.get("name") not in github_tool_names
                             ]
                         except Exception:
                             logging.exception(
@@ -6557,6 +6986,48 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     function_calls = [
                         fc for fc in function_calls if fc.get("name") not in github_tool_names
                     ]
+
+                # Activity-only continuations are valid progress updates, not final answers.
+                # Once GitHub tools finish, force one bounded tool-free synthesis pass.
+                if github_calls and not reply_text and github_history:
+                    logging.warning(
+                        "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis "
+                        "reason=empty_model_text rounds=%d calls=%d",
+                        user.id, github_round, github_total_calls,
+                    )
+                    synthesis_text, ignored_calls, synthesis_error = await synthesize_github_final_response(
+                        self.run_responses_ai,
+                        payload_messages,
+                        status_msg,
+                        mode,
+                        github_history,
+                    )
+                    if synthesis_text:
+                        reply_text = synthesis_text
+                        logging.info(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=text chars=%d",
+                            user.id, len(reply_text),
+                        )
+                    else:
+                        logging.error(
+                            "[GITHUB-READ-ORCHESTRATION] user_id=%s stage=final_synthesis outcome=%s ignored_calls=%d",
+                            user.id, synthesis_error or "empty", ignored_calls,
+                        )
+                        github_last_error = github_last_error or (
+                            "final_synthesis_" + (synthesis_error or "empty")
+                        )
+                        if synthesis_error and synthesis_error != "empty":
+                            reply_text = (
+                                "⚠️ Tool GitHub sudah dijalankan, tetapi model gagal menyusun jawaban akhir "
+                                f"({synthesis_error}). Coba **Ulangi**; hasil tidak akan diklaim "
+                                "sebagai rangkuman yang berhasil."
+                            )
+                        else:
+                            reply_text = (
+                                "⚠️ Pembacaan GitHub telah mencapai tahap analisis, tetapi model tidak "
+                                "menghasilkan teks jawaban akhir. Coba **Ulangi**. Tidak ada rangkuman "
+                                "yang akan dikarang dari hasil tool."
+                            )
 
                 if github_read_intent and not github_calls and github_route_failure:
                     reply_text = (
@@ -7130,6 +7601,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 return
                             raise
 
+                turn_generation_finalized = True
                 reply_text = reply_text or "Maaf, tidak ada respon."
                 if not attachment_processing_failed:
                     guild_state.pop("pending_retry_task", None)
@@ -7153,8 +7625,15 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     )
                 except Exception:
                     logging.exception("Gagal menyimpan state tombol (%s)", scope_key)
-                ui_view = self.get_response_view()
                 chunks = split_discord_chunks(reply_text, limit=DISCORD_MSG_CHUNK_LIMIT)
+                ui_view = AIResponseView(self)
+                clipboard_source = scrub_secrets(scrub_base64_text(reply_text or "")).strip()
+                if clipboard_source:
+                    try:
+                        clipboard_token = create_clipboard_payload(clipboard_source)
+                        ui_view.set_clipboard_url(clipboard_public_url(clipboard_token))
+                    except (ValueError, RuntimeError):
+                        logging.warning("Clipboard link tidak dibuat untuk jawaban ini.", exc_info=True)
                 _discord_delivery_started = _turn_loop.time()
                 await status_msg.edit(content=chunks[0], view=ui_view if len(chunks) == 1 else None)
                 chunk_message_ids = []
@@ -7214,8 +7693,28 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 )
                 if source_message_id:
                     retry_task["source_message_id"] = source_message_id
-                if clean_content and not is_retry_command(clean_content):
+                if requested_file_format and clean_content and not is_retry_command(clean_content):
                     guild_state["pending_retry_task"] = retry_task
+                resume_checkpoint_saved = False
+                resume_messages = locals().get("payload_messages")
+                if not requested_file_format and isinstance(resume_messages, list) and resume_messages and clean_content and not is_retry_command(clean_content):
+                    try:
+                        saved_github_history = locals().get("github_history", [])
+                        guild_state["pending_resume_turn"] = normalize_pending_resume_turn({
+                            "owner_id": int(user.id),
+                            "message_id": int(status_msg.id),
+                            "mode": mode,
+                            "messages": copy.deepcopy(resume_messages),
+                            "extra_input": copy.deepcopy(saved_github_history) if isinstance(saved_github_history, list) else [],
+                            "partial_text": partial_text,
+                            "final_text": str(locals().get("reply_text") or "") if locals().get("turn_generation_finalized") else "",
+                            "created_at": time.time(),
+                            "updated_at": time.time(),
+                        })
+                        resume_checkpoint_saved = guild_state["pending_resume_turn"] is not None
+                    except Exception:
+                        guild_state.pop("pending_resume_turn", None)
+                        logging.exception("[RESUME] checkpoint construction failed scope=%s", scope_key)
                 if requested_file_format:
                     err_msg = (
                         "⚠️ Penyusunan file " + requested_file_format.upper() + " gagal sebelum lampiran selesai dibuat. "
@@ -7229,18 +7728,27 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         + "bot tidak mengulang operasi otomatis. Detail: `"
                         + safe_exc_text(e)
                         + "`"
-                        + "\n\nKonteks permintaan disimpan. Ketik **Ulangi** untuk mencoba operasi yang sama."
+                        + (
+                            "\n\nCheckpoint tersimpan. Tekan tombol **Resume** untuk melanjutkan dari konteks dan hasil tool terakhir."
+                            if resume_checkpoint_saved
+                            else "\n\nKonteks permintaan disimpan. Ketik **Ulangi** untuk mencoba operasi yang sama."
+                        )
                     )[:1990]
                 else:
                     err_msg = f"⚠️ Error: `{safe_exc_text(e)}`"[:1990]
-                    if clean_content and not is_retry_command(clean_content):
+                    if resume_checkpoint_saved:
+                        err_msg += "\n\nCheckpoint tersimpan. Tekan tombol **Resume** untuk melanjutkan."
+                    elif clean_content and not is_retry_command(clean_content):
                         err_msg += "\n\nKonteks permintaan disimpan. Ketik **Ulangi** untuk mencoba operasi yang sama."
                 preserve_failed_turn_history(history_msgs, turn_user_message, err_msg)
                 try:
                     await self.save_memory()
                 except Exception:
                     logging.exception("Gagal menyimpan konteks turn yang gagal (%s)", scope_key)
-                await status_msg.edit(content=err_msg)
+                await status_msg.edit(
+                    content=err_msg,
+                    view=AIResumeView(self) if resume_checkpoint_saved else None,
+                )
                 _turn_diag["total_seconds"] = _turn_loop.time() - _turn_started_at
                 logging.warning(
                     "[TURN-PIPELINE] message_id=%s status_message_id=%s pre_attachment=%s attachments=%.3fs "

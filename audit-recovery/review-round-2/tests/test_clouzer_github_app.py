@@ -14,6 +14,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.old_store = app._store_path
         self.old_pending = dict(app.PENDING)
         self.old_cache = dict(app._TOKEN_CACHE)
+        app._github_file_cache_clear()
         app._store_path = lambda: Path(self.temp.name) / "installations.json"
         app.PENDING.clear()
         app._TOKEN_CACHE.clear()
@@ -24,6 +25,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         app.PENDING.update(self.old_pending)
         app._TOKEN_CACHE.clear()
         app._TOKEN_CACHE.update(self.old_cache)
+        app._github_file_cache_clear()
         self.temp.cleanup()
 
     async def test_install_url_binds_random_one_time_state_to_discord_user(self):
@@ -107,15 +109,117 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await app.github_installation_info(456))["installation_id"], 2)
         self.assertIsNone(await app.github_installation_info(123))
 
+    async def test_github_file_cache_is_user_scoped_and_reuses_decoded_blob(self):
+        app._github_file_cache_clear()
+        key = ("12345", "owner/repo", "readme.md", "main")
+        app._github_file_cache_set(key, "alpha-beta-gamma", "a" * 40, 16)
+        self.assertEqual(
+            app._github_file_cache_get(key),
+            ("alpha-beta-gamma", "a" * 40, 16),
+        )
+        self.assertIsNone(
+            app._github_file_cache_get(("99999", "owner/repo", "readme.md", "main"))
+        )
+        self.assertIsNone(
+            app._github_file_cache_get(("12345", "owner/repo", "README.md", "main"))
+        )
+        self.assertGreater(app._GITHUB_FILE_CACHE_BYTES, 0)
+
+    async def test_github_file_cache_clear_releases_memory_accounting(self):
+        app._github_file_cache_clear()
+        app._github_file_cache_set(("1", "owner/repo", "a.md", "main"), "content", "b" * 40, 7)
+        self.assertGreater(app._GITHUB_FILE_CACHE_BYTES, 0)
+        app._github_file_cache_clear()
+        self.assertEqual(app._GITHUB_FILE_CACHE_BYTES, 0)
+        self.assertEqual(len(app._GITHUB_FILE_CACHE), 0)
+
+    async def test_github_read_pagination_revalidates_sha_and_uses_cached_blob(self):
+        import base64
+        import json
+
+        app._github_file_cache_clear()
+        payload = {
+            "type": "file",
+            "encoding": "base64",
+            "content": base64.b64encode(b"a" * 1500).decode("ascii"),
+            "sha": "a" * 40,
+        }
+
+        class FakeResponse:
+            status = 200
+            headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "CACHE1"}
+            async def read(self):
+                return json.dumps(payload).encode("utf-8")
+
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self, *args): return False
+
+        class FakeSession:
+            def __init__(self): self.get_count = 0
+            def get(self, *args, **kwargs):
+                self.get_count += 1
+                return FakeContext()
+
+        session = FakeSession()
+        args = {"repository": "owner/repo", "path": "README.md", "ref": "main",
+                "offset": 0, "max_chars": 1000}
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+            first = await app.execute_github_tool(12345, "github_read_file", args, session)
+            second = await app.execute_github_tool(
+                12345, "github_read_file", {**args, "offset": 1000}, session
+            )
+        self.assertEqual(first["content"], "a" * 1000)
+        self.assertFalse(first["cache_hit"])
+        self.assertEqual(second["content"], "a" * 500)
+        self.assertTrue(second["cache_hit"])
+        self.assertEqual(first["sha"], second["sha"])
+        self.assertEqual(session.get_count, 2)
+
+    async def test_read_file_segment_returns_verified_partial_range(self):
+        import base64
+        import json
+        payload = {
+            "type":"file","encoding":"base64",
+            "content":base64.b64encode(b"a"*3000).decode("ascii"),
+            "sha":"c"*40,
+        }
+        class FakeResponse:
+            status=200
+            headers={"Content-Type":"application/json","X-GitHub-Request-Id":"SEGMENT1"}
+            async def read(self): return json.dumps(payload).encode("utf-8")
+        class FakeContext:
+            async def __aenter__(self): return FakeResponse()
+            async def __aexit__(self,*args): return False
+        class FakeSession:
+            def get(self,*args,**kwargs): return FakeContext()
+        with patch.object(app,"_installation_token",new=AsyncMock(return_value="installation-token")):
+            result=await app.execute_github_tool(
+                12345,"github_read_file_segment",
+                {"repository":"owner/repo","path":"large.md","ref":"main","offset":1000,"max_chars":1000},
+                FakeSession()
+            )
+        self.assertEqual(result["content"],"a"*1000)
+        self.assertEqual(result["offset"],1000)
+        self.assertEqual(result["next_offset"],2000)
+        self.assertEqual(result["total_chars"],3000)
+        self.assertFalse(result["complete"])
+        self.assertTrue(result["segment_only"])
+
     async def test_read_and_write_github_tools_are_exposed(self):
         tools = app.github_tools()
         names = {tool["name"] for tool in tools}
-        self.assertEqual(len(tools), 59)
+        self.assertEqual(len(tools), 110)
         self.assertEqual(len(names), len(tools), "GitHub tool names must be unique")
         self.assertTrue({
             "github_list_repositories", "github_get_repository", "github_list_branches",
-            "github_read_file", "github_create_branch", "github_create_file", "github_update_file",
+            "github_read_file", "github_read_file_segment", "github_create_branch", "github_create_file", "github_update_file",
             "github_get_repository_tree", "github_list_directory", "github_dispatch_workflow",
+            "github_fetch_blob", "github_create_blob", "github_create_tree", "github_create_commit",
+            "github_update_ref", "github_list_pull_request_review_threads", "github_enable_auto_merge",
+            "github_get_user_login", "github_fetch", "github_download_user_content",
+            "github_list_repositories_by_installation", "github_search_installed_repositories_v2",
+            "github_search_installed_repositories_streaming", "github_search_repositories",
             "github_list_workflow_runs", "github_wait_for_workflow_run",
             "github_get_workflow_job_logs", "github_download_workflow_artifact",
             "github_create_pull_request", "github_create_issue", "github_merge_pull_request",

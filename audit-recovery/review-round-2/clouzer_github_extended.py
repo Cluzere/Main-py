@@ -12,7 +12,7 @@ import io
 import zipfile
 import asyncio
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit, urljoin
 
 import aiohttp
 
@@ -76,6 +76,64 @@ OPS: dict[str, tuple] = {
     "github_list_collaborators": ({"administration":"read"}, "GET", "/collaborators", ("repository",), ("per_page","page"), ()),
     "github_get_rate_limit": ({"metadata":"read"}, "GET", "/rate_limit", (), (), ()),
     "github_delete_file": ({"contents":"write"}, "DELETE", "/contents/{path}", ("repository","path","sha","message","branch"), (), ("message","sha","branch")),
+
+
+    # Additional GitHub workspace capabilities: Git Data API, PR review operations,
+    # issue collaboration, profile lookup and richer Actions diagnostics.
+    "github_fetch_blob": ({"contents":"read"}, "GET", "/git/blobs/{sha}", ("repository","sha"), (), ()),
+    "github_create_blob": ({"contents":"write"}, "POST", "/git/blobs", ("repository","content"), ("encoding",), ("content","encoding")),
+    "github_create_tree": ({"contents":"write"}, "POST", "/git/trees", ("repository","tree"), ("base_tree",), ("tree","base_tree")),
+    "github_create_commit": ({"contents":"write"}, "POST", "/git/commits", ("repository","message","tree","parents"), (), ("message","tree","parents")),
+    "github_update_ref": ({"contents":"write"}, "PATCH", "/git/refs/heads/{branch}", ("repository","branch","sha"), ("force",), ("sha","force")),
+    "github_get_pr_diff": ({"pull_requests":"read"}, "GET", "/pulls/{number}", ("repository","number"), (), ()),
+    "github_fetch_pr_patch": ({"pull_requests":"read"}, "GET", "/pulls/{number}", ("repository","number"), (), ()),
+    "github_fetch_pr_file_patch": ({"pull_requests":"read"}, "GET", "/pulls/{number}/files", ("repository","number"), ("per_page","page"), ()),
+    "github_remove_pull_request_reviewers": ({"pull_requests":"write"}, "DELETE", "/pulls/{number}/requested_reviewers", ("repository","number","reviewers"), ("team_reviewers",), ("reviewers","team_reviewers")),
+    "github_mark_pull_request_ready_for_review": ({"pull_requests":"write"}, "POST", "/pulls/{number}/ready_for_review", ("repository","number"), (), ()),
+    "github_convert_pull_request_to_draft": ({"pull_requests":"write"}, "POST", "/pulls/{number}/convert_to_draft", ("repository","number"), (), ()),
+    "github_dismiss_pull_request_review": ({"pull_requests":"write"}, "PUT", "/pulls/{number}/reviews/{review_id}/dismissals", ("repository","number","review_id","message"), (), ("message",)),
+    "github_reply_to_review_comment": ({"pull_requests":"write"}, "POST", "/pulls/{number}/comments/{comment_id}/replies", ("repository","number","comment_id","body"), (), ("body",)),
+    "github_update_review_comment": ({"pull_requests":"write"}, "PATCH", "/pulls/comments/{comment_id}", ("repository","comment_id","body"), (), ("body",)),
+    "github_add_reaction_to_pr": ({"issues":"write"}, "POST", "/issues/{number}/reactions", ("repository","number","content"), (), ("content",)),
+    "github_add_reaction_to_issue_comment": ({"issues":"write"}, "POST", "/issues/comments/{comment_id}/reactions", ("repository","comment_id","content"), (), ("content",)),
+    "github_add_reaction_to_pr_review_comment": ({"pull_requests":"write"}, "POST", "/pulls/comments/{comment_id}/reactions", ("repository","comment_id","content"), (), ("content",)),
+    "github_remove_issue_assignees": ({"issues":"write"}, "DELETE", "/issues/{number}/assignees", ("repository","number","assignees"), (), ("assignees",)),
+    "github_add_issue_assignees": ({"issues":"write"}, "POST", "/issues/{number}/assignees", ("repository","number","assignees"), (), ("assignees",)),
+    "github_remove_issue_label": ({"issues":"write"}, "DELETE", "/issues/{number}/labels/{label}", ("repository","number","label"), (), ()),
+    "github_lock_issue_conversation": ({"issues":"write"}, "PUT", "/issues/{number}/lock", ("repository","number"), ("lock_reason",), ()),
+    "github_unlock_issue_conversation": ({"issues":"write"}, "DELETE", "/issues/{number}/lock", ("repository","number"), (), ()),
+    "github_update_issue_comment": ({"issues":"write"}, "PATCH", "/issues/comments/{comment_id}", ("repository","comment_id","body"), (), ("body",)),
+    "github_rerun_workflow_job": ({"actions":"write"}, "POST", "/actions/jobs/{job_id}/rerun", ("repository","job_id"), (), ()),
+    "github_fetch_workflow_job_steps": ({"actions":"read"}, "GET", "/actions/jobs/{job_id}", ("repository","job_id"), (), ()),
+    "github_fetch_commit_workflow_runs": ({"actions":"read"}, "GET", "/actions/runs", ("repository","head_sha"), ("per_page","page"), ()),
+    "github_get_repo_collaborator_permission": ({"administration":"read"}, "GET", "/collaborators/{username}/permission", ("repository","username"), (), ()),
+    "github_get_profile": ({"metadata":"read"}, "GET", "/users/{username}", ("username",), (), ()),
+    "github_list_recent_issues": ({"issues":"read"}, "GET", "/issues", ("repository",), ("state","sort","direction","per_page","page"), ()),
+    "github_fetch_issue_comments": ({"issues":"read"}, "GET", "/issues/{number}/comments", ("repository","number"), ("per_page","page"), ()),
+    "github_fetch_pr_comments": ({"pull_requests":"read"}, "GET", "/pulls/{number}/comments", ("repository","number"), ("per_page","page"), ()),
+
+    "github_get_pr_reactions": ({"issues":"read"}, "GET", "/issues/{number}/reactions", ("repository","number"), ("per_page","page"), ()),
+    "github_get_issue_comment_reactions": ({"issues":"read"}, "GET", "/issues/comments/{comment_id}/reactions", ("repository","comment_id"), ("per_page","page"), ()),
+    "github_get_pr_review_comment_reactions": ({"pull_requests":"read"}, "GET", "/pulls/comments/{comment_id}/reactions", ("repository","comment_id"), ("per_page","page"), ()),
+
+    "github_get_users_recent_prs_in_repo": ({"pull_requests":"read"}, "GET", "/pulls", ("repository",), ("state","sort","direction","per_page","page"), ()),
+    "github_list_user_orgs": ({"metadata":"read"}, "GET", "/users/{username}/orgs", ("username",), ("per_page","page"), ()),
+
+    "github_list_pull_request_review_threads": ({"pull_requests":"read"}, "POST", "/graphql", ("repository","number"), ("cursor",), ()),
+    "github_resolve_review_thread": ({"pull_requests":"write"}, "POST", "/graphql", ("thread_id",), (), ()),
+    "github_unresolve_review_thread": ({"pull_requests":"write"}, "POST", "/graphql", ("thread_id",), (), ()),
+    "github_enable_auto_merge": ({"pull_requests":"write"}, "POST", "/graphql", ("pull_request_id",), ("merge_method",), ()),
+    "github_remove_reaction_from_issue_comment": ({"issues":"write"}, "DELETE", "/issues/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
+    "github_remove_reaction_from_pr": ({"issues":"write"}, "DELETE", "/issues/{number}/reactions/{reaction_id}", ("repository","number","reaction_id"), (), ()),
+    "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/pulls/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
+
+    "github_fetch": ({"contents":"read"}, "GET", "/__safe_fetch__", ("url",), ("max_bytes",), ()),
+    "github_download_user_content": ({"contents":"read"}, "GET", "/__safe_download__", ("url",), ("source_url","max_bytes"), ()),
+
+    "github_list_repositories_by_installation": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("per_page","page"), ()),
+    "github_search_installed_repositories_v2": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("query","limit","page","owner_prefix","include_archived"), ()),
+    "github_search_installed_repositories_streaming": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("query","limit","next_token"), ()),
+    "github_search_repositories": ({"metadata":"read"}, "GET", "/search/repositories", ("query",), ("org","per_page","page"), ()),
 }
 
 WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET"}
@@ -86,20 +144,42 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
     for key in set(required + tuple(x for x in optional if x)):
         if key in {"recursive","draft","maintainer_can_modify","prerelease"}:
             props[key] = {"type":"boolean"}
-        elif key in {"page","per_page","number","run_id","job_id","milestone","timeout_seconds"}:
+        elif key in {"page","per_page","number","run_id","job_id","milestone","timeout_seconds","max_bytes","limit"}:
             props[key] = {"type":"integer","minimum":1}
         elif key == "workflow_id":
             # GitHub accepts either a numeric workflow ID or a workflow filename such as android.yml.
             props[key] = {"type":"string","minLength":1,"maxLength":200}
         elif key in {"inputs"}:
             props[key] = {"type":"object","additionalProperties":{"type":"string"}}
+        elif key == "tree":
+            props[key] = {"type":"array","items":{"type":"object","properties":{
+                "path":{"type":"string"},"mode":{"type":"string","enum":["100644","100755","040000","160000","120000"]},
+                "type":{"type":"string","enum":["blob","tree","commit"]},"sha":{"type":"string"},"content":{"type":"string"}
+            },"required":["path","mode","type"]}}
+        elif key == "parents":
+            props[key] = {"type":"array","items":{"type":"string","minLength":40,"maxLength":40}}
         elif key in {"labels","assignees","reviewers","team_reviewers"}:
             props[key] = {"type":"array","items":{"type":"string"}}
+        elif key == "force":
+            props[key] = {"type":"boolean"}
+        elif key == "lock_reason":
+            props[key] = {"type":"string","enum":["off-topic","too heated","resolved","spam"]}
+        elif key == "direction":
+            props[key] = {"type":"string","enum":["asc","desc"]}
+        elif key == "sort":
+            props[key] = {"type":"string","enum":["created","updated","comments"]}
+        elif key == "merge_method":
+            props[key] = {"type":"string","enum":["MERGE","SQUASH","REBASE"]}
         else:
             max_len = 10000 if key in {"body","query","message"} else 500
             props[key] = {"type":"string","minLength":1,"maxLength":max_len}
+    description = f"GitHub {method} {endpoint}. Gunakan untuk operasi {name.removeprefix('github_').replace('_',' ')}. Operasi tulis perlu persetujuan eksplisit."
+    if name == "github_fetch":
+        description = "Read-only fetch for HTTPS api.github.com REST read endpoints or raw.githubusercontent.com content. Host and route are allowlisted; redirects and arbitrary hosts are blocked."
+    elif name == "github_download_user_content":
+        description = "Download bounded content from allowlisted GitHub attachment hosts only. Returns UTF-8 text or base64 for small binary payloads; redirects and arbitrary hosts are blocked."
     return {"type":"function","name":name,
-            "description":f"GitHub {method} {endpoint}. Gunakan untuk operasi {name.removeprefix('github_').replace('_',' ')}. Operasi tulis perlu persetujuan eksplisit.",
+            "description":description,
             "parameters":{"type":"object","properties":props,"required":list(required)}}
 
 def extended_github_tools() -> list[dict[str, Any]]:
@@ -140,11 +220,165 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     if missing:
         raise ValueError("Argumen wajib belum ada: "+", ".join(missing))
     token_permissions = dict(permissions)
+    if name == "github_download_user_content":
+        token_permissions.update({"issues":"read","pull_requests":"read"})
+    if name == "github_fetch":
+        fetch_path = urlsplit(str(args.get("url") or "")).path
+        if "/issues" in fetch_path:
+            token_permissions["issues"] = "read"
+        elif "/pulls" in fetch_path:
+            token_permissions["pull_requests"] = "read"
+        elif "/actions" in fetch_path:
+            token_permissions["actions"] = "read"
+        elif "/check-runs" in fetch_path:
+            token_permissions["checks"] = "read"
+        elif "/status" in fetch_path:
+            token_permissions["statuses"] = "read"
     if name == "github_delete_file" and str(args.get("path") or "").lstrip("/").startswith(".github/workflows/"):
         token_permissions["workflows"] = "write"
     token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
     headers=_headers(token)
-    if name in {"github_delete_file", "github_delete_branch"}:
+    if name in {"github_list_repositories_by_installation","github_search_installed_repositories_v2",
+                "github_search_installed_repositories_streaming"}:
+        page = args.get("page",1)
+        limit = args.get("limit",args.get("per_page",100))
+        if name == "github_search_installed_repositories_streaming" and args.get("next_token"):
+            try: page = int(args["next_token"])
+            except (TypeError,ValueError): raise ValueError("next_token repository tidak valid.")
+        if isinstance(page,bool) or not isinstance(page,int) or page < 1:
+            raise ValueError("page repository harus integer positif.")
+        if isinstance(limit,bool) or not isinstance(limit,int) or not 1 <= limit <= 100:
+            raise ValueError("limit repository harus integer 1–100.")
+        matches=[]
+        scanned=0
+        max_pages=10 if name != "github_list_repositories_by_installation" else 1
+        for page_index in range(page,page+max_pages):
+            list_url=API+f"/installation/repositories?per_page=100&page={page_index}"
+            async with session.get(list_url,headers=headers,timeout=aiohttp.ClientTimeout(total=25),
+                                   allow_redirects=False) as response:
+                raw=await response.content.read(MAX_RESPONSE_BYTES+1)
+                if len(raw)>MAX_RESPONSE_BYTES:
+                    raise RuntimeError("Daftar repository instalasi melewati batas respons.")
+                if response.status!=200:
+                    raise RuntimeError(f"GitHub gagal membaca repository instalasi (HTTP {response.status}; request_id={_github_request_id(response)}).")
+                data=_parse_github_json(raw,response,name)
+            if not isinstance(data,dict) or not isinstance(data.get("repositories"),list):
+                raise RuntimeError("GitHub mengembalikan daftar repository dengan schema tidak valid.")
+            items=data["repositories"]
+            scanned += len(items)
+            for item in items:
+                if not isinstance(item,dict): continue
+                full_name=str(item.get("full_name") or "")
+                owner=str((item.get("owner") or {}).get("login") or "")
+                query=str(args.get("query") or "").casefold()
+                owner_prefix=str(args.get("owner_prefix") or "").casefold()
+                haystack=(full_name+" "+str(item.get("description") or "")+" "+owner).casefold()
+                if query and query not in haystack: continue
+                if owner_prefix and not owner.casefold().startswith(owner_prefix): continue
+                if args.get("include_archived") is False and item.get("archived") is True: continue
+                matches.append({"full_name":full_name,"name":item.get("name"),"private":item.get("private"),
+                                "default_branch":item.get("default_branch"),"description":item.get("description"),
+                                "owner":owner,"archived":item.get("archived")})
+                if len(matches)>=limit: break
+            if len(matches)>=limit or len(items)<100: break
+        return {"repositories":matches[:limit],"count":len(matches[:limit]),"scanned":scanned,
+                "next_token":str(page+1) if scanned >= 100 and name == "github_search_installed_repositories_streaming" else None,
+                "page":page}
+    if name in {"github_fetch","github_download_user_content"}:
+        current_url = str(args["url"])
+        parsed = urlsplit(current_url)
+        allowed_hosts = (
+            {"api.github.com","raw.githubusercontent.com"}
+            if name == "github_fetch"
+            else {"github.com","raw.githubusercontent.com","user-images.githubusercontent.com",
+                  "objects.githubusercontent.com","private-user-images.githubusercontent.com"}
+        )
+        def _valid_github_url(candidate):
+            part = urlsplit(candidate)
+            return (part.scheme == "https" and part.hostname in allowed_hosts
+                    and not part.username and not part.password and part.port in (None,443)
+                    and part.path.startswith("/"))
+        if not _valid_github_url(current_url):
+            raise ValueError("URL harus HTTPS dan berasal dari host GitHub yang diizinkan.")
+        if name == "github_fetch" and parsed.hostname == "api.github.com":
+            if not (parsed.path.startswith(("/repos/","/search/","/users/")) or parsed.path == "/rate_limit"):
+                raise ValueError("github_fetch hanya mengizinkan endpoint REST baca yang aman.")
+        if name == "github_download_user_content" and parsed.hostname == "github.com":
+            if not parsed.path.startswith("/user-attachments/assets/"):
+                raise ValueError("URL github.com harus berupa user-attachments/assets.")
+            source = urlsplit(str(args.get("source_url") or ""))
+            if (source.scheme != "https" or source.hostname != "github.com"
+                    or not ("/pull/" in source.path or "/issues/" in source.path)):
+                raise ValueError("source_url wajib berupa tautan PR atau issue GitHub asal attachment.")
+        limit_default = 512 * 1024
+        hard_limit = 1024 * 1024
+        limit = args.get("max_bytes",limit_default)
+        if isinstance(limit,bool) or not isinstance(limit,int) or not 1024 <= limit <= hard_limit:
+            raise ValueError(f"max_bytes harus 1.024–{hard_limit:,}.")
+        response = None
+        for redirect_count in range(4):
+            context = session.get(current_url,headers=headers,timeout=aiohttp.ClientTimeout(total=45),
+                                  allow_redirects=False)
+            async with context as response:
+                if response.status in {301,302,303,307,308} and name == "github_download_user_content":
+                    location = response.headers.get("Location")
+                    if not location or redirect_count >= 3:
+                        raise RuntimeError("Redirect attachment GitHub tidak valid atau terlalu banyak.")
+                    next_url = urljoin(current_url,location)
+                    if not _valid_github_url(next_url):
+                        raise RuntimeError("Redirect attachment menuju host di luar allowlist GitHub.")
+                    current_url = next_url
+                    continue
+                raw = await response.content.read(limit+1)
+                if len(raw) > limit:
+                    raise RuntimeError("Konten GitHub melewati batas unduhan yang diminta.")
+                if response.status != 200:
+                    raise RuntimeError(f"GitHub fetch gagal (HTTP {response.status}; request_id={_github_request_id(response)}).")
+                content_type = str(response.headers.get("Content-Type","application/octet-stream"))[:120]
+                try:
+                    decoded = raw.decode("utf-8")
+                    return {"url":str(response.url),"content_type":content_type,"content":decoded,"encoding":"utf-8"}
+                except UnicodeDecodeError:
+                    import base64
+                    return {"url":str(response.url),"content_type":content_type,
+                            "content":base64.b64encode(raw).decode("ascii"),"encoding":"base64"}
+        raise RuntimeError("Unduhan attachment GitHub tidak selesai.")
+    if name in {"github_list_pull_request_review_threads","github_resolve_review_thread",
+                "github_unresolve_review_thread","github_enable_auto_merge"}:
+        owner_repo = str(args.get("repository") or "").split("/", 1)
+        if name == "github_list_pull_request_review_threads":
+            if len(owner_repo) != 2:
+                raise ValueError("Repository harus owner/repository.")
+            query_text = """query($owner:String!,$name:String!,$number:Int!,$cursor:String){
+              repository(owner:$owner,name:$name){pullRequest(number:$number){
+                reviewThreads(first:100,after:$cursor){nodes{id,isResolved,path,line,comments(first:100){nodes{id,body,author{login},createdAt,updatedAt,originalLine}}}
+                pageInfo{hasNextPage,endCursor}}}}}"""
+            variables = {"owner":owner_repo[0],"name":owner_repo[1],"number":int(args["number"]),
+                         "cursor":args.get("cursor")}
+        elif name in {"github_resolve_review_thread","github_unresolve_review_thread"}:
+            action = "resolveReviewThread" if name == "github_resolve_review_thread" else "unresolveReviewThread"
+            query_text = f"""mutation($threadId:ID!){{{action}(input:{{threadId:$threadId}}){{thread{{id,isResolved}}}}}}"""
+            variables = {"threadId":args["thread_id"]}
+        else:
+            query_text = """mutation($pullRequestId:ID!,$mergeMethod:PullRequestMergeMethod!){
+              enablePullRequestAutoMerge(input:{pullRequestId:$pullRequestId,mergeMethod:$mergeMethod}){
+                pullRequest{autoMergeRequest{enabledAt,mergeMethod}}}}"""
+            variables = {"pullRequestId":args["pull_request_id"],
+                         "mergeMethod":args.get("merge_method","SQUASH")}
+        async with session.post(API + "/graphql", headers={**headers,"Content-Type":"application/json"},
+                                json={"query":query_text,"variables":variables},
+                                timeout=aiohttp.ClientTimeout(total=45),allow_redirects=False) as response:
+            raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise RuntimeError("Respons GraphQL GitHub melewati batas ukuran.")
+            if response.status != 200:
+                raise RuntimeError(f"GitHub GraphQL gagal (HTTP {response.status}; request_id={_github_request_id(response)}).")
+            data = _parse_github_json(raw,response,name)
+            if not isinstance(data,dict) or data.get("errors"):
+                errors = data.get("errors") if isinstance(data,dict) else None
+                raise RuntimeError("GitHub GraphQL mengembalikan error: " + json.dumps(errors,ensure_ascii=False)[:1000])
+            return {"operation":name,"data":data.get("data")}
+    if name in {"github_delete_file", "github_delete_branch", "github_update_ref"}:
         repository_url = _repo_base(args["repository"])
         async with session.get(
             repository_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
@@ -164,7 +398,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         if not isinstance(default_branch, str) or not default_branch:
             raise RuntimeError("GitHub tidak mengembalikan default branch yang valid; penghapusan dibatalkan.")
         if target_branch == default_branch:
-            raise ValueError("Clouzer tidak boleh menghapus file atau branch default repository.")
+            raise ValueError("Clouzer tidak boleh menghapus atau memindahkan ref branch default repository.")
     if name=="github_wait_for_workflow_run":
         timeout_seconds=args.get("timeout_seconds",180)
         if isinstance(timeout_seconds,bool) or not isinstance(timeout_seconds,int) or not 15<=timeout_seconds<=300:
@@ -189,7 +423,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             await asyncio.sleep(8)
         return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
                 "html_url":last.get("html_url"),"completed":False,"timed_out":True}
-    base=API if name in {"github_get_rate_limit","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"} else _repo_base(args.get("repository"))
+    base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_fetch","github_download_user_content","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests","github_search_repositories"} else _repo_base(args.get("repository"))
     path=endpoint
     for key in re.findall(r"\{([a-z_]+)\}",endpoint):
         if key=="path" and not args.get("path"):
@@ -213,8 +447,12 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     if name=="github_list_commits" and args.get("branch"):
         query["sha"]=str(args["branch"])
         query.pop("branch",None)
-    if name in {"github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests"}:
+    if name == "github_fetch_commit_workflow_runs":
+        query["head_sha"] = str(args["head_sha"])
+    if name in {"github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests","github_search_repositories"}:
         q=str(args["query"])
+        if name == "github_search_repositories" and args.get("org"):
+            q += " org:" + str(args["org"])
         if args.get("repository"): q += " repo:"+str(args["repository"])
         if name=="github_search_pull_requests" and "is:pr" not in q: q += " is:pr"
         if name=="github_search_issues" and "is:issue" not in q: q += " is:issue"
@@ -229,22 +467,57 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         payload={k:v for k,v in payload.items() if v is not None}
     if method=="DELETE":
         payload={k:args[k] for k in body_fields if k in args}
+    if name in {"github_get_pr_diff","github_fetch_pr_patch"}:
+        headers = {**headers, "Accept": "application/vnd.github.diff" if name == "github_get_pr_diff" else "application/vnd.github.patch"}
     req=getattr(session,method.lower())
     async with req(url,headers={**headers,**({"Content-Type":"application/json"} if payload else {})},
                    json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),
                    allow_redirects=(name in {"github_get_workflow_job_logs","github_download_workflow_artifact"})) as response:
-        if name=="github_download_workflow_artifact":
-            if response.status!=200:
-                raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
-            return {"artifact_id":args["artifact_id"],"download_url":str(response.url),
-                    "expires":"temporary GitHub Actions artifact URL","note":"Tautan sementara; unduh ZIP yang berisi artifact build."}
-        response_limit = 8 * 1024 * 1024 if name == "github_get_workflow_job_logs" else MAX_RESPONSE_BYTES
+        response_limit = (
+            20 * 1024 * 1024 if name == "github_download_workflow_artifact"
+            else (8 * 1024 * 1024 if name == "github_get_workflow_job_logs" else MAX_RESPONSE_BYTES)
+        )
         raw=await response.content.read(response_limit+1)
         if len(raw)>response_limit:
             raise RuntimeError(
                 f"Respons GitHub melewati batas {response_limit // (1024 * 1024)} MB; "
                 "persempit hasil dengan filter atau pagination."
             )
+        if name in {"github_get_pr_diff","github_fetch_pr_patch"}:
+            if response.status != 200:
+                raise RuntimeError(f"GitHub gagal mengambil diff PR (HTTP {response.status}; request_id={_github_request_id(response)}).")
+            return {"operation":name,"diff":raw.decode("utf-8",errors="replace"),"truncated":False}
+        if name == "github_download_workflow_artifact":
+            if response.status != 200:
+                raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
+            files = []
+            total_uncompressed = 0
+            text_budget = 500_000
+            text_exts = {".txt",".log",".json",".xml",".yaml",".yml",".md",".csv",".html",".js",".py",".kt",".java",".gradle",".toml",".ini",".properties",".sh"}
+            try:
+                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                    for item in archive.infolist()[:100]:
+                        if item.is_dir():
+                            continue
+                        total_uncompressed += max(0, int(item.file_size or 0))
+                        record = {"path":item.filename[:500],"size_bytes":int(item.file_size or 0)}
+                        suffix = item.filename.rsplit(".",1)[-1].lower() if "." in item.filename else ""
+                        if "." + suffix in text_exts and item.file_size <= 2 * 1024 * 1024 and text_budget > 0:
+                            content = archive.read(item)
+                            decoded = content.decode("utf-8",errors="replace")
+                            preview = decoded[:min(100_000,text_budget)]
+                            record["text"] = preview
+                            record["truncated"] = len(decoded) > len(preview)
+                            text_budget -= len(preview)
+                        files.append(record)
+                        if len(files) >= 100 or total_uncompressed >= 20 * 1024 * 1024:
+                            break
+            except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+                raise RuntimeError("Artifact GitHub bukan ZIP valid atau gagal diekstrak dengan aman.") from exc
+            return {"artifact_id":args["artifact_id"],"download_url":str(response.url),
+                    "archive_bytes":len(raw),"files":files,
+                    "truncated":len(files) >= 100 or total_uncompressed >= 20 * 1024 * 1024,
+                    "note":"File teks diekstrak terbatas untuk inspeksi; file biner ditampilkan sebagai metadata."}
         expected_status = ({200} if method=="GET" else
                            ({200,204} if method=="DELETE" else
                             ({204} if name=="github_dispatch_workflow" or name in {"github_cancel_workflow_run","github_rerun_workflow_run"} else {200,201})))

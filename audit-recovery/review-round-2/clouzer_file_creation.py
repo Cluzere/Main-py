@@ -24,8 +24,8 @@ _FORMAT_PATTERNS = {
     "rtf": re.compile(r"(?<![a-z0-9])(?:\.rtf|rtf|rich text format)(?![a-z0-9])", re.I),
     "odt": re.compile(r"(?<![a-z0-9])(?:\.odt|odt|opendocument)(?![a-z0-9])", re.I),
 }
-_CREATE_RE = re.compile(r"\b(?:buatkan|bikinkan|bikin|buat|jadikan|simpan|ekspor|export|generate|create|susun)\b", re.I)
-_EXPLICIT_ACTION_RE = re.compile(r"\b(?:buatkan|bikinkan|tolong buat|tolong bikin|buat file|bikin file|jadikan file|simpan sebagai|export ke)\b", re.I)
+_CREATE_RE = re.compile(r"\b(?:membuatkan|membuat|buatkan|bikinkan|bikin|buat|menyusun|susun|menghasilkan|hasilkan|jadikan|simpan|mengekspor|ekspor|export|generate|create)\b", re.I)
+_EXPLICIT_ACTION_RE = re.compile(r"\b(?:buatkan|bikinkan|tolong buat|tolong bikin|tolong membuat|tolong menyusun|buat file|bikin file|jadikan file|simpan sebagai|export ke)\b", re.I)
 
 _FILE_RETRY_COMMAND_RE = re.compile(
     r"^(?:ulangi|ulang|coba lagi|buat lagi|lanjutkan|lanjut|teruskan|retry)(?:\s+(?:dong|ya|tolong|please))*[.!?]*$",
@@ -100,24 +100,73 @@ def normalize_pending_file_task(raw: object) -> dict | None:
 
 
 def detect_requested_file_format(prompt: str) -> str | None:
+    """Return a format only for a positive create/export action targeting it.
+
+    Mentions in read, audit, prohibition, and capability requests are not
+    generation intent. Clauses are evaluated independently so a later positive
+    request ("jangan buat MD, tapi buat PDF") still works.
+    """
     value = str(prompt or "").strip()
-    if not value or not _CREATE_RE.search(value):
+    if not value:
         return None
     low = value.lower()
-    # Detect interrogative requests by their sentence form, not by isolated
-    # capability words anywhere in the specification. A document request may
-    # legitimately contain phrases such as "teks dapat diseleksi".
     starts_as_question = bool(re.match(
         r"^\s*(?:apakah|bisakah|dapatkah|mampukah|sudahkah|udahkah)\b", low
     ))
     capability_question = low.rstrip().endswith("?") and bool(re.search(
         r"\b(?:bisa|dapat|mampu|sudah|udah)\b", low
     ))
+    clauses = re.split(
+        r"[!?;\n]+|\.(?=\s|$)|\b(?:tapi|tetapi|namun|melainkan|but|however)\b|,"
+        r"\s*(?=(?:jangan|jgn|tidak|bukan|dilarang|tanpa|hindari|never|do not|don't|"
+        r"membuatkan|membuat|buatkan|bikinkan|bikin|buat|menyusun|menyusun|susun|menghasilkan|hasilkan|jadikan|simpan|mengekspor|ekspor|export|generate|create)\b)",
+        value,
+        flags=re.I,
+    )
+    negative_clause = re.compile(
+        r"\b(?:jangan|jgn|tidak|bukan|dilarang|tanpa|hindari|never|do not|don't|"
+        r"must not|not allowed)\b", re.I
+    )
+    positive_actions = []
+    positive_formats = []
+    for clause in clauses:
+        segment = clause.strip()
+        if not segment or negative_clause.search(segment):
+            continue
+        action = _CREATE_RE.search(segment)
+        if action:
+            positive_actions.append(action)
+            for fmt, pattern in _FORMAT_PATTERNS.items():
+                match = pattern.search(segment)
+                if not match or match.start() < action.end():
+                    continue
+                if fmt == "md" and not re.search(
+                    r"\b(?:file|dokumen|berkas|lampiran|attachment|simpan|ekspor|export|unduh|download)\b",
+                    segment,
+                    re.I,
+                ):
+                    # Markdown is also a chat formatting convention; only create
+                    # an attachment when the user explicitly asks for a file/artifact.
+                    continue
+                between = segment[action.end():match.start()]
+                # A filename mentioned as an input/source is not an output format.
+                if re.search(r"\b(?:dari|from|berdasarkan|sumber|source)\b", between, re.I):
+                    continue
+                # "buat ringkasan file README.md" asks to summarize an input file,
+                # not to generate another Markdown attachment.
+                if match.start() > 0 and segment[match.start() - 1] == "." and re.search(
+                    r"\b(?:ringkasan|rangkum|summary|summarize|summarise)\s+(?:file\s+)?"
+                    r"[A-Za-z0-9_-]+\.[A-Za-z0-9]+\b",
+                    between + match.group(0),
+                    re.I,
+                ):
+                    continue
+                positive_formats.append((match.start(), fmt))
+    if not positive_actions:
+        return None
     if (starts_as_question or capability_question) and not _EXPLICIT_ACTION_RE.search(low):
         return None
-    matches = [(match.start(), fmt) for fmt, pattern in _FORMAT_PATTERNS.items() if (match := pattern.search(value))]
-    return min(matches)[1] if matches else None
-
+    return min(positive_formats)[1] if positive_formats else None
 
 def build_file_generation_system_instruction(format_name: str, prompt: str = "") -> str:
     """Explain the local file-generation architecture to the model for file requests."""
