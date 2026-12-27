@@ -5935,9 +5935,9 @@ class ClouzerBot(commands.Bot):
         else:
             # Keep long reasoning bounded without killing a valid quiet SSE interval too early.
             timeout = (
-                aiohttp.ClientTimeout(total=600, connect=20, sock_connect=20, sock_read=300)
+                aiohttp.ClientTimeout(total=300, connect=20, sock_connect=20, sock_read=180)
                 if mode == "full"
-                else aiohttp.ClientTimeout(total=360, connect=20, sock_connect=20, sock_read=240)
+                else aiohttp.ClientTimeout(total=180, connect=20, sock_connect=20, sock_read=120)
             )
 
         instructions, input_items = self.to_responses_input(messages)
