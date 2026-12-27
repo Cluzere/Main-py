@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import logging
 import unittest
 from pathlib import Path
 
@@ -15,7 +16,20 @@ def load_progress_class(editor):
     )
     module = ast.Module(body=[node], type_ignores=[])
     ast.fix_missing_locations(module)
-    namespace = {"asyncio": asyncio, "edit_turn_status_message": editor}
+    splitter_node = next(
+        item for item in TREE.body
+        if isinstance(item, ast.FunctionDef) and item.name == "split_discord_chunks"
+    )
+    splitter_module = ast.Module(body=[splitter_node], type_ignores=[])
+    ast.fix_missing_locations(splitter_module)
+    namespace = {
+        "asyncio": asyncio,
+        "logging": logging,
+        "edit_turn_status_message": editor,
+        "DISCORD_MSG_CHUNK_LIMIT": 1900,
+    }
+    exec(compile(splitter_module, str(SOURCE), "exec"), namespace)
+    namespace["split_discord_chunks"] = namespace["split_discord_chunks"]
     exec(compile(module, str(SOURCE), "exec"), namespace)
     return namespace["LiveResponseProgress"]
 
@@ -57,6 +71,62 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(edits), 1)
         self.assertEqual(edits[0][0], "answer_stream_delta")
         self.assertEqual(edits[0][1], "latest complete prefix ▌")
+
+    async def test_long_response_streams_into_new_blocks_before_completion(self):
+        edits = []
+        registry = {}
+
+        class Message:
+            def __init__(self, channel, message_id, content):
+                self.channel = channel
+                self.id = message_id
+                self.content = content
+
+            async def edit(self, *, content):
+                self.content = content
+
+            async def delete(self):
+                self.content = ""
+
+        class Channel:
+            def __init__(self):
+                self.messages = []
+
+            async def send(self, content):
+                message = Message(self, len(self.messages) + 2, content)
+                self.messages.append(message)
+                return message
+
+        class Target:
+            def __init__(self):
+                self.id = 1
+                self.channel = Channel()
+                self.content = ""
+
+        async def editor(target, *, stage, content):
+            edits.append((stage, content))
+            if hasattr(target, "content"):
+                target.content = content
+            return True
+
+        target = Target()
+        progress_type = load_progress_class(editor)
+        loop = asyncio.get_running_loop()
+        progress = progress_type(
+            target, started_at=loop.time(), status_text="thinking",
+            delivery_registry=registry, interval=0.02, heartbeat_interval=1.0,
+        )
+        task = asyncio.create_task(progress.run())
+        long_text = ("a" * 1900) + ("b" * 150)
+        progress.update(long_text)
+        await asyncio.sleep(0.08)
+        self.assertIn(1, registry)
+        self.assertEqual(len(registry[1]), 2)
+        self.assertEqual(len(registry[1][0].content), 1900)
+        self.assertEqual(registry[1][1].content, "b" * 150 + " ▌")
+        progress.stop("done")
+        await task
+        self.assertEqual(registry[1][1].content, "b" * 150)
 
     async def test_quiet_model_emits_heartbeat_without_stream_tokens(self):
         edits = []
