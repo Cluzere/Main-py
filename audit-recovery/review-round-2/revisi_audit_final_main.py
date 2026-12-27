@@ -2248,25 +2248,28 @@ class AIResumeView(discord.ui.View):
                     split_discord_chunks(preserved_text, limit=DISCORD_MSG_CHUNK_LIMIT)
                     if preserved_text else []
                 )
-                if preserved_chunks:
-                    if live_messages:
-                        for index, chunk in enumerate(preserved_chunks):
-                            if index < len(live_messages):
-                                await live_messages[index].edit(content=chunk, view=None)
-                            else:
-                                await interaction.channel.send(chunk)
-                        for extra_message in live_messages[len(preserved_chunks):]:
-                            try:
-                                await extra_message.delete()
-                            except Exception:
-                                logging.warning("[RESUME] extra interrupted block cleanup failed", exc_info=True)
-                    else:
-                        for chunk in preserved_chunks:
+                if preserved_chunks and live_messages:
+                    for index, chunk in enumerate(preserved_chunks):
+                        if index < len(live_messages):
+                            await live_messages[index].edit(content=chunk, view=None)
+                        else:
                             await interaction.channel.send(chunk)
+                    for extra_message in live_messages[len(preserved_chunks):]:
+                        try:
+                            await extra_message.delete()
+                        except Exception:
+                            logging.warning("[RESUME] extra interrupted block cleanup failed", exc_info=True)
                     if checkpoint.get("final_text"):
                         checkpoint["delivery_offset"] = len(preserved_chunks)
+                elif preserved_chunks and not checkpoint.get("final_text"):
+                    for chunk in preserved_chunks:
+                        await interaction.channel.send(chunk)
 
-                has_preserved_blocks = bool(live_messages or preserved_chunks)
+                has_preserved_blocks = bool(
+                    live_messages
+                    or (checkpoint.get("final_text") and int(checkpoint.get("delivery_offset", 0)) > 0)
+                    or (not checkpoint.get("final_text") and preserved_chunks)
+                )
                 error_message = (
                     "⚠️ Resume gagal: " + safe_exc_text(exc)
                     + ("\nTeks yang sempat diterima dipertahankan pada blok sebelumnya." if has_preserved_blocks else "")
