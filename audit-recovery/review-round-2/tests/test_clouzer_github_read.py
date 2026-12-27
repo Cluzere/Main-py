@@ -47,6 +47,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["chunks_read"], 3)
         self.assertEqual([x["offset"] for x in calls], [0, 4, 8])
         self.assertTrue(all(x["max_chars"] == CHUNK_CHARS for x in calls))
+        self.assertEqual([x["_cache_continuation"] for x in calls], [False, True, True])
         self.assertEqual(CHUNK_CHARS, 250_000)
         self.assertEqual(progress[-1]["read_chars"], len(source))
 
@@ -221,6 +222,13 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         intent, files = github_read_request_metadata("Ringkas file README.md dari Cluzere/Main-py")
         self.assertTrue(intent)
         self.assertEqual(files, {"readme.md"})
+
+    def test_detects_project_audit_as_github_read_intent(self):
+        intent, files = github_read_request_metadata(
+            "Audit total proyek Cluzere/Main-py, baca dan periksa seluruh source yang berjalan"
+        )
+        self.assertTrue(intent)
+        self.assertEqual(files, set())
 
     def test_detects_review_and_summary_intent(self):
         intent, files = github_read_request_metadata("Tolong rangkum MASTER_MEMORY_CLASHER_AI.md")
