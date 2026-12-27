@@ -236,7 +236,8 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         resume_handler = SOURCE_TEXT[start:end]
         self.assertIn("interaction.followup.send(", resume_handler)
         self.assertIn('await interaction.message.edit(view=None)', resume_handler)
-        self.assertIn("await interaction.channel.send(chunks[index])", resume_handler)
+        self.assertIn("interaction.channel.send(", resume_handler)
+        self.assertIn("view=response_view if is_last else None", resume_handler)
         self.assertIn('checkpoint["message_id"] = int(resume_status.id)', resume_handler)
         self.assertNotIn("interaction.message.edit(content=chunks[0]", resume_handler)
 
