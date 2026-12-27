@@ -35,6 +35,7 @@ from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activ
 from clouzer_github_finalization import synthesize_github_final_response
 from clouzer_github_read import (
     read_complete_github_file,
+    GitHubReadContextBudgetExceeded,
     github_read_request_metadata,
     github_requested_file_matches,
     select_github_read_recovery_tools,
@@ -7293,6 +7294,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_read_completed_paths = set()
                     github_read_failed_paths = set()
                     github_read_not_found_paths = set()
+                    github_read_deferred_paths = set()
                     github_failed_calls = []
                     github_read_context_chars = 0
                     github_orchestration_started = time.monotonic()
@@ -7359,12 +7361,16 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                                 + "` — " + str(percent) + "% selesai*"
                                             ),
                                         )
+                                    remaining_read_budget = max(
+                                        0, MAX_GITHUB_READ_CONTEXT_CHARS - github_read_context_chars
+                                    )
                                     result = await read_complete_github_file(
                                         execute_github_tool,
                                         user.id,
                                         github_args,
                                         self.http_session,
                                         progress_callback=_github_read_progress,
+                                        max_total_chars=remaining_read_budget,
                                     )
                                     read_content_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
                                     if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
@@ -7375,6 +7381,15 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         )
                                     github_read_context_chars += read_content_chars
                                 elif github_call.get("name") == "github_read_file_segment":
+                                    remaining_read_budget = max(
+                                        0, MAX_GITHUB_READ_CONTEXT_CHARS - github_read_context_chars
+                                    )
+                                    requested_segment_chars = github_args.get("max_chars", 12000)
+                                    if isinstance(requested_segment_chars, bool) or not isinstance(requested_segment_chars, int):
+                                        requested_segment_chars = 12000
+                                    if remaining_read_budget < 1000:
+                                        raise GitHubReadContextBudgetExceeded(1000, remaining_read_budget)
+                                    github_args["max_chars"] = min(requested_segment_chars, remaining_read_budget)
                                     result = await execute_github_tool(
                                         user.id, github_call["name"], github_args, self.http_session
                                     )
@@ -7424,6 +7439,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     time.monotonic() - github_tool_started,
                                 )
                             except Exception as plugin_exc:
+                                context_budget_deferred = isinstance(plugin_exc, GitHubReadContextBudgetExceeded)
                                 github_error_text = safe_exc_text(plugin_exc)
                                 logging.warning(
                                     "[GITHUB-TOOL-DIAG] user_id=%s tool=%s elapsed=%.3fs error=%s",
@@ -7436,7 +7452,16 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     failed_tool_name in {"github_read_file", "github_read_file_segment"}
                                     and re.search(r"\bHTTP\s+404\b", github_error_text, re.I) is not None
                                 )
-                                if deterministic_file_404:
+                                if context_budget_deferred:
+                                    if failed_path:
+                                        github_read_deferred_paths.add(failed_path)
+                                    github_read_seen = True
+                                    github_read_incomplete = False
+                                    logging.info(
+                                        "[GITHUB-READ-ORCHESTRATION] user_id=%s path=%s deferred=context_budget detail=%s",
+                                        user.id, failed_path[:180], github_error_text[:160],
+                                    )
+                                elif deterministic_file_404:
                                     # A missing/inaccessible path is not a transient stream failure.
                                     # Do not checkpoint and replay the identical 404 forever; feed
                                     # the failure to the model so it can rediscover or report the path.
@@ -7446,7 +7471,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         "[GITHUB-READ-ORCHESTRATION] user_id=%s tool=%s path=%s terminal=not_found",
                                         user.id, failed_tool_name, failed_path[:180],
                                     )
-                                else:
+                                elif not context_budget_deferred:
                                     github_last_error = (
                                         failed_tool_name or "GitHub tool"
                                     ) + ": " + type(plugin_exc).__name__ + ": " + github_error_text[:300]
@@ -7572,7 +7597,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             requested_path for requested_path in requested_file_paths
                             if not any(
                                 github_requested_file_matches(requested_path, actual_path)
-                                for actual_path in github_read_completed_paths | github_read_not_found_paths
+                                for actual_path in github_read_completed_paths | github_read_not_found_paths | github_read_deferred_paths
                             )
                         }
                         not_found_requested = {
@@ -7594,7 +7619,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             reply_text = (
                                 (reply_text + "\n\n") if reply_text else ""
                             ) + "⚠️ Pembacaan belum lengkap. File yang belum terverifikasi selesai: " + ", ".join(sorted(not_completed)) + "."
-                        if not requested_file_paths and not github_read_completed_paths:
+                        if not requested_file_paths and not github_read_completed_paths and not github_read_deferred_paths:
                             logging.error(
                                 "[GITHUB-READ-ORCHESTRATION] user_id=%s no_content_file_verified=true rounds=%d calls=%d",
                                 user.id, github_round, github_total_calls,
@@ -7667,6 +7692,17 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             f"({synthesis_reason}). Hasil tool dipertahankan untuk Resume.",
                             partial_text="",
                         )
+
+                if github_read_deferred_paths:
+                    deferred_names = ", ".join(sorted(github_read_deferred_paths)[:5])
+                    deferred_extra = max(0, len(github_read_deferred_paths) - 5)
+                    deferred_note = (
+                        "ℹ️ Batas konteks per giliran tercapai. File berikut ditunda sebelum seluruh isinya diunduh: "
+                        + deferred_names
+                        + (f" (+{deferred_extra} file lain)" if deferred_extra else "")
+                        + ". Hasil file yang sudah dibaca tetap dipertahankan; tidak ada klaim bahwa file tertunda sudah dianalisis."
+                    )
+                    reply_text = ((reply_text + "\n\n") if reply_text else "") + deferred_note
 
                 if github_read_intent and not github_calls and github_route_failure:
                     reply_text = (
