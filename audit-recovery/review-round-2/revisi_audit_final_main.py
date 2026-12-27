@@ -3078,6 +3078,14 @@ async def acquire_lock_with_heartbeat(
         if not acquire_task.done():
             acquire_task.cancel()
         await asyncio.gather(acquire_task, return_exceptions=True)
+        # Close the deadline/admission race: if lock.acquire() won just as the
+        # timeout or cancellation fired, release its reservation before raising.
+        if acquire_task.done() and not acquire_task.cancelled():
+            try:
+                if acquire_task.result():
+                    lock.release()
+            except Exception:
+                pass
         raise
 
 
