@@ -1,6 +1,12 @@
 name: GitHub context budget regression
 
 on:
+  push:
+    branches:
+      - fix/github-context-budget-batching
+    paths:
+      - "audit-recovery/review-round-2/**"
+      - ".github/workflows/github-context-budget.yml"
   pull_request:
     branches:
       - audit-recovery-gpt-2026-11-23
