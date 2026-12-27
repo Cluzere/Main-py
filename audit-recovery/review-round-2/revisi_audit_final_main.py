@@ -3027,13 +3027,14 @@ async def acquire_lock_with_heartbeat(
 
 
 class LiveResponseProgress:
-    """Coalesce Discord edits off the SSE reader and preserve a separate status block during long pauses."""
+    """Stream stable Discord-sized answer blocks without waiting for response.completed."""
 
     def __init__(self, target_msg, *, started_at: float, status_text: str,
-                 interval: float = 1.5, heartbeat_interval: float = 12.0):
+                 delivery_registry=None, interval: float = 1.5, heartbeat_interval: float = 12.0):
         self.target_msg = target_msg
         self.started_at = started_at
         self.status_text = status_text
+        self.delivery_registry = delivery_registry
         self.interval = max(0.05, float(interval))
         self.heartbeat_interval = max(0.05, float(heartbeat_interval))
         self.latest_text = ""
@@ -3042,11 +3043,17 @@ class LiveResponseProgress:
         self.final_status = None
         self.status_message = None
         self.resumed = False
+        self.answer_messages = [target_msg]
+        self.displayed_chunks = [""]
         self.wake = asyncio.Event()
         now = asyncio.get_running_loop().time()
         self.last_edit = now
         self.last_delta_at = now
         self.last_status_at = now
+
+    def _register_answer_messages(self) -> None:
+        if isinstance(self.delivery_registry, dict) and getattr(self.target_msg, "id", None):
+            self.delivery_registry[int(self.target_msg.id)] = list(self.answer_messages)
 
     def update(self, text: str) -> None:
         self.latest_text = str(text or "")
@@ -3060,6 +3067,42 @@ class LiveResponseProgress:
         self.final_status = final_status
         self.stopped = True
         self.wake.set()
+
+    async def _sync_answer_chunks(self, text: str, *, finalize: bool = False) -> bool:
+        chunks = split_discord_chunks(text, limit=DISCORD_MSG_CHUNK_LIMIT)
+        if not chunks:
+            return True
+
+        while len(self.answer_messages) < len(chunks):
+            index = len(self.answer_messages)
+            content = chunks[index] + (" ▌" if index == len(chunks) - 1 and not finalize else "")
+            try:
+                message = await self.target_msg.channel.send(content)
+            except Exception:
+                logging.warning("[RESPONSES-PROGRESS] failed to send live answer block index=%s", index, exc_info=True)
+                self.dirty = True
+                return False
+            self.answer_messages.append(message)
+            self.displayed_chunks.append(content)
+            self._register_answer_messages()
+
+        for index, chunk in enumerate(chunks):
+            content = chunk + (" ▌" if index == len(chunks) - 1 and not finalize else "")
+            if index >= len(self.answer_messages):
+                break
+            if self.displayed_chunks[index] == content:
+                continue
+            success = await edit_turn_status_message(
+                self.answer_messages[index],
+                stage="answer_stream_delta",
+                content=content,
+            )
+            if not success:
+                self.dirty = True
+                return False
+            self.displayed_chunks[index] = content
+        self._register_answer_messages()
+        return True
 
     async def _edit_status_block(self, content: str, stage: str) -> None:
         if self.status_message is None:
@@ -3076,12 +3119,15 @@ class LiveResponseProgress:
         loop = asyncio.get_running_loop()
         while True:
             if self.stopped:
+                if self.latest_text:
+                    await self._sync_answer_chunks(self.latest_text, finalize=True)
                 if self.status_message is not None and self.final_status:
                     await edit_turn_status_message(
                         self.status_message,
                         stage="answer_stream_finished",
                         content=self.final_status,
                     )
+                self._register_answer_messages()
                 return
 
             now = loop.time()
@@ -3111,9 +3157,7 @@ class LiveResponseProgress:
 
             if self.dirty and now - self.last_edit >= self.interval:
                 snapshot = self.latest_text
-                success = await edit_turn_status_message(
-                    self.target_msg, stage="answer_stream_delta", content=snapshot + " ▌"
-                )
+                success = await self._sync_answer_chunks(snapshot, finalize=False)
                 if success and snapshot == self.latest_text:
                     self.dirty = False
                 self.last_edit = loop.time()
@@ -3143,6 +3187,7 @@ class ClouzerBot(commands.Bot):
         intents.members = DISCORD_PROFILE_CONTEXT_ENABLED
         super().__init__(command_prefix="!", intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.http_session: aiohttp.ClientSession | None = None
+        self.live_stream_deliveries: dict[int, list[discord.Message]] = {}
         self.guild_locks: dict[str, asyncio.Lock] = {}
         self.guild_lock_refs: dict[str, int] = {}
         # Ingress FIFO starts before attachment downloads/parsing, preserving
@@ -6100,6 +6145,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     target_msg,
                     started_at=_diag_request_start,
                     status_text="💭 *Sedang berpikir dan menunggu keluaran model...*",
+                    delivery_registry=self.live_stream_deliveries,
                 )
                 live_progress_task = asyncio.create_task(live_progress.run())
             try:
