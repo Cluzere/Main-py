@@ -2921,6 +2921,63 @@ async def edit_turn_status_message(target_msg, *, stage: str, content: str):
     return True
 
 
+class LiveResponseProgress:
+    """Coalesce Discord edits off the SSE reader so slow REST calls never stall token intake."""
+
+    def __init__(self, target_msg, *, started_at: float, status_text: str,
+                 interval: float = 1.5, heartbeat_interval: float = 12.0):
+        self.target_msg = target_msg
+        self.started_at = started_at
+        self.status_text = status_text
+        self.interval = max(1.0, float(interval))
+        self.heartbeat_interval = max(5.0, float(heartbeat_interval))
+        self.latest_text = ""
+        self.dirty = False
+        self.stopped = False
+        self.wake = asyncio.Event()
+        self.last_edit = asyncio.get_running_loop().time()
+        self.last_heartbeat = self.last_edit
+
+    def update(self, text: str) -> None:
+        self.latest_text = str(text or "")
+        self.dirty = bool(self.latest_text)
+        self.wake.set()
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.wake.set()
+
+    async def run(self) -> None:
+        loop = asyncio.get_running_loop()
+        while not self.stopped:
+            now = loop.time()
+            deadline = self.last_edit + self.interval if self.dirty else self.last_heartbeat + self.heartbeat_interval
+            try:
+                await asyncio.wait_for(self.wake.wait(), timeout=max(0.05, deadline - now))
+            except asyncio.TimeoutError:
+                pass
+            self.wake.clear()
+            if self.stopped:
+                break
+            now = loop.time()
+            if self.dirty and now - self.last_edit >= self.interval:
+                snapshot = self.latest_text
+                success = await edit_turn_status_message(
+                    self.target_msg, stage="answer_stream_delta", content=snapshot + " ▌"
+                )
+                if success and snapshot == self.latest_text:
+                    self.dirty = False
+                self.last_edit = loop.time()
+            elif not self.latest_text and now - self.last_heartbeat >= self.heartbeat_interval:
+                elapsed = max(0, int(now - self.started_at))
+                await edit_turn_status_message(
+                    self.target_msg,
+                    stage="answer_stream_heartbeat",
+                    content=f"{self.status_text} ({elapsed} dtk)",
+                )
+                self.last_heartbeat = loop.time()
+
+
 class ClouzerBot(commands.Bot):
     _EMBEDDED_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif")
 
@@ -5604,6 +5661,7 @@ class ClouzerBot(commands.Bot):
                 for attempt in range(2):
                     attempt_diag = dict(diag)
                     attempt_diag["attempt"] = attempt + 1
+                    attempt_started = _diag_loop.time()
                     try:
                         text, calls = await self._run_responses_ai_impl(
                             messages, target_msg, mode,
@@ -5630,7 +5688,13 @@ class ClouzerBot(commands.Bot):
                             )
                             and "first_event_seconds" not in attempt_diag
                         )
-                        if attempt == 0 and safe_gateway_failure:
+                        attempt_elapsed = _diag_loop.time() - attempt_started
+                        safe_pre_stream_timeout = (
+                            isinstance(exc, TimeoutError)
+                            and "first_event_seconds" not in attempt_diag
+                            and attempt_elapsed <= 30.0
+                        )
+                        if attempt == 0 and (safe_gateway_failure or safe_pre_stream_timeout):
                             retry_allowed, _retry_wait = await asyncio.to_thread(
                                 self.global_budget.acquire, "responses"
                             )
@@ -5639,9 +5703,10 @@ class ClouzerBot(commands.Bot):
                                     "Anggaran API global harian tercapai; retry Responses dibatalkan "
                                     "agar batas penggunaan tetap dipatuhi."
                                 ) from exc
+                            retry_reason = "pre_stream_timeout" if safe_pre_stream_timeout else "upstream_gateway_failure"
                             logging.warning(
-                                "[RESPONSES-RETRY] request_id=%s status=upstream_gateway_failure attempt=1",
-                                diag.get("request_id"),
+                                "[RESPONSES-RETRY] request_id=%s status=%s attempt=1 elapsed=%.3fs",
+                                diag.get("request_id"), retry_reason, attempt_elapsed,
                             )
                             await asyncio.sleep(0.5)
                             continue
@@ -5696,7 +5761,12 @@ class ClouzerBot(commands.Bot):
                 file_format, FILE_GENERATION_TIMEOUT_SECONDS, FILE_GENERATION_SOCK_READ_SECONDS
             ))
         else:
-            timeout = aiohttp.ClientTimeout(total=300, sock_read=180) if mode == "full" else aiohttp.ClientTimeout(total=180, sock_read=120)
+            # Keep long reasoning bounded without killing a valid quiet SSE interval too early.
+            timeout = (
+                aiohttp.ClientTimeout(total=600, connect=20, sock_connect=20, sock_read=300)
+                if mode == "full"
+                else aiohttp.ClientTimeout(total=360, connect=20, sock_connect=20, sock_read=240)
+            )
 
         instructions, input_items = self.to_responses_input(messages)
         if mode == "full" and not file_generation:
@@ -5830,6 +5900,15 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 raise RuntimeError(f"Responses HTTP {resp.status}: {err_text[:300]}")
 
             sse_state = {"buffer": bytearray(), "total": 0, "eof": False}
+            live_progress = None
+            live_progress_task = None
+            if not file_generation and target_msg is not None:
+                live_progress = LiveResponseProgress(
+                    target_msg,
+                    started_at=_diag_request_start,
+                    status_text="💭 *Sedang berpikir dan menunggu keluaran model...*",
+                )
+                live_progress_task = asyncio.create_task(live_progress.run())
             try:
                 while True:
                     if file_generation:
@@ -5971,15 +6050,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             # Do not stream raw document source into Discord. It adds
                             # message edits/rate-limit pressure and exposes a partial
                             # draft that users can mistake for the finished deliverable.
-                            if not file_generation and now - last_edit >= 0.8 and cleaned_live and len(cleaned_live) <= DISCORD_MSG_CHUNK_LIMIT:
-                                await edit_turn_status_message(
-                                    target_msg,
-                                    stage="answer_stream_delta",
-                                    content=cleaned_live + " ▌",
-                                )
-                                # Rate-limit attempts even when Discord rejects an edit;
-                                # otherwise every subsequent token can trigger another retry.
-                                last_edit = now
+                            if not file_generation and live_progress is not None and cleaned_live and len(cleaned_live) <= DISCORD_MSG_CHUNK_LIMIT:
+                                # Update memory only; the background worker coalesces bursts
+                                # and edits Discord without blocking the SSE reader.
+                                live_progress.update(cleaned_live)
 
                     elif etype == "response.output_item.done":
                         item = event.get("item", {})
@@ -6072,6 +6146,12 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         partial_text=raw_full_text,
                     ) from stream_exc
                 raise
+            finally:
+                if live_progress is not None:
+                    live_progress.stop()
+                if live_progress_task is not None:
+                    live_progress_task.cancel()
+                    await asyncio.gather(live_progress_task, return_exceptions=True)
         if not response_completed:
             if raw_full_text:
                 raise ResponsesStreamInterrupted(
