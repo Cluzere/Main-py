@@ -131,6 +131,29 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["entries"][0]["name"], "README.md")
         self.assertTrue(session.calls[0][1].endswith("/contents"))
 
+    async def test_directory_listing_retries_one_http_200_non_json_body(self):
+        class SequencedSession:
+            def __init__(self):
+                self.responses = [
+                    FakeResponse(raw=b"<html>temporary gateway response</html>"),
+                    FakeResponse(payload=[
+                        {"name": "README.md", "path": "README.md", "type": "file",
+                         "size": 30, "sha": "c" * 40}
+                    ]),
+                ]
+                self.calls = []
+            def get(self, url, **kwargs):
+                self.calls.append(("GET", url, kwargs))
+                return FakeContext(self.responses.pop(0))
+        session = SequencedSession()
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")), \
+             patch.object(ext.asyncio, "sleep", new=AsyncMock()):
+            result = await ext.execute_extended_github_tool(
+                123, "github_list_directory", {"repository": "owner/repo"}, session
+            )
+        self.assertEqual(len(session.calls), 2)
+        self.assertEqual(result["entries"][0]["name"], "README.md")
+
     async def test_issue_label_filters_are_serialized_for_github_rest(self):
         session = FakeSession(FakeResponse(payload=[
             {"number": 1, "title": "Bug", "labels": [{"name": "bug"}, {"name": "urgent"}]}
