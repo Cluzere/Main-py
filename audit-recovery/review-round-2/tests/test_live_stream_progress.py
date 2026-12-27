@@ -244,6 +244,10 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('stage="ingress_queue_heartbeat"', SOURCE_TEXT)
         self.assertIn('stage="conversation_queue_heartbeat"', SOURCE_TEXT)
         self.assertIn('stage="gwm_queue_heartbeat"', SOURCE_TEXT)
+        self.assertIn("self.live_stream_deliveries.pop(int(status_msg.id), [])", SOURCE_TEXT)
+        self.assertIn("self.bot_instance.live_stream_deliveries.pop(int(resume_status.id), [])", SOURCE_TEXT)
+        self.assertIn('MAX_QUEUE_PENDING_PER_SCOPE = _env_int_capped("MAX_QUEUE_PENDING_PER_SCOPE", 3, minimum=1, maximum=5)', SOURCE_TEXT)
+        self.assertIn('QUEUE_WAIT_TIMEOUT_SECONDS = min(180.0, _env_float("QUEUE_WAIT_TIMEOUT_SECONDS", 180.0, minimum=1.0))', SOURCE_TEXT)
 
     def test_resume_checkpoints_each_successful_github_read(self):
         self.assertIn('checkpoint["extra_input"] = history', SOURCE_TEXT)
