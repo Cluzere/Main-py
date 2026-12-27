@@ -6110,9 +6110,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     if not line:
                         break
                     decoded = line.decode("utf-8", errors="ignore").strip()
-                    if not decoded.startswith("data: "):
+                    # SSE permits both "data:payload" and "data: payload".
+                    if not decoded.startswith("data:"):
                         continue
-                    data_str = decoded[6:]
+                    data_str = decoded[5:].lstrip()
                     if data_str == "[DONE]":
                         break
                     try:
