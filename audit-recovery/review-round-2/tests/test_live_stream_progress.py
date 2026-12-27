@@ -177,7 +177,8 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
 
     def test_resume_checkpoints_each_successful_github_read(self):
         self.assertIn('checkpoint["extra_input"] = history', SOURCE_TEXT)
-        self.assertIn('checkpoint["github_pending_calls"] = [', SOURCE_TEXT)
+        self.assertIn('checkpoint["github_pending_calls"] = remaining_pending_calls', SOURCE_TEXT)
+        self.assertIn("remaining_pending_calls = [", SOURCE_TEXT)
         self.assertIn("await self.bot_instance.save_memory()", SOURCE_TEXT)
 
 
