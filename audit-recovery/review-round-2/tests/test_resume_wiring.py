@@ -1,0 +1,35 @@
+import ast
+import unittest
+from pathlib import Path
+
+SOURCE = Path("audit-recovery/review-round-2/revisi_audit_final_main.py")
+
+
+class ResumeWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = SOURCE.read_text(encoding="utf-8")
+        cls.tree = ast.parse(cls.source)
+
+    def test_checkpoint_persists_resume_kind_and_failed_read_calls(self):
+        self.assertIn('"resume_kind": "github_read"', self.source)
+        self.assertIn('"github_pending_calls":', self.source)
+        self.assertIn('"extra_input": copy.deepcopy(saved_github_history)', self.source)
+
+    def test_github_orchestration_error_enters_error_resume_path(self):
+        self.assertIn('raise ResponsesStreamInterrupted(', self.source)
+        self.assertIn('if github_last_error or (github_read_intent and not_completed):', self.source)
+
+    def test_resume_retries_only_read_only_github_tools(self):
+        self.assertIn('allowed_read_names = {', self.source)
+        self.assertIn('"github_read_file", "github_read_file_segment"', self.source)
+        self.assertIn('read_complete_github_file(', self.source)
+        self.assertIn('synthesize_github_final_response(', self.source)
+
+    def test_existing_generation_resume_path_remains(self):
+        self.assertIn('allow_tools=False, allow_image_tool=False', self.source)
+        self.assertIn('AIResumeView(self.bot_instance)', self.source)
+
+
+if __name__ == "__main__":
+    unittest.main()

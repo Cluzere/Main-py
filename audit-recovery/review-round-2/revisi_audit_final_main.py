@@ -2007,6 +2007,8 @@ def normalize_pending_resume_turn(raw: object) -> dict | None:
         "extra_input": clean(raw.get("extra_input") if isinstance(raw.get("extra_input"), list) else []),
         "partial_text": clean(str(raw.get("partial_text") or ""))[:200000],
         "final_text": clean(str(raw.get("final_text") or ""))[:200000],
+        "resume_kind": "github_read" if raw.get("resume_kind") == "github_read" else "generation",
+        "github_pending_calls": clean(raw.get("github_pending_calls") if isinstance(raw.get("github_pending_calls"), list) else [])[:64],
         "delivery_offset": max(0, min(100, int(raw.get("delivery_offset") or 0))),
         "created_at": float(raw.get("created_at") or time.time()),
         "updated_at": float(raw.get("updated_at") or time.time()),
@@ -2056,14 +2058,73 @@ class AIResumeView(discord.ui.View):
                 if not checkpoint.get("final_text"):
                     messages = copy.deepcopy(checkpoint["messages"])
                     partial = str(checkpoint.get("partial_text") or "").strip()
-                    if partial:
-                        messages.append({"role": "assistant", "content": partial})
-                    messages.append({"role": "user", "content": "Lanjutkan jawaban asli dari konteks dan hasil tool yang sudah tersedia. Jangan ulangi operasi GitHub yang sudah sukses dan jangan mengulang bagian yang sudah ada pada pesan assistant sebelumnya. Susun jawaban akhir."})
-                    text, _ = await self.bot_instance.run_responses_ai(
-                        messages, interaction.message, checkpoint.get("mode", "fast"),
-                        allow_tools=False, allow_image_tool=False,
-                        extra_input=copy.deepcopy(checkpoint.get("extra_input") or []),
-                    )
+                    if checkpoint.get("resume_kind") == "github_read":
+                        owner_id = int(checkpoint["owner_id"])
+                        if not await github_is_connected(owner_id) or not await is_plugin_enabled(owner_id, "github"):
+                            raise RuntimeError("GitHub tidak lagi terhubung atau plugin dinonaktifkan. Hubungkan kembali sebelum Resume.")
+                        recovery_tools = select_github_read_recovery_tools(github_tools())
+                        history = copy.deepcopy(checkpoint.get("extra_input") or [])
+                        pending_calls = checkpoint.get("github_pending_calls") or []
+                        allowed_read_names = {
+                            "github_list_repositories", "github_get_repository_tree",
+                            "github_list_directory", "github_read_file", "github_read_file_segment",
+                        }
+                        for pending_call in pending_calls:
+                            if not isinstance(pending_call, dict):
+                                continue
+                            tool_name = str(pending_call.get("name") or "")
+                            call_id = str(pending_call.get("call_id") or "")
+                            if tool_name not in allowed_read_names or not call_id:
+                                raise RuntimeError("Checkpoint memuat operasi GitHub yang bukan pembacaan aman; operasi tidak dijalankan ulang.")
+                            try:
+                                tool_args = json.loads(pending_call.get("arguments") or "{}")
+                            except (TypeError, ValueError):
+                                raise RuntimeError("Argumen tool GitHub pada checkpoint tidak valid.")
+                            if not isinstance(tool_args, dict):
+                                raise RuntimeError("Argumen tool GitHub pada checkpoint harus berupa objek.")
+                            if tool_name == "github_read_file":
+                                tool_result = await read_complete_github_file(
+                                    execute_github_tool, owner_id, tool_args,
+                                    self.bot_instance.http_session,
+                                )
+                            else:
+                                tool_result = await execute_github_tool(
+                                    owner_id, tool_name, tool_args,
+                                    self.bot_instance.http_session,
+                                )
+                            history.extend([
+                                pending_call,
+                                {
+                                    "type": "function_call_output",
+                                    "call_id": call_id,
+                                    "output": json.dumps({"success": True, "data": tool_result}, ensure_ascii=False)[:500000 if tool_name == "github_read_file" else 30000],
+                                },
+                            ])
+                        checkpoint["extra_input"] = history
+                        checkpoint["github_pending_calls"] = []
+                        state["pending_resume_turn"] = checkpoint
+                        await self.bot_instance.save_memory()
+                        if not recovery_tools:
+                            raise RuntimeError("Katalog tool pembacaan GitHub tidak tersedia.")
+                        synthesis_text, _ignored_calls, synthesis_error = await synthesize_github_final_response(
+                            self.bot_instance.run_responses_ai,
+                            messages,
+                            interaction.message,
+                            checkpoint.get("mode", "fast"),
+                            history,
+                        )
+                        if not synthesis_text:
+                            raise RuntimeError("Sintesis setelah Resume GitHub gagal: " + str(synthesis_error or "respons kosong"))
+                        text = synthesis_text
+                    else:
+                        if partial:
+                            messages.append({"role": "assistant", "content": partial})
+                        messages.append({"role": "user", "content": "Lanjutkan jawaban asli dari konteks dan hasil tool yang sudah tersedia. Jangan ulangi operasi yang sudah sukses dan jangan mengulang bagian yang sudah ada pada pesan assistant sebelumnya. Susun jawaban akhir."})
+                        text, _ = await self.bot_instance.run_responses_ai(
+                            messages, interaction.message, checkpoint.get("mode", "fast"),
+                            allow_tools=False, allow_image_tool=False,
+                            extra_input=copy.deepcopy(checkpoint.get("extra_input") or []),
+                        )
                     if not str(text or "").strip():
                         raise RuntimeError("Model tidak menghasilkan jawaban lanjutan.")
                     checkpoint["final_text"] = clean_response_text(text).strip()
@@ -6702,6 +6763,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_read_incomplete = False
                     github_read_completed_paths = set()
                     github_read_failed_paths = set()
+                    github_failed_calls = []
                     github_read_context_chars = 0
                     # Keep the model/tool exchange alive until the model has no more GitHub
                     # calls. Force github_read_file after discovery when the user asked for
@@ -6830,6 +6892,11 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 )
                             except Exception as plugin_exc:
                                 github_last_error = type(plugin_exc).__name__
+                                if github_call.get("name") in {
+                                    "github_list_repositories", "github_get_repository_tree",
+                                    "github_list_directory", "github_read_file", "github_read_file_segment",
+                                } and call_id:
+                                    github_failed_calls.append(copy.deepcopy(github_call))
                                 if github_call.get("name") == "github_read_file":
                                     failed_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
                                     if failed_path:
@@ -6968,6 +7035,12 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             reply_text = (
                                 (reply_text + "\n\n") if reply_text else ""
                             ) + "⚠️ Belum ada file GitHub yang berhasil dibaca sampai complete=true. Rangkuman ditahan agar tidak mengarang isi file."
+                    if github_last_error or (github_read_intent and not_completed):
+                        # Preserve successful tool outputs and surface a recoverable, error-only Resume control.
+                        raise ResponsesStreamInterrupted(
+                            "GitHub orchestration belum lengkap: " + str(github_last_error or "requested_file_incomplete"),
+                            partial_text=reply_text or "",
+                        )
                     if not github_last_error and not pending_github_calls:
                         logging.info(
                             "[GITHUB-READ-ORCHESTRATION] user_id=%s verified_complete_files=%d rounds=%d calls=%d",
@@ -7707,6 +7780,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             "messages": copy.deepcopy(resume_messages),
                             "extra_input": copy.deepcopy(saved_github_history) if isinstance(saved_github_history, list) else [],
                             "partial_text": partial_text,
+                            "resume_kind": "github_read" if locals().get("github_read_intent") else "generation",
+                            "github_pending_calls": copy.deepcopy(locals().get("github_failed_calls", []))[:64],
                             "final_text": str(locals().get("reply_text") or "") if locals().get("turn_generation_finalized") else "",
                             "created_at": time.time(),
                             "updated_at": time.time(),
