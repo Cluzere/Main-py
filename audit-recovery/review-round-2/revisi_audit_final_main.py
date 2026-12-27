@@ -2230,33 +2230,65 @@ class AIResumeView(discord.ui.View):
             logging.exception("[RESUME] failed message_id=%s", original_control_id)
             try:
                 resume_partial = str(getattr(exc, "partial_text", "") or "").strip()
-                if resume_partial:
+                live_messages = (
+                    self.bot_instance.live_stream_deliveries.pop(int(resume_status.id), [])
+                    if resume_status is not None else []
+                )
+                preserved_text = ""
+                if checkpoint.get("final_text"):
+                    preserved_text = str(checkpoint.get("final_text") or "")
+                elif resume_partial:
                     clean_resume_partial = scrub_own_secrets(clean_response_text(resume_partial)).strip()
                     previous_partial = str(checkpoint.get("partial_text") or "").strip()
                     combined_partial = (previous_partial + "\n\n" + clean_resume_partial).strip()
                     checkpoint["partial_text"] = combined_partial[-200000:]
-                checkpoint["message_id"] = int(resume_status.id) if resume_status is not None else original_control_id
-                state["pending_resume_turn"] = checkpoint
-                await self.bot_instance.save_memory()
-                if resume_partial and clean_resume_partial:
-                    for partial_chunk in split_discord_chunks(clean_resume_partial, limit=DISCORD_MSG_CHUNK_LIMIT):
-                        try:
-                            await interaction.channel.send(partial_chunk)
-                        except Exception:
-                            logging.exception("[RESUME] failed to deliver an interrupted continuation chunk")
-                            break
+                    preserved_text = clean_resume_partial
+
+                preserved_chunks = (
+                    split_discord_chunks(preserved_text, limit=DISCORD_MSG_CHUNK_LIMIT)
+                    if preserved_text else []
+                )
+                if preserved_chunks:
+                    if live_messages:
+                        for index, chunk in enumerate(preserved_chunks):
+                            if index < len(live_messages):
+                                await live_messages[index].edit(content=chunk, view=None)
+                            else:
+                                await interaction.channel.send(chunk)
+                        for extra_message in live_messages[len(preserved_chunks):]:
+                            try:
+                                await extra_message.delete()
+                            except Exception:
+                                logging.warning("[RESUME] extra interrupted block cleanup failed", exc_info=True)
+                    else:
+                        for chunk in preserved_chunks:
+                            await interaction.channel.send(chunk)
+                    if checkpoint.get("final_text"):
+                        checkpoint["delivery_offset"] = len(preserved_chunks)
+
+                has_preserved_blocks = bool(live_messages or preserved_chunks)
                 error_message = (
                     "⚠️ Resume gagal: " + safe_exc_text(exc)
-                    + "\nTeks lanjutan yang sempat diterima dipertahankan pada blok baru."
+                    + ("\nTeks yang sempat diterima dipertahankan pada blok sebelumnya." if has_preserved_blocks else "")
                     + "\nCheckpoint tetap tersimpan. Tekan Resume untuk mencoba lagi."
                 )[:1900]
-                if resume_status is not None:
-                    await resume_status.edit(content=error_message, view=AIResumeView(self.bot_instance))
+
+                if has_preserved_blocks and resume_status is not None:
+                    error_control = await interaction.channel.send(error_message)
+                    checkpoint["message_id"] = int(error_control.id)
+                    state["pending_resume_turn"] = checkpoint
+                    await self.bot_instance.save_memory()
+                    await error_control.edit(view=AIResumeView(self.bot_instance))
                 else:
-                    await interaction.message.edit(content=error_message, view=AIResumeView(self.bot_instance))
+                    checkpoint["message_id"] = int(resume_status.id) if resume_status is not None else original_control_id
+                    state["pending_resume_turn"] = checkpoint
+                    await self.bot_instance.save_memory()
+                    if resume_status is not None:
+                        await resume_status.edit(content=error_message, view=AIResumeView(self.bot_instance))
+                    else:
+                        await interaction.message.edit(content=error_message, view=AIResumeView(self.bot_instance))
             except Exception:
-                logging.exception("[RESUME] checkpoint recovery failed")
-        finally:
+                logging.exception("[RESUME] checkpoint recovery failed")        finally:
             self.bot_instance.view_busy.discard(original_control_id)
 
 class AIResponseView(discord.ui.View):
