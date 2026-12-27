@@ -175,7 +175,7 @@ MAX_TEXT_FILE_CHARS = _env_int_capped("MAX_TEXT_FILE_CHARS", 60_000, minimum=1_0
 MAX_DOCUMENT_TEXT_CHARS = _env_int_capped("MAX_DOCUMENT_TEXT_CHARS", 50_000, minimum=5_000, maximum=100_000)
 MAX_ATTACHMENT_CONTEXT_CHARS = _env_int_capped("MAX_ATTACHMENT_CONTEXT_CHARS", 100_000, minimum=10_000, maximum=200_000)
 # Antrean per percakapan dibatasi agar satu pengguna tidak dapat menumpuk tugas tanpa batas.
-MAX_QUEUE_PENDING_PER_SCOPE = _env_int_capped("MAX_QUEUE_PENDING_PER_SCOPE", 5, minimum=1, maximum=10)
+MAX_QUEUE_PENDING_PER_SCOPE = _env_int_capped("MAX_QUEUE_PENDING_PER_SCOPE", 5, minimum=1, maximum=5)
 QUEUE_WAIT_TIMEOUT_SECONDS = min(180.0, _env_float("QUEUE_WAIT_TIMEOUT_SECONDS", 180.0, minimum=1.0))
 
 # Pemakaian API: konkurensi provider dan anggaran panjang prompt riwayat.
