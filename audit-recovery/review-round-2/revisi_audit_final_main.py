@@ -7459,7 +7459,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     {
                                         "type": "function_call_output",
                                         "call_id": call_id,
-                                        "output": result_text[:500000] if github_call.get("name") == "github_read_file" else result_text[:30000],
+                                        "output": result_text[:MAX_GITHUB_READ_CONTEXT_CHARS + 50_000] if github_call.get("name") == "github_read_file" else result_text[:30000],
                                     },
                                 ])
                         github_history.extend(round_outputs)
