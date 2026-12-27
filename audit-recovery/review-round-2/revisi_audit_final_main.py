@@ -7364,6 +7364,12 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     remaining_read_budget = max(
                                         0, MAX_GITHUB_READ_CONTEXT_CHARS - github_read_context_chars
                                     )
+                                    if remaining_read_budget <= 0:
+                                        raise GitHubReadContextBudgetExceeded(1, 0)
+                                    requested_file_chunk = github_args.get("max_chars", 250_000)
+                                    if isinstance(requested_file_chunk, bool) or not isinstance(requested_file_chunk, int):
+                                        requested_file_chunk = 250_000
+                                    github_args["max_chars"] = min(requested_file_chunk, remaining_read_budget)
                                     result = await read_complete_github_file(
                                         execute_github_tool,
                                         user.id,
