@@ -9,25 +9,33 @@ This small Python website preserves the existing Wispbyte-style architecture:
 
 ## Website files
 
-Upload `app.py` and `requirements.txt` to the **website project root** (not `public/`). Keep the X Systems Python website runtime and its managed startup command. The documented Gunicorn command is:
+Upload `app.py`, `requirements.txt`, and `config.json` to the **website project root** (not `public/`). Keep the X Systems Python website runtime and its managed startup command. The documented Gunicorn command is:
 
 ```sh
 gunicorn --bind 0.0.0.0:$SERVER_PORT --workers 2 app:app
 ```
 
-## Website environment variable
+## Configure the upstream
 
-Set this in the website's own environment settings:
+If the website panel supports environment variables, set:
 
 ```text
 CLOUZER_UPSTREAM_URL=http://195.123.189.237:25622
 ```
 
-That address is based on the bot IP:port supplied for this setup. It only works if the bot listener is actually bound to the allocated public port and that port accepts inbound TCP from the website node.
+If the panel does not let you edit environment variables, create/upload `config.json` beside `app.py` with this exact content:
+
+```json
+{
+  "CLOUZER_UPSTREAM_URL": "http://195.123.189.237:25622"
+}
+```
+
+The app checks the environment variable first, then falls back to `config.json`. The address above is the bot IP:port supplied for this setup. It only works if the bot listener is actually bound to that allocated public port and the website node can reach it.
 
 ## Bot environment variables
 
-After confirming that port `25622` is the bot's assigned reachable allocation, set these on the **bot server**, not on the website:
+Do not change these until the bot's actual listener port and network reachability are confirmed. These belong on the **bot server**, not the website:
 
 ```text
 BOX_OAUTH_PORT=25622
@@ -40,9 +48,9 @@ Keep the existing GitHub App ID, slug, and private key on the bot. Do not put th
 
 ## Verification order
 
-1. Start the website and open `https://clouzer-auth.xsystemsdomains.xyz/`. It should return JSON with `status: online`.
-2. Open `https://clouzer-auth.xsystemsdomains.xyz/health`. It should return the bot listener's `clouzer-box-oauth` health response. A 502/504 means the website cannot reach the bot listener; do not change GitHub/Box callback URLs yet.
-3. Only after /health succeeds, verify the bot logs show the OAuth listener on `0.0.0.0:25622`.
+1. Start/restart the website and open `https://clouzer-auth.xsystemsdomains.xyz/`. It should return JSON with `status: online` and `upstream_configured: true`.
+2. Open `https://clouzer-auth.xsystemsdomains.xyz/health`. It should return the bot listener's health response. A 502/504 means the website cannot reach the bot listener; do not change GitHub/Box callback URLs yet.
+3. Only after the backend is reachable, verify the bot logs show the OAuth listener on the correct public allocation.
 4. Then update GitHub App Setup URL and Box Redirect URI to the exact HTTPS URLs above, if they are not already set.
 5. Test GitHub installation, Box login, and Discord clipboard copy.
 
@@ -50,4 +58,5 @@ Keep the existing GitHub App ID, slug, and private key on the bot. Do not put th
 
 - Do not deploy this to the production bot's source or change the production startup command.
 - Do not put bot credentials, GitHub private keys, Box secrets, Discord tokens, or OAuth state files on the website.
-- If X Systems does not expose the bot allocation to the website node, this proxy architecture cannot work with that port. In that case, ask X Systems support for a website-to-bot ingress route or a public HTTPS reverse-proxy feature; do not guess a different port.
+- `config.json` contains only the upstream address, not credentials. Do not add secrets to it.
+- If X Systems does not expose the bot allocation to the website node, this proxy architecture cannot work with that port. Ask X Systems support for a website-to-bot ingress route or a public HTTPS reverse-proxy feature; do not guess a different port.
