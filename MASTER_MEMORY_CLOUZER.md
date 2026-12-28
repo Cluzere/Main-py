@@ -882,6 +882,11 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 5. Buat benchmark reproducible sebelum/sesudah: latency p50/p95, wall-clock total, ukuran input/output, CPU time/usage, peak RSS, dan hasil correctness. Catat lingkungan serta fixture yang sama; jangan menyimpulkan peningkatan dari CI saja.
 6. Prioritaskan perubahan pada feature branch, buat PR ke audit-recovery-gpt-2026-11-23, pantau seluruh required CI hingga terminal, perbaiki kegagalan, lalu merge otomatis bila semua required checks PASS.
 7. Jangan menjalankan benchmark berat/live pada X Systems tanpa izin eksplisit. Benchmark offline di runner atau fixture lokal terlebih dahulu; pastikan keterbatasan runner tidak disamakan dengan profil runtime hosting.
+8. Read-only source audit 29 Desember: `clouzer_github_app.py` menggunakan cache blob LRU (24 MiB, TTL 90 detik); continuation chunk setelah cache tersedia dilayani dari string lokal, jadi jangan menganggap setiap chunk membuat request GitHub baru. First fetch tetap memvalidasi Contents/Blob SHA dan ukuran; full reader menggabungkan chunk lalu memverifikasi Git blob SHA-1.
+9. Kandidat overhead checkpoint GitHub: setiap chunk membangun ulang prefix, menjalankan `normalize_pending_resume_turn` (termasuk recursive clean dan `json.dumps` untuk batas 5 MB), lalu `save_memory()` yang `deepcopy` seluruh memory, sanitasi/normalisasi ulang, serialisasi JSON, encode ulang untuk cek ukuran, fsync, dan atomic replace; status Discord juga diedit per chunk. Ini hipotesis hotspot dari source, belum diukur di X Systems. Ukur tiap substage sebelum mengubah durability/Resume.
+10. `run_responses_ai` sudah memaksa `github_read_file` pada request dengan path lengkap yang terdeteksi, dan memakai `tool_choice=required` untuk intent baca lain; jangan menambah fast-path duplikat sebelum membuktikan provider masih melakukan round-trip routing tambahan.
+11. Coverage gap yang ditemukan: `audit-candidate-check.yml` memasukkan `clouzer_github_read.py` dan `clouzer_github_app.py` pada path trigger, tetapi `py_compile` dan Bandit step hanya memeriksa entrypoint serta `clouzer_file_creation.py`. File `clouzer_github_read.py` memiliki `run_github_integrity_self_tests`, tetapi belum ditemukan test step yang memanggilnya; test yang diperiksa fokus pada retry helper dan Resume checkpoint. Tambahkan unit tests langsung untuk chunk reader/cache/path matching dan masukkan helper GitHub ke compile/security scan.
+12. PDF helper sudah memiliki timing terpisah untuk baseline render, baseline validation, final deep validation, serta substage deep scan; manfaatkan log `[PDF-STAGE]`, `[PDF-VALIDATION-STAGE]`, dan `[PDF-DEEP-STAGE]` sebelum mengubah algoritme PDF.
 
 # G. ARSIP KRONOLOGIS LENGKAP — RIWAYAT ASLI DIPERTAHANKAN
 
@@ -6687,3 +6692,34 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - Masalah .env/environment X Systems tetap pekerjaan terpisah dan belum selesai. Jangan meminta user mengirim ulang secret.
 - Prioritas berikutnya: audit GitHub reader (cache/SHA/chunk/context/targeted excerpts), optimasi PDF berbasis profiling, lalu benchmark reproducible offline. Lihat F8.
 
+
+
+## 52.96 Read-only performance audit GitHub reader, checkpoint, dan PDF telemetry — 29 Desember 2026
+
+### Source yang diperiksa
+- Branch referensi: `audit-recovery-gpt-2026-11-23`; PR #110 sudah diverifikasi merged dengan merge commit `95d209efeb3d2dc8a57186aa8ea9baf3e4468afb`. Dokumentasi merge `7ffd9a57c68dda06cce7954958f9a619e270f347` berhasil di-fetch. Blob file saat audit: entrypoint `9c5269fb76cada71ac0c9b13647af2f8e3bfe40d`, `clouzer_github_read.py` `55fa5473a2fb8e1971af68646ba610262ae79460`, `clouzer_github_app.py` `0274bd41f6c2927115de9f8f0d66aa073309912d`, `clouzer_github_continuation.py` `ccf1d0c8abb06469256ed6dd19d58ffcbce741b9`, `clouzer_file_creation.py` `0a1afb35d3a8787dce4f29eebd7773d4ffe37930`, workflow `audit-candidate-check.yml` `e2fb7d4d046a385a95fc61f0e79162819bf6a48a`.
+- PR #110 changed 8 files; no root production `main.py` was in the changed-file list. Five checks for PR source head `67c6ff424a4f65a7b3c75c65f112285d43dc61c2` were returned completed/success.
+
+### Verified reader behavior
+- `clouzer_github_read.py`: `CHUNK_CHARS=300_000`, `MAX_CHUNKS=128`, `MAX_READ_CHARS=1_500_000`; the orchestration layer caps per-turn model context at 700,000 characters.
+- `read_complete_github_file` validates exact offsets, total chars, UTF-8 byte size, stable blob SHA, EOF, and independently recomputes canonical Git blob SHA-1. Resume checkpoints are validated against repository/path/ref and the saved prefix.
+- `clouzer_github_app.py` uses a per-user/repository/path/ref LRU cache (24 MiB, 90-second TTL). `_cache_continuation=True` serves later chunks from the cached decoded blob locally; therefore chunk count is not equivalent to GitHub HTTP request count. The initial read validates Contents/Blob response and SHA.
+- Initial Responses orchestration already sets a specific `github_read_file` tool choice when a full path is detected; otherwise it uses required GitHub tool routing. No redundant fast-path change is justified from source alone.
+
+### Candidate local overhead — not yet measured
+- Main and Resume progress callbacks concatenate the saved prefix and new chunk, run full `normalize_pending_resume_turn`, persist memory, then edit Discord status per chunk.
+- `normalize_pending_resume_turn` recursively cleans messages/extra_input/progress and serializes the whole checkpoint to JSON to enforce a 5 MB cap.
+- `save_memory()` deep-copies all `memory_data` on the event loop, then `_write_memory_snapshot` sanitizes/normalizes again, pretty-serializes JSON, encodes the serialized string again for the size check, fsyncs, and atomically replaces the file in a worker thread. This is a plausible CPU/copy/I/O hotspot for large Resume history, not a measured bottleneck or proven runtime regression.
+- Do not reduce per-chunk durability or weaken Resume guarantees without benchmark and fault-injection tests. Add per-stage timing and compare representative checkpoint sizes before optimizing.
+
+### Test/CI coverage gap
+- `audit-candidate-check.yml` triggers on changes to both `clouzer_github_read.py` and `clouzer_github_app.py`, but its `py_compile` and Bandit commands currently scan only `revisi_audit_final_main.py` and `clouzer_file_creation.py`.
+- `clouzer_github_read.py` contains `run_github_integrity_self_tests`, but the inspected required workflow has no step that invokes it. The inspected `test_github_continuation_retry.py` tests retry orchestration, and `test_stream_resume.py` tests checkpoint normalization; neither directly exercises the full chunk reader/cache implementation.
+- Required follow-up: add direct deterministic tests for single/multi-chunk reads, offsets/gaps, EOF, SHA mismatch, Unicode byte length, Resume prefix, context budget, path matching, and cache continuation; compile and Bandit-scan GitHub helper modules in the required workflow.
+
+### PDF pipeline evidence
+- `clouzer_file_creation.py` already emits timings for baseline render, baseline validation, appendix/render/merge, final deep validation, and deep-inspection substages. Use these stage logs to identify PDF bottlenecks rather than replacing the renderer/validator blindly.
+
+### Verdict and limits
+- Read-only source audit only. No code patch, benchmark, test execution, runtime X Systems inspection, deployment, or restart occurred in this audit.
+- Exact X Systems runtime performance, CPU quota/throttling under load, memory checkpoint latency, provider latency, and end-to-end p50/p95 remain NOT VERIFIED.
