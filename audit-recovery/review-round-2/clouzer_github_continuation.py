@@ -13,6 +13,7 @@ async def run_github_continuation_with_retry(
     sleep=asyncio.sleep,
     retry_delay=0.8,
     max_attempts=2,
+    fail_first_attempt=False,
 ):
     """Run a continuation with bounded retries, preserving caller-owned state."""
     if not callable(operation):
@@ -24,6 +25,10 @@ async def run_github_continuation_with_retry(
 
     for attempt in range(1, max_attempts + 1):
         try:
+            if attempt == 1 and fail_first_attempt:
+                raise RuntimeError(
+                    "CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE: simulated first-attempt interruption"
+                )
             return await operation()
         except Exception as exc:
             if attempt >= max_attempts:
