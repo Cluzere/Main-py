@@ -128,6 +128,39 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(calls[0]["max_chars"], CHUNK_CHARS)
 
+    async def test_rejects_skipped_chunk_offset(self):
+        source = "abcdef"
+        async def execute(user_id, tool_name, args, session):
+            return {
+                "content": "abc", "offset": 0, "next_offset": 4,
+                "total_chars": len(source), "sha": self.git_blob_sha(source),
+                "size_bytes": len(source.encode("utf-8")), "complete": False, "truncated": True,
+            }
+        with self.assertRaisesRegex(RuntimeError, "Panjang potongan"):
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
+            )
+
+    async def test_rejects_premature_eof(self):
+        source = "abcdef"
+        async def execute(user_id, tool_name, args, session):
+            return {
+                "content": "abc", "offset": 0, "next_offset": None,
+                "total_chars": len(source), "sha": self.git_blob_sha(source),
+                "size_bytes": len(source.encode("utf-8")), "complete": True, "truncated": False,
+            }
+        with self.assertRaisesRegex(RuntimeError, "Panjang konten akhir"):
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
+            )
+
+    async def test_live_integrity_self_test_suite_executes_all_adversarial_cases(self):
+        from clouzer_github_read import run_github_integrity_self_tests
+        result = await run_github_integrity_self_tests()
+        self.assertTrue(result["all_passed"], result)
+        self.assertEqual(result["executed"], 7)
+        self.assertEqual(result["failed"], 0)
+
     async def test_rejects_non_advancing_offset(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "abc", "offset": 0, "next_offset": 0,
