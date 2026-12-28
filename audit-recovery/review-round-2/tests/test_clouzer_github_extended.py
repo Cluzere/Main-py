@@ -660,11 +660,11 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
 
     def test_github_json_parser_accepts_utf8_bom_and_reports_structured_json(self):
         response = FakeResponse(payload={"ignored": True})
-        parsed = app._parse_github_json(b'\\xef\\xbb\\xbf{"ok":true,"count":2}', response, "bom-test")
+        parsed = app._parse_github_json(bytes((0xEF, 0xBB, 0xBF)) + b'{"ok":true,"count":2}', response, "bom-test")
         self.assertEqual(parsed, {"ok": True, "count": 2})
 
     async def test_installation_repository_listing_accepts_bom_prefixed_json(self):
-        raw = b'\\xef\\xbb\\xbf' + json.dumps({
+        raw = bytes((0xEF, 0xBB, 0xBF)) + json.dumps({
             "total_count": 1,
             "repositories": [{
                 "full_name": "owner/repo", "name": "repo", "private": False,
