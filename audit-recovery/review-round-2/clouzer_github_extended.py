@@ -597,17 +597,47 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         if isinstance(limit,bool) or not isinstance(limit,int) or not 1024 <= limit <= hard_limit:
             raise ValueError(f"max_bytes harus 1.024–{hard_limit:,}.")
         response = None
+        original_path = parsed.path
+        actions_log_endpoint = (
+            name == "github_fetch"
+            and parsed.hostname == "api.github.com"
+            and re.fullmatch(
+                r"/repos/[^/]+/[^/]+/actions/(?:jobs|runs)/[0-9]+/logs",
+                original_path,
+            ) is not None
+        )
         for redirect_count in range(4):
-            context = session.get(current_url,headers=headers,timeout=aiohttp.ClientTimeout(total=45),
+            request_headers = dict(headers)
+            context = session.get(current_url,headers=request_headers,timeout=aiohttp.ClientTimeout(total=45),
                                   allow_redirects=False)
             async with context as response:
-                if response.status in {301,302,303,307,308} and name == "github_download_user_content":
+                if response.status in {301,302,303,307,308}:
                     location = response.headers.get("Location")
                     if not location or redirect_count >= 3:
-                        raise RuntimeError("Redirect attachment GitHub tidak valid atau terlalu banyak.")
+                        raise RuntimeError("Redirect GitHub tidak valid atau melebihi batas.")
                     next_url = urljoin(current_url,location)
-                    if not _valid_github_url(next_url):
-                        raise RuntimeError("Redirect attachment menuju host di luar allowlist GitHub.")
+                    next_parts = urlsplit(next_url)
+                    if name == "github_download_user_content":
+                        redirect_valid = _valid_github_url(next_url)
+                    elif actions_log_endpoint:
+                        redirect_host = (next_parts.hostname or "").lower()
+                        redirect_valid = (
+                            next_parts.scheme == "https"
+                            and not next_parts.username and not next_parts.password
+                            and next_parts.port in (None,443)
+                            and (
+                                redirect_host.endswith(".blob.core.windows.net")
+                                or redirect_host.endswith(".actions.githubusercontent.com")
+                            )
+                        )
+                    else:
+                        redirect_valid = False
+                    if not redirect_valid:
+                        raise RuntimeError("Redirect GitHub menuju host/endpoint di luar allowlist.")
+                    # Never forward the GitHub installation token to signed external log storage.
+                    if (urlsplit(current_url).hostname or "").lower() != (next_parts.hostname or "").lower():
+                        request_headers.pop("Authorization", None)
+                        request_headers.pop("authorization", None)
                     current_url = next_url
                     continue
                 if response.status != 200:
@@ -629,7 +659,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                             "Respons GitHub lebih besar dari batas aman 4 MiB; gunakan endpoint "
                             "lebih spesifik atau paginasi agar hasil tidak terpotong."
                         )
-                raw = await response.content.read(effective_limit+1)
+                raw = await _read_complete_response_body(response, effective_limit, name)
                 if len(raw) > effective_limit:
                     raise RuntimeError(
                         f"Konten GitHub melebihi batas aman {effective_limit:,} byte; "
