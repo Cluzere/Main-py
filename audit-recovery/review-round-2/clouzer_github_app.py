@@ -375,6 +375,63 @@ def _require_github_shape(data: Any, expected: type, response: Any, operation: s
     return data
 
 
+async def _read_complete_response_body(response: Any, limit: int, operation: str) -> bytes:
+    """Consume a bounded HTTP response through EOF; one stream read is not completeness."""
+    headers = getattr(response, "headers", {}) or {}
+    declared_length = headers.get("Content-Length") or headers.get("content-length")
+    content_encoding = str(headers.get("Content-Encoding") or headers.get("content-encoding") or "identity").strip().lower()
+    expected_length = None
+    if declared_length is not None and content_encoding in {"", "identity"}:
+        try:
+            expected_length = int(declared_length)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"GitHub mengirim Content-Length tidak valid untuk {operation}.") from exc
+        if expected_length < 0 or expected_length > limit:
+            raise RuntimeError(f"Respons GitHub {operation} melewati batas {limit} byte (content_length={expected_length}; request_id={_github_request_id(response)}).")
+    stream = getattr(response, "content", None)
+    iterator = getattr(stream, "iter_chunked", None)
+    chunks: list[bytes] = []
+    received = 0
+    if callable(iterator):
+        async for chunk in iterator(64 * 1024):
+            if not chunk:
+                continue
+            received += len(chunk)
+            if received > limit:
+                raise RuntimeError(f"Respons GitHub {operation} melewati batas {limit} byte (request_id={_github_request_id(response)}).")
+            chunks.append(bytes(chunk))
+        raw = b"".join(chunks)
+    else:
+        reader = getattr(stream, "read", None)
+        if callable(reader):
+            raw = await reader(limit + 1)
+        else:
+            reader = getattr(response, "read", None)
+            if not callable(reader):
+                raise RuntimeError(f"HTTP response tidak mendukung pembacaan body untuk {operation}.")
+            raw = await reader()
+        if not isinstance(raw, (bytes, bytearray)):
+            raise RuntimeError(f"HTTP response menghasilkan body non-biner untuk {operation}.")
+        raw = bytes(raw)
+        received = len(raw)
+        if received > limit:
+            raise RuntimeError(f"Respons GitHub {operation} melewati batas {limit} byte (request_id={_github_request_id(response)}).")
+    if expected_length is not None and received != expected_length:
+        raise RuntimeError(f"Respons GitHub {operation} tidak lengkap (content_length={expected_length}; received_bytes={received}; request_id={_github_request_id(response)}).")
+    return raw
+
+
+def _decode_github_base64_content(value: Any) -> bytes:
+    """Decode GitHub Base64 while allowing transport whitespace, not invalid symbols."""
+    encoded = str(value or "")
+    encoded = encoded.replace("\\r\\n", "").replace("\\n", "").replace("\\r", "").replace("\\t", "")
+    encoded = encoded.translate(str.maketrans("", "", " \t\r\n"))
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except Exception as exc:
+        raise RuntimeError("Konten Base64 file GitHub tidak valid.") from exc
+
+
 async def _mint_installation_token(
     installation_id: int, session: aiohttp.ClientSession, contents_permission: str = "read",
     extra_permissions: dict[str, str] | None = None,
@@ -439,7 +496,7 @@ async def verify_github_connection(discord_user_id: int) -> dict[str, Any]:
                 timeout=aiohttp.ClientTimeout(total=15),
                 allow_redirects=False,
             ) as response:
-                raw = await response.content.read(64 * 1024 + 1)
+                raw = await _read_complete_response_body(response, 64 * 1024, "verify_github_connection")
                 if len(raw) > 64 * 1024:
                     raise RuntimeError("Respons verifikasi GitHub melewati batas ukuran.")
                 if response.status != 200:
@@ -777,7 +834,7 @@ async def execute_github_tool(
             raise ValueError("Branch kerja harus berbeda dari base branch.")
         async with session.get(base + "/branches/" + quote(base_branch, safe=""), headers=headers,
                                timeout=timeout, allow_redirects=False) as response:
-            raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+            raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, tool_name)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise RuntimeError("Respons GitHub melewati batas ukuran.")
             if response.status != 200:
@@ -794,7 +851,7 @@ async def execute_github_tool(
         if tool_name == "github_create_branch" and branch == clean_branch(arguments.get("base_branch")):
             raise ValueError("Branch kerja harus berbeda dari base branch.")
         async with session.get(base, headers=headers, timeout=timeout, allow_redirects=False) as repo_response:
-            repo_raw = await repo_response.content.read(MAX_RESPONSE_BYTES + 1)
+            repo_raw = await _read_complete_response_body(repo_response, MAX_RESPONSE_BYTES, "github_get_repository")
             if repo_response.status != 200:
                 raise RuntimeError(f"GitHub gagal memeriksa default branch (HTTP {repo_response.status}).")
             repo_info = json.loads(repo_raw.decode("utf-8"))
@@ -818,7 +875,7 @@ async def execute_github_tool(
     async with request_method(url, headers={**headers, **({"Content-Type": "application/json"} if payload is not None else {})},
                               json=payload, timeout=timeout, allow_redirects=False) as response:
         response_limit = (MAX_FILE_BYTES * 2) if tool_name == "github_read_file" else MAX_RESPONSE_BYTES
-        raw = await response.read() if tool_name == "github_read_file" else await response.content.read(response_limit + 1)
+        raw = await _read_complete_response_body(response, response_limit, tool_name)
         if len(raw) > response_limit:
             raise RuntimeError("Respons GitHub melewati batas ukuran yang didukung API.")
         expected = {200} if method == "GET" or tool_name == "github_update_file" else {201}
@@ -892,7 +949,7 @@ async def execute_github_tool(
                 raise RuntimeError("GitHub tidak memberikan blob SHA untuk membaca file besar.")
             async with session.get(base + "/git/blobs/" + blob_sha, headers=headers,
                                    timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as blob_response:
-                blob_raw = await blob_response.read()
+                blob_raw = await _read_complete_response_body(blob_response, MAX_FILE_BYTES * 2, "github_read_file_blob")
                 if len(blob_raw) > MAX_FILE_BYTES * 2:
                     raise RuntimeError("Blob GitHub terlalu besar untuk diproses dalam satu sesi.")
                 if blob_response.status != 200:
@@ -900,16 +957,23 @@ async def execute_github_tool(
                 blob_data = _parse_github_json(blob_raw, blob_response, "github_read_file_blob")
         if blob_data.get("encoding") != "base64":
             raise RuntimeError("Encoding blob GitHub tidak didukung untuk file teks.")
-        try:
-            content = base64.b64decode(str(blob_data.get("content") or "").replace("\n", ""), validate=True)
-        except Exception as exc:
-            raise RuntimeError("Konten file GitHub tidak valid.") from exc
+        content = _decode_github_base64_content(blob_data.get("content"))
         if len(content) > MAX_FILE_BYTES:
             raise RuntimeError("File melampaui kapasitas pembacaan 20 MB.")
         try:
             decoded = content.decode("utf-8", errors="strict")
         except UnicodeDecodeError as exc:
             raise RuntimeError("File GitHub bukan teks UTF-8 yang valid; konten tidak akan diganti karakter pengganti.") from exc
+        expected_blob_sha = data.get("sha")
+        if not isinstance(expected_blob_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", expected_blob_sha):
+            raise RuntimeError("GitHub tidak memberikan blob SHA kanonis untuk file.")
+        blob_response_sha = blob_data.get("sha")
+        if blob_response_sha is not None and str(blob_response_sha).casefold() != expected_blob_sha.casefold():
+            raise RuntimeError("SHA pada respons Git Blob API berbeda dari Contents API.")
+        git_blob_header = b"blob " + str(len(content)).encode("ascii") + b"\0"
+        computed_blob_sha = hashlib.sha1(git_blob_header + content, usedforsecurity=False).hexdigest()
+        if computed_blob_sha.casefold() != expected_blob_sha.casefold():
+            raise RuntimeError("Git blob SHA-1 hasil hitung ulang tidak cocok dengan SHA kanonis GitHub.")
         if offset > len(decoded):
             raise ValueError("Offset pembacaan file melampaui ukuran file.")
         _github_file_cache_set(cache_key, decoded, str(data.get("sha") or ""), len(content))

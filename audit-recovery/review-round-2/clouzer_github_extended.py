@@ -22,7 +22,7 @@ import aiohttp
 
 from clouzer_github_app import (
     API, MAX_RESPONSE_BYTES, MAX_FILE_BYTES, _headers, _github_request_id, _parse_github_json,
-    _installation_token_with_permissions,
+    _installation_token_with_permissions, _read_complete_response_body as _read_app_complete_response_body,
 )
 
 # name: (permission profile, HTTP method, endpoint template, required args, optional args, body args)
@@ -194,46 +194,8 @@ def _text_cache_set(key: tuple, content: str, metadata: dict[str, Any]) -> None:
 
 
 async def _read_complete_response_body(response: Any, limit: int, operation: str) -> bytes:
-    """Read an HTTP response to EOF; never treat one partial stream read as a full body."""
-    headers = getattr(response, "headers", {}) or {}
-    declared_length = headers.get("Content-Length") or headers.get("content-length")
-    expected_length = None
-    if declared_length is not None:
-        try:
-            expected_length = int(declared_length)
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError(f"GitHub mengirim Content-Length tidak valid untuk {operation}.") from exc
-        if expected_length < 0 or expected_length > limit:
-            raise RuntimeError(
-                f"Respons GitHub {operation} melewati batas {limit} byte "
-                f"(content_length={expected_length}; request_id={_github_request_id(response)})."
-            )
-
-    stream = getattr(response, "content", None)
-    iterator = getattr(stream, "iter_chunked", None)
-    if iterator is None:
-        raise RuntimeError(f"HTTP stream tidak mendukung pembacaan bertahap untuk {operation}.")
-
-    chunks = []
-    received = 0
-    async for chunk in iterator(64 * 1024):
-        if not chunk:
-            continue
-        received += len(chunk)
-        if received > limit:
-            raise RuntimeError(
-                f"Respons GitHub {operation} melewati batas {limit} byte "
-                f"(request_id={_github_request_id(response)})."
-            )
-        chunks.append(bytes(chunk))
-
-    if expected_length is not None and received != expected_length:
-        raise RuntimeError(
-            f"Respons GitHub {operation} tidak lengkap "
-            f"(content_length={expected_length}; received_bytes={received}; "
-            f"request_id={_github_request_id(response)})."
-        )
-    return b"".join(chunks)
+    """Shared bounded EOF reader; Content-Length is compared only for identity bodies."""
+    return await _read_app_complete_response_body(response, limit, operation)
 
 
 def _text_response_segment(name: str, content: str, metadata: dict[str, Any],
@@ -363,7 +325,7 @@ async def _fetch_directory_entries_with_retry(
                 url, headers=headers, timeout=aiohttp.ClientTimeout(total=45),
                 allow_redirects=False,
             ) as response:
-                raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+                raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, "github_list_directory")
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise RuntimeError("Respons daftar direktori GitHub melewati batas ukuran.")
                 if response.status != 200:
@@ -472,7 +434,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         branch_url = repository_url + "/branches?" + urlencode({"per_page": per_page, "page": page})
         async with session.get(branch_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
                                allow_redirects=False) as response:
-            raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+            raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, name)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise RuntimeError("Daftar branch GitHub melewati batas respons.")
             if response.status != 200:
@@ -521,7 +483,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             list_url = API + f"/installation/repositories?per_page=100&page={page_index}"
             async with session.get(list_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
                                    allow_redirects=False) as response:
-                raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+                raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, name)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise RuntimeError("Daftar repository instalasi melewati batas respons.")
                 if response.status != 200:
@@ -662,16 +624,18 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                         advertised_size = int(response.headers.get("Content-Length") or 0)
                     except (TypeError, ValueError):
                         advertised_size = 0
+                    content_encoding = str(response.headers.get("Content-Encoding") or "identity").strip().lower()
+                    if content_encoding not in {"", "identity"}:
+                        # aiohttp yields decompressed bytes, while Content-Length describes
+                        # the compressed wire body. Do not under-budget a valid decoded response.
+                        advertised_size = 0
                     effective_limit = min(hard_limit, max(limit, advertised_size or hard_limit))
                     if advertised_size > hard_limit:
                         raise RuntimeError(
                             "Respons GitHub lebih besar dari batas aman 4 MiB; gunakan endpoint "
                             "lebih spesifik atau paginasi agar hasil tidak terpotong."
                         )
-                if name == "github_fetch":
-                    raw = await _read_complete_response_body(response, effective_limit, name)
-                else:
-                    raw = await response.content.read(effective_limit + 1)
+                raw = await _read_complete_response_body(response, effective_limit, name)
                 if len(raw) > effective_limit:
                     raise RuntimeError(
                         f"Konten GitHub melebihi batas aman {effective_limit:,} byte; "
@@ -722,7 +686,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         async with session.post(API + "/graphql", headers={**headers,"Content-Type":"application/json"},
                                 json={"query":query_text,"variables":variables},
                                 timeout=aiohttp.ClientTimeout(total=45),allow_redirects=False) as response:
-            raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+            raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, name)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise RuntimeError("Respons GraphQL GitHub melewati batas ukuran.")
             if response.status != 200:
@@ -738,7 +702,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             repository_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
             allow_redirects=False,
         ) as repository_response:
-            repository_raw = await repository_response.content.read(MAX_RESPONSE_BYTES + 1)
+            repository_raw = await _read_complete_response_body(repository_response, MAX_RESPONSE_BYTES, "default branch")
             if len(repository_raw) > MAX_RESPONSE_BYTES:
                 raise RuntimeError("Respons metadata repository GitHub melewati batas ukuran.")
             if repository_response.status != 200:
@@ -760,21 +724,32 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         base=_repo_base(args["repository"])
         deadline=asyncio.get_running_loop().time()+timeout_seconds
         last={}
-        while asyncio.get_running_loop().time()<deadline:
-            async with session.get(base+"/actions/runs/"+_safe_segment(args["run_id"],"run_id"),
-                                   headers=headers,timeout=aiohttp.ClientTimeout(total=25),
-                                   allow_redirects=False) as response:
-                raw=await response.content.read(MAX_RESPONSE_BYTES+1)
-                if response.status!=200:
-                    raise RuntimeError(f"GitHub gagal membaca workflow run (HTTP {response.status}; request_id={_github_request_id(response)}).")
-                last=_parse_github_json(raw,response,name)
-            if not isinstance(last,dict):
+        while asyncio.get_running_loop().time() < deadline:
+            remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+            if remaining <= 0:
+                break
+            async with session.get(
+                base + "/actions/runs/" + _safe_segment(args["run_id"], "run_id"),
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=min(25.0, remaining)),
+                allow_redirects=False,
+            ) as response:
+                raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, name)
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"GitHub gagal membaca workflow run (HTTP {response.status}; request_id={_github_request_id(response)})."
+                    )
+                last = _parse_github_json(raw, response, name)
+            if not isinstance(last, dict):
                 raise RuntimeError("GitHub workflow run response tidak sesuai schema.")
-            if last.get("status")=="completed":
-                return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
-                        "html_url":last.get("html_url"),"workflow_name":last.get("name"),"head_branch":last.get("head_branch"),
-                        "head_sha":last.get("head_sha"),"completed":True}
-            await asyncio.sleep(8)
+            if last.get("status") == "completed":
+                return {
+                    "run_id": last.get("id"), "status": last.get("status"),
+                    "conclusion": last.get("conclusion"), "html_url": last.get("html_url"),
+                    "workflow_name": last.get("name"), "head_branch": last.get("head_branch"),
+                    "head_sha": last.get("head_sha"), "completed": True,
+                }
+            await asyncio.sleep(min(8.0, max(0.0, deadline - asyncio.get_running_loop().time())))
         return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
                 "html_url":last.get("html_url"),"completed":False,"timed_out":True}
     base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_fetch","github_download_user_content","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests","github_search_repositories"} else _repo_base(args.get("repository"))
@@ -841,186 +816,229 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     if name in {"github_get_pr_diff","github_fetch_pr_patch"}:
         headers = {**headers, "Accept": "application/vnd.github.diff" if name == "github_get_pr_diff" else "application/vnd.github.patch"}
     req=getattr(session,method.lower())
-    async with req(url,headers={**headers,**({"Content-Type":"application/json"} if payload else {})},
-                   json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),
-                   allow_redirects=(name in {"github_get_workflow_job_logs","github_download_workflow_artifact"})) as response:
-        response_limit = (
-            20 * 1024 * 1024 if name in {"github_download_workflow_artifact", "github_get_workflow_job_logs"}
-            else (8 * 1024 * 1024 if name in {"github_get_pr_diff", "github_fetch_pr_patch"} else MAX_RESPONSE_BYTES)
-        )
-        if name in {"github_get_pr_diff", "github_fetch_pr_patch", "github_verify_file_integrity"}:
-            raw = await _read_complete_response_body(response, response_limit, name)
-        else:
-            raw=await response.content.read(response_limit+1)
-            if len(raw)>response_limit:
-                raise RuntimeError(
-                    f"Respons GitHub melewati batas {response_limit // (1024 * 1024)} MB; "
-                    "persempit hasil dengan filter atau pagination."
-                )
-        if name in {"github_get_pr_diff", "github_fetch_pr_patch"}:
-            if response.status != 200:
-                raise RuntimeError(
-                    f"GitHub gagal mengambil diff PR (HTTP {response.status}; "
-                    f"request_id={_github_request_id(response)})."
-                )
-            try:
-                full_text = raw.decode("utf-8", errors="strict")
-            except UnicodeDecodeError as exc:
-                raise RuntimeError(
-                    f"Diff PR bukan UTF-8 valid (byte_offset={exc.start}; "
-                    f"request_id={_github_request_id(response)})."
-                ) from exc
-            metadata = {"source_bytes": len(raw), "source_complete": True}
-            _text_cache_set(text_cache_key, full_text, metadata)
-            return _text_response_segment(
-                name, full_text, metadata, args.get("offset", 0), args.get("max_chars", 25000)
-            )
-        if name == "github_download_workflow_artifact":
-            if response.status != 200:
-                raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
-            files = []
-            total_uncompressed = 0
-            text_budget = 500_000
-            text_exts = {".txt",".log",".json",".xml",".yaml",".yml",".md",".csv",".html",".js",".py",".kt",".java",".gradle",".toml",".ini",".properties",".sh"}
-            try:
-                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                    for item in archive.infolist()[:100]:
-                        if item.is_dir():
-                            continue
-                        total_uncompressed += max(0, int(item.file_size or 0))
-                        record = {"path":item.filename[:500],"size_bytes":int(item.file_size or 0)}
-                        suffix = item.filename.rsplit(".",1)[-1].lower() if "." in item.filename else ""
-                        if "." + suffix in text_exts and item.file_size <= 2 * 1024 * 1024 and text_budget > 0:
-                            content = archive.read(item)
-                            decoded = content.decode("utf-8",errors="replace")
-                            preview = decoded[:min(100_000,text_budget)]
-                            record["text"] = preview
-                            record["truncated"] = len(decoded) > len(preview)
-                            text_budget -= len(preview)
-                        files.append(record)
-                        if len(files) >= 100 or total_uncompressed >= 20 * 1024 * 1024:
-                            break
-            except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
-                raise RuntimeError("Artifact GitHub bukan ZIP valid atau gagal diekstrak dengan aman.") from exc
-            return {"artifact_id":args["artifact_id"],"download_url":str(response.url),
-                    "archive_bytes":len(raw),"files":files,
-                    "truncated":len(files) >= 100 or total_uncompressed >= 20 * 1024 * 1024,
-                    "note":"File teks diekstrak terbatas untuk inspeksi; file biner ditampilkan sebagai metadata."}
-        expected_status = ({200} if method=="GET" else
-                           ({200,204} if method=="DELETE" else
-                            ({204} if name=="github_dispatch_workflow" or name in {"github_cancel_workflow_run","github_rerun_workflow_run"} else {200,201})))
-        if response.status not in expected_status:
-            try: detail=str(json.loads(raw.decode("utf-8")).get("message") or "")[:180]
-            except Exception: detail=""
-            raise RuntimeError(f"GitHub {name} gagal: HTTP {response.status}; request_id={_github_request_id(response)}"+(f"; {detail}" if detail else ""))
-        if not raw:
-            return {"success":True,"operation":name,"http_status":response.status}
-        if name == "github_get_workflow_job_logs":
-            try:
-                with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                    entries = [item for item in archive.infolist() if not item.is_dir()]
-                    if len(entries) > 100:
-                        raise RuntimeError("Arsip log memiliki lebih dari 100 file; ekstraksi dibatalkan agar tidak diam-diam parsial.")
-                    total_uncompressed = sum(max(0, int(item.file_size or 0)) for item in entries)
-                    if total_uncompressed > 32 * 1024 * 1024:
-                        raise RuntimeError("Log terkompresi melebihi batas ekstraksi aman 32 MiB.")
-                    chunks = []
-                    for item in entries:
-                        if item.file_size > 8 * 1024 * 1024:
-                            raise RuntimeError("Satu file log melebihi batas ekstraksi aman 8 MiB.")
-                        with archive.open(item, "r") as source:
-                            chunk = source.read(8 * 1024 * 1024 + 1)
-                        if len(chunk) > 8 * 1024 * 1024:
-                            raise RuntimeError("Satu file log melewati batas ekstraksi aman.")
-                        chunks.append(
-                            f"===== {item.filename[:300]} =====\\n"
-                            + chunk.decode("utf-8", errors="replace")
+    response_limit = (
+        20 * 1024 * 1024 if name in {"github_download_workflow_artifact", "github_get_workflow_job_logs"}
+        else (8 * 1024 * 1024 if name in {"github_get_pr_diff", "github_fetch_pr_patch"} else MAX_RESPONSE_BYTES)
+    )
+    if name in {"github_get_workflow_job_logs", "github_download_workflow_artifact"}:
+        current_url = url
+        request_headers = dict(headers)
+        for redirect_count in range(4):
+            async with session.get(
+                current_url, headers=request_headers, timeout=aiohttp.ClientTimeout(total=45),
+                allow_redirects=False,
+            ) as response:
+                if response.status in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("Location")
+                    if not location or redirect_count >= 3:
+                        raise RuntimeError("Redirect GitHub Actions tidak valid atau melebihi batas.")
+                    next_url = urljoin(current_url, location)
+                    next_parts = urlsplit(next_url)
+                    next_host = (next_parts.hostname or "").lower()
+                    redirect_valid = (
+                        next_parts.scheme == "https"
+                        and not next_parts.username and not next_parts.password
+                        and next_parts.port in (None, 443)
+                        and (
+                            next_host.endswith(".blob.core.windows.net")
+                            or next_host.endswith(".actions.githubusercontent.com")
                         )
-                    joined = "\\n".join(chunks)
-            except zipfile.BadZipFile as exc:
-                raise RuntimeError("GitHub mengembalikan arsip log yang bukan ZIP valid.") from exc
-            metadata = {"archive_bytes": len(raw), "log_files": len(entries), "source_complete": True}
-            _text_cache_set(text_cache_key, joined, metadata)
-            return _text_response_segment(
-                name, joined, metadata, args.get("offset", 0), args.get("max_chars", 25000)
-            )
-        data=_parse_github_json(raw,response,name)
-        if name == "github_verify_file_integrity":
-            if not isinstance(data, dict) or data.get("type") != "file":
-                raise RuntimeError("GitHub Contents API tidak mengembalikan file biasa.")
-            expected_sha = data.get("sha")
-            if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", expected_sha):
-                raise RuntimeError("GitHub Contents API tidak memberikan blob SHA kanonis.")
-            blob_data = data
-            if blob_data.get("encoding") != "base64" or not blob_data.get("content"):
-                async with session.get(
-                    _repo_base(args["repository"]) + "/git/blobs/" + quote(expected_sha, safe=""),
-                    headers=headers, timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False,
-                ) as blob_response:
-                    blob_raw = await _read_complete_response_body(
-                        blob_response, MAX_RESPONSE_BYTES, "github_verify_file_integrity_blob"
                     )
-                    if blob_response.status != 200:
-                        raise RuntimeError(
-                            f"GitHub Blob API gagal (HTTP {blob_response.status}; "
-                            f"request_id={_github_request_id(blob_response)})."
-                        )
-                    blob_data = _parse_github_json(blob_raw, blob_response, "github_verify_file_integrity_blob")
-            if not isinstance(blob_data, dict) or blob_data.get("encoding") != "base64":
-                raise RuntimeError("GitHub Blob API tidak mengembalikan base64 blob yang utuh.")
-            try:
-                verified_bytes, verified_text = _decode_canonical_base64_blob(
-                    blob_data.get("content")
+                    if not redirect_valid:
+                        raise RuntimeError("Redirect GitHub Actions menuju host di luar allowlist.")
+                    if (urlsplit(current_url).hostname or "").lower() != next_host:
+                        request_headers.pop("Authorization", None)
+                        request_headers.pop("authorization", None)
+                    current_url = next_url
+                    continue
+                if response.status != 200:
+                    raise RuntimeError(f"GitHub {name} gagal (HTTP {response.status}; request_id={_github_request_id(response)}).")
+                raw = await _read_complete_response_body(response, response_limit, name)
+                break
+        else:
+            raise RuntimeError("Unduhan GitHub Actions tidak selesai setelah redirect.")
+    else:
+        async with req(
+            url, headers={**headers, **({"Content-Type": "application/json"} if payload else {})},
+            json=payload if payload else None, timeout=aiohttp.ClientTimeout(total=45),
+            allow_redirects=False,
+        ) as response:
+            raw = await _read_complete_response_body(response, response_limit, name)
+    if name in {"github_get_pr_diff", "github_fetch_pr_patch"}:
+        if response.status != 200:
+            raise RuntimeError(
+                f"GitHub gagal mengambil diff PR (HTTP {response.status}; "
+                f"request_id={_github_request_id(response)})."
+            )
+        try:
+            full_text = raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise RuntimeError(
+                f"Diff PR bukan UTF-8 valid (byte_offset={exc.start}; "
+                f"request_id={_github_request_id(response)})."
+            ) from exc
+        metadata = {"source_bytes": len(raw), "source_complete": True}
+        _text_cache_set(text_cache_key, full_text, metadata)
+        return _text_response_segment(
+            name, full_text, metadata, args.get("offset", 0), args.get("max_chars", 25000)
+        )
+    if name == "github_download_workflow_artifact":
+        if response.status != 200:
+            raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
+        files = []
+        total_uncompressed = 0
+        text_budget = 500_000
+        text_exts = {".txt",".log",".json",".xml",".yaml",".yml",".md",".csv",".html",".js",".py",".kt",".java",".gradle",".toml",".ini",".properties",".sh"}
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                for item in archive.infolist()[:100]:
+                    if item.is_dir():
+                        continue
+                    total_uncompressed += max(0, int(item.file_size or 0))
+                    record = {"path":item.filename[:500],"size_bytes":int(item.file_size or 0)}
+                    suffix = item.filename.rsplit(".",1)[-1].lower() if "." in item.filename else ""
+                    if "." + suffix in text_exts and item.file_size <= 2 * 1024 * 1024 and text_budget > 0:
+                        content = archive.read(item)
+                        decoded = content.decode("utf-8",errors="replace")
+                        preview = decoded[:min(100_000,text_budget)]
+                        record["text"] = preview
+                        record["truncated"] = len(decoded) > len(preview)
+                        text_budget -= len(preview)
+                    files.append(record)
+                    if len(files) >= 100 or total_uncompressed >= 20 * 1024 * 1024:
+                        break
+        except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+            raise RuntimeError("Artifact GitHub bukan ZIP valid atau gagal diekstrak dengan aman.") from exc
+        return {"artifact_id":args["artifact_id"],"download_url":str(response.url),
+                "archive_bytes":len(raw),"files":files,
+                "truncated":len(files) >= 100 or total_uncompressed >= 20 * 1024 * 1024,
+                "note":"File teks diekstrak terbatas untuk inspeksi; file biner ditampilkan sebagai metadata."}
+    if name == "github_dispatch_workflow":
+        expected_status = {204}
+    elif name == "github_cancel_workflow_run":
+        expected_status = {202}
+    elif name in {"github_rerun_workflow_run", "github_rerun_failed_workflow_run", "github_rerun_workflow_job"}:
+        expected_status = {201}
+    elif name == "github_lock_issue_conversation":
+        expected_status = {204}
+    elif method == "GET":
+        expected_status = {200}
+    elif method == "DELETE":
+        expected_status = {200, 204}
+    else:
+        expected_status = {200, 201}
+    if response.status not in expected_status:
+        try: detail=str(json.loads(raw.decode("utf-8")).get("message") or "")[:180]
+        except Exception: detail=""
+        raise RuntimeError(f"GitHub {name} gagal: HTTP {response.status}; request_id={_github_request_id(response)}"+(f"; {detail}" if detail else ""))
+    if not raw:
+        return {"success":True,"operation":name,"http_status":response.status}
+    if name == "github_get_workflow_job_logs":
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                entries = [item for item in archive.infolist() if not item.is_dir()]
+                if len(entries) > 100:
+                    raise RuntimeError("Arsip log memiliki lebih dari 100 file; ekstraksi dibatalkan agar tidak diam-diam parsial.")
+                total_uncompressed = sum(max(0, int(item.file_size or 0)) for item in entries)
+                if total_uncompressed > 32 * 1024 * 1024:
+                    raise RuntimeError("Log terkompresi melebihi batas ekstraksi aman 32 MiB.")
+                chunks = []
+                for item in entries:
+                    if item.file_size > 8 * 1024 * 1024:
+                        raise RuntimeError("Satu file log melebihi batas ekstraksi aman 8 MiB.")
+                    with archive.open(item, "r") as source:
+                        chunk = source.read(8 * 1024 * 1024 + 1)
+                    if len(chunk) > 8 * 1024 * 1024:
+                        raise RuntimeError("Satu file log melewati batas ekstraksi aman.")
+                    chunks.append(
+                        f"===== {item.filename[:300]} =====\\n"
+                        + chunk.decode("utf-8", errors="replace")
+                    )
+                joined = "\\n".join(chunks)
+        except zipfile.BadZipFile as exc:
+            raise RuntimeError("GitHub mengembalikan arsip log yang bukan ZIP valid.") from exc
+        metadata = {"archive_bytes": len(raw), "log_files": len(entries), "source_complete": True}
+        _text_cache_set(text_cache_key, joined, metadata)
+        return _text_response_segment(
+            name, joined, metadata, args.get("offset", 0), args.get("max_chars", 25000)
+        )
+    data=_parse_github_json(raw,response,name)
+    if name == "github_verify_file_integrity":
+        if not isinstance(data, dict) or data.get("type") != "file":
+            raise RuntimeError("GitHub Contents API tidak mengembalikan file biasa.")
+        expected_sha = data.get("sha")
+        if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", expected_sha):
+            raise RuntimeError("GitHub Contents API tidak memberikan blob SHA kanonis.")
+        blob_data = data
+        if blob_data.get("encoding") != "base64" or not blob_data.get("content"):
+            async with session.get(
+                _repo_base(args["repository"]) + "/git/blobs/" + quote(expected_sha, safe=""),
+                headers=headers, timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False,
+            ) as blob_response:
+                blob_raw = await _read_complete_response_body(
+                    blob_response, MAX_RESPONSE_BYTES, "github_verify_file_integrity_blob"
                 )
-            except Exception as exc:
-                raise RuntimeError("Blob kanonis bukan base64/UTF-8 valid; verifikasi dihentikan.") from exc
-            if len(verified_bytes) > MAX_FILE_BYTES:
-                raise RuntimeError("Blob melewati batas verifikasi file.")
-            blob_response_sha = str(blob_data.get("sha") or expected_sha)
-            if blob_response_sha.casefold() != expected_sha.casefold():
-                raise RuntimeError("SHA pada respons Git Blob API berbeda dari Contents API.")
-            git_header = b"blob " + str(len(verified_bytes)).encode("ascii") + b"\0"
-            actual_sha = hashlib.sha1(git_header + verified_bytes, usedforsecurity=False).hexdigest()
-            if actual_sha.casefold() != expected_sha.casefold():
-                raise RuntimeError("Git blob SHA-1 hasil hitung independen tidak cocok dengan SHA kanonis.")
-            declared_size = blob_data.get("size", data.get("size"))
-            if isinstance(declared_size, bool) or not isinstance(declared_size, int) or declared_size != len(verified_bytes):
-                raise RuntimeError("Ukuran byte blob tidak cocok dengan ukuran yang dinyatakan GitHub.")
+                if blob_response.status != 200:
+                    raise RuntimeError(
+                        f"GitHub Blob API gagal (HTTP {blob_response.status}; "
+                        f"request_id={_github_request_id(blob_response)})."
+                    )
+                blob_data = _parse_github_json(blob_raw, blob_response, "github_verify_file_integrity_blob")
+        if not isinstance(blob_data, dict) or blob_data.get("encoding") != "base64":
+            raise RuntimeError("GitHub Blob API tidak mengembalikan base64 blob yang utuh.")
+        try:
+            verified_bytes, verified_text = _decode_canonical_base64_blob(
+                blob_data.get("content")
+            )
+        except Exception as exc:
+            raise RuntimeError("Blob kanonis bukan base64/UTF-8 valid; verifikasi dihentikan.") from exc
+        if len(verified_bytes) > MAX_FILE_BYTES:
+            raise RuntimeError("Blob melewati batas verifikasi file.")
+        blob_response_sha = str(blob_data.get("sha") or expected_sha)
+        if blob_response_sha.casefold() != expected_sha.casefold():
+            raise RuntimeError("SHA pada respons Git Blob API berbeda dari Contents API.")
+        git_header = b"blob " + str(len(verified_bytes)).encode("ascii") + b"\0"
+        actual_sha = hashlib.sha1(git_header + verified_bytes, usedforsecurity=False).hexdigest()
+        if actual_sha.casefold() != expected_sha.casefold():
+            raise RuntimeError("Git blob SHA-1 hasil hitung independen tidak cocok dengan SHA kanonis.")
+        declared_size = blob_data.get("size", data.get("size"))
+        if isinstance(declared_size, bool) or not isinstance(declared_size, int) or declared_size != len(verified_bytes):
+            raise RuntimeError("Ukuran byte blob tidak cocok dengan ukuran yang dinyatakan GitHub.")
+        return {
+            "repository": args["repository"], "path": args["path"],
+            "ref": args.get("ref"), "source": "github_git_blob_api",
+            "independent_from_chunk_cache": True,
+            "expected_blob_sha": expected_sha, "computed_blob_sha": actual_sha,
+            "sha_match": True, "byte_length": len(verified_bytes),
+            "character_length": len(verified_text), "utf8_valid": True,
+            "complete": True,
+        }
+    if name=="github_get_repository_tree":
+        if not isinstance(data,dict) or not isinstance(data.get("tree"),list):
+            raise RuntimeError("GitHub tree response tidak sesuai schema.")
+        return {"sha": data.get("sha"),
+                "truncated": bool(data.get("truncated", False) or len(data["tree"]) > 500),
+                "total_entries": len(data["tree"]),
+                "returned_entries": min(len(data["tree"]), 500),
+                "entries": [{"path": x.get("path"), "type": x.get("type"), "size": x.get("size"), "sha": x.get("sha")}
+                            for x in data["tree"][:500] if isinstance(x, dict)]}
+    if name=="github_list_directory":
+        if not isinstance(data,list):
+            raise RuntimeError("Path bukan direktori; gunakan github_read_file untuk file.")
+        return {"entries":[{"name":x.get("name"),"path":x.get("path"),"type":x.get("type"),"size":x.get("size"),"sha":x.get("sha")} for x in data[:200] if isinstance(x,dict)]}
+    if name == "github_list_workflow_runs" and isinstance(data, dict):
+        runs = data.get("workflow_runs")
+        if isinstance(runs, list):
+            total = data.get("total_count")
+            page_number = args.get("page", 1)
+            per_page = args.get("per_page", 30)
             return {
-                "repository": args["repository"], "path": args["path"],
-                "ref": args.get("ref"), "source": "github_git_blob_api",
-                "independent_from_chunk_cache": True,
-                "expected_blob_sha": expected_sha, "computed_blob_sha": actual_sha,
-                "sha_match": True, "byte_length": len(verified_bytes),
-                "character_length": len(verified_text), "utf8_valid": True,
-                "complete": True,
+                "operation": name, "total_count": total, "returned_count": len(runs),
+                "workflow_runs": runs, "page": page_number, "per_page": per_page,
+                "has_more": isinstance(total, int) and total > ((page_number - 1) * per_page + len(runs)),
+                "count_mismatch": isinstance(total, int) and total > 0 and len(runs) == 0,
+                "filters": {key: args.get(key) for key in ("branch", "event", "status") if key in args},
             }
-        if name=="github_get_repository_tree":
-            if not isinstance(data,dict) or not isinstance(data.get("tree"),list):
-                raise RuntimeError("GitHub tree response tidak sesuai schema.")
-            return {"sha": data.get("sha"),
-                    "truncated": bool(data.get("truncated", False) or len(data["tree"]) > 500),
-                    "total_entries": len(data["tree"]),
-                    "returned_entries": min(len(data["tree"]), 500),
-                    "entries": [{"path": x.get("path"), "type": x.get("type"), "size": x.get("size"), "sha": x.get("sha")}
-                                for x in data["tree"][:500] if isinstance(x, dict)]}
-        if name=="github_list_directory":
-            if not isinstance(data,list):
-                raise RuntimeError("Path bukan direktori; gunakan github_read_file untuk file.")
-            return {"entries":[{"name":x.get("name"),"path":x.get("path"),"type":x.get("type"),"size":x.get("size"),"sha":x.get("sha")} for x in data[:200] if isinstance(x,dict)]}
-        if name == "github_list_workflow_runs" and isinstance(data, dict):
-            runs = data.get("workflow_runs")
-            if isinstance(runs, list):
-                total = data.get("total_count")
-                page_number = args.get("page", 1)
-                per_page = args.get("per_page", 30)
-                return {
-                    "operation": name, "total_count": total, "returned_count": len(runs),
-                    "workflow_runs": runs, "page": page_number, "per_page": per_page,
-                    "has_more": isinstance(total, int) and total > ((page_number - 1) * per_page + len(runs)),
-                    "count_mismatch": isinstance(total, int) and total > 0 and len(runs) == 0,
-                    "filters": {key: args.get(key) for key in ("branch", "event", "status") if key in args},
-                }
-        if isinstance(data,(dict,list)):
-            return {"operation":name,"data":data}
-        return {"operation":name,"data":str(data)[:25000]}
+    if isinstance(data,(dict,list)):
+        return {"operation":name,"data":data}
+    return {"operation":name,"data":str(data)[:25000]}
