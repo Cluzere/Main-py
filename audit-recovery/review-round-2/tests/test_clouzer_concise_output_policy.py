@@ -42,7 +42,6 @@ class ConciseOutputPolicyTests(unittest.TestCase):
 
     def test_duplicate_system_messages_are_not_repeated(self):
         instructions, _ = self.converter(
-            object(),
             [
                 {"role": "system", "content": "BASE SAFETY AND STYLE PROMPT"},
                 {"role": "system", "content": "BASE SAFETY AND STYLE PROMPT"},
