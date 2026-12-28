@@ -5355,9 +5355,7 @@ class ClouzerBot(commands.Bot):
 
     async def transcribe_audio_bytes(self, audio_bytes: bytes, filename: str) -> str:
         # Audio transcription is invoked from encode_attachment(), which already
-        # holds the outer GWM attachment slot. Keep the audio-specific semaphore
-        # here without acquiring a nested heavy GWM slot (which could deadlock
-        # when the old global scheduler limited heavy work to one slot).
+        # Keep audio-specific concurrency independent from attachment parsing.
         async with self.audio_semaphore:
             return await self._transcribe_audio_bytes_impl(audio_bytes, filename)
 
