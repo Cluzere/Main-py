@@ -6,6 +6,7 @@ import os
 import secrets
 import sqlite3
 import time
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -28,7 +29,7 @@ class ClipboardStore:
         )
         parent = os.path.dirname(os.path.abspath(self.db_path))
         os.makedirs(parent, exist_ok=True)
-        with self._connect() as db:
+        with self._database() as db:
             db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS clipboard_payloads (
@@ -50,6 +51,18 @@ class ClipboardStore:
         db.execute("PRAGMA secure_delete=ON")
         db.execute("PRAGMA journal_mode=DELETE")
         return db
+
+    @contextmanager
+    def _database(self):
+        db = self._connect()
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
 
     def _restrict_file_permissions(self) -> None:
         try:
