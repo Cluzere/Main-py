@@ -2185,6 +2185,9 @@ class AIResumeView(discord.ui.View):
                                     combined = prefix + chunk_content
                                     checkpoint["github_read_progress"] = {
                                         "content": combined,
+                                        "repository": str(progress.get("repository") or ""),
+                                        "path": str(progress.get("path") or ""),
+                                        "ref": tool_args.get("ref"),
                                         "offset": len(combined),
                                         "total_chars": int(progress.get("total_chars") or 0),
                                         "size_bytes": int(progress.get("size_bytes") or 0),
@@ -7533,7 +7536,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         "message_id": int(status_msg.id),
                                         "mode": mode,
                                         "messages": copy.deepcopy(payload_messages),
-                                        "extra_input": copy.deepcopy(github_history),
+                                        "extra_input": copy.deepcopy(github_history + round_outputs),
                                         "partial_text": "",
                                         "resume_kind": "github_read",
                                         "github_pending_calls": [copy.deepcopy(github_call)],
@@ -7560,6 +7563,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         combined = prefix + chunk_content
                                         checkpoint["github_read_progress"] = {
                                             "content": combined,
+                                            "repository": str(progress.get("repository") or ""),
+                                            "path": str(progress.get("path") or ""),
+                                            "ref": github_args.get("ref"),
                                             "offset": len(combined),
                                             "total_chars": int(progress.get("total_chars") or 0),
                                             "size_bytes": int(progress.get("size_bytes") or 0),
