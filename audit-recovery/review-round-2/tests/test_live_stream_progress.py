@@ -248,7 +248,7 @@ class LiveStreamProgressTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("async with bot.ingress_lock(_scope_key, status_message=_ingress_status)", SOURCE_TEXT)
         self.assertIn('stage="ingress_queue_heartbeat"', SOURCE_TEXT)
         self.assertIn('stage="conversation_queue_heartbeat"', SOURCE_TEXT)
-        self.assertIn('stage="gwm_queue_heartbeat"', SOURCE_TEXT)
+        self.assertNotIn("gwm_queue_heartbeat", SOURCE_TEXT)
         self.assertIn("self.live_stream_deliveries.pop(int(status_msg.id), [])", SOURCE_TEXT)
         self.assertIn("self.bot_instance.live_stream_deliveries.pop(int(resume_status.id), [])", SOURCE_TEXT)
         self.assertIn('MAX_QUEUE_PENDING_PER_SCOPE = _env_int_capped("MAX_QUEUE_PENDING_PER_SCOPE", 5, minimum=1, maximum=5)', SOURCE_TEXT)
