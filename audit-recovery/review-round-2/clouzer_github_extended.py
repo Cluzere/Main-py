@@ -784,7 +784,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             20 * 1024 * 1024 if name in {"github_download_workflow_artifact", "github_get_workflow_job_logs"}
             else (8 * 1024 * 1024 if name in {"github_get_pr_diff", "github_fetch_pr_patch"} else MAX_RESPONSE_BYTES)
         )
-        if name in {"github_get_pr_diff", "github_fetch_pr_patch"}:
+        if name in {"github_get_pr_diff", "github_fetch_pr_patch", "github_verify_file_integrity"}:
             raw = await _read_complete_response_body(response, response_limit, name)
         else:
             raw=await response.content.read(response_limit+1)
@@ -893,7 +893,9 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                     _repo_base(args["repository"]) + "/git/blobs/" + quote(expected_sha, safe=""),
                     headers=headers, timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False,
                 ) as blob_response:
-                    blob_raw = await blob_response.read()
+                    blob_raw = await _read_complete_response_body(
+                        blob_response, MAX_RESPONSE_BYTES, "github_verify_file_integrity_blob"
+                    )
                     if blob_response.status != 200:
                         raise RuntimeError(
                             f"GitHub Blob API gagal (HTTP {blob_response.status}; "
