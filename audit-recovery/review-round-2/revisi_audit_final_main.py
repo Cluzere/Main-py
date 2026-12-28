@@ -7621,21 +7621,50 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     remaining_read_budget = max(
                                         0, MAX_GITHUB_READ_CONTEXT_CHARS - github_read_context_chars
                                     )
-                                    requested_segment_chars = github_args.get("max_chars", 12000)
-                                    if isinstance(requested_segment_chars, bool) or not isinstance(requested_segment_chars, int):
-                                        requested_segment_chars = 12000
                                     if remaining_read_budget < 1000:
                                         raise GitHubReadContextBudgetExceeded(1000, remaining_read_budget)
-                                    github_args["max_chars"] = max(1000, min(requested_segment_chars, remaining_read_budget))
-                                    result = await execute_github_tool(
-                                        user.id, github_call["name"], github_args, self.http_session
+                                    segment_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
+                                    explicitly_requested_full_file = github_read_intent and any(
+                                        github_requested_file_matches(requested_path, segment_path)
+                                        for requested_path in requested_file_paths
                                     )
-                                    read_content_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
+                                    if explicitly_requested_full_file:
+                                        # A segment response cannot satisfy an explicit whole-file request.
+                                        # Promote it to the deterministic verified reader instead of leaving
+                                        # the requested path permanently incomplete after model tool selection.
+                                        requested_file_chunk = github_args.get("max_chars", 300000)
+                                        if isinstance(requested_file_chunk, bool) or not isinstance(requested_file_chunk, int):
+                                            requested_file_chunk = 300000
+                                        github_args["max_chars"] = min(requested_file_chunk, remaining_read_budget)
+                                        result = await read_complete_github_file(
+                                            execute_github_tool,
+                                            user.id,
+                                            github_args,
+                                            self.http_session,
+                                            max_total_chars=remaining_read_budget,
+                                            resume_state=None,
+                                        )
+                                        read_content_chars = len(result.get("content") or "")
+                                        github_read_completed_paths.add(segment_path)
+                                        logging.info(
+                                            "[GITHUB-READ-ORCHESTRATION] user_id=%s promoted_segment_to_full_read path=%s chars=%d chunks=%s sha=%s",
+                                            user.id, segment_path[:180], read_content_chars,
+                                            result.get("chunks_read"), result.get("sha"),
+                                        )
+                                    else:
+                                        requested_segment_chars = github_args.get("max_chars", 12000)
+                                        if isinstance(requested_segment_chars, bool) or not isinstance(requested_segment_chars, int):
+                                            requested_segment_chars = 12000
+                                        github_args["max_chars"] = max(1000, min(requested_segment_chars, remaining_read_budget))
+                                        result = await execute_github_tool(
+                                            user.id, github_call["name"], github_args, self.http_session
+                                        )
+                                        read_content_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
                                     if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
                                         raise RuntimeError(
                                             "Segmen GitHub melewati anggaran konteks aman "
                                             f"{MAX_GITHUB_READ_CONTEXT_CHARS:,} karakter; "
-                                            "segmen ini tidak ditambahkan ke konteks."
+                                            "konten ini tidak ditambahkan ke konteks."
                                         )
                                     github_read_context_chars += read_content_chars
                                     github_read_seen = True
