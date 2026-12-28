@@ -17,6 +17,9 @@ on:
       - ".github/workflows/audit-candidate-check.yml"
       - "tests/test_audit_candidate_*.py"
       - "audit-recovery/review-round-2/test_*.py"
+  pull_request:
+    branches:
+      - audit-recovery-gpt-2026-11-23
   workflow_dispatch:
 
 jobs:
