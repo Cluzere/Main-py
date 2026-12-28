@@ -122,5 +122,22 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn('AIResumeView(self.bot_instance)', self.source)
 
 
+    def test_explicit_whole_file_segment_request_is_promoted_to_verified_full_read(self):
+        self.assertIn("explicitly_requested_full_file = github_read_intent and any(", self.source)
+        self.assertIn("result = await read_complete_github_file(", self.source)
+        promoted = self.source.index("explicitly_requested_full_file = github_read_intent and any(")
+        budget_check = self.source.index(
+            "if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:",
+            promoted,
+        )
+        mark_complete = self.source.index("github_read_completed_paths.add(segment_path)", promoted)
+        self.assertLess(
+            budget_check,
+            mark_complete,
+            "A requested file must not be marked complete before budget validation succeeds",
+        )
+        self.assertIn("promoted_segment_to_full_read", self.source)
+
+
 if __name__ == "__main__":
     unittest.main()
