@@ -15,6 +15,22 @@ MAX_CHUNKS = 128
 MAX_READ_CHARS = 1_500_000
 
 
+def _git_blob_sha1_from_text_chunks(chunks: list[str], expected_size_bytes: int) -> tuple[str, int]:
+    """Hash Git blob text incrementally without allocating one full UTF-8 byte copy."""
+    digest = hashlib.sha1(
+        b"blob " + str(expected_size_bytes).encode("ascii") + b"\0",
+        usedforsecurity=False,
+    )
+    actual_size_bytes = 0
+    for chunk in chunks:
+        if not isinstance(chunk, str):
+            raise TypeError("Konten chunk Git harus berupa teks.")
+        encoded = chunk.encode("utf-8")
+        actual_size_bytes += len(encoded)
+        digest.update(encoded)
+    return digest.hexdigest(), actual_size_bytes
+
+
 def serialize_github_tool_output(
     tool_name: str, output_text: str, max_chars: int = 30_000
 ) -> str:
@@ -228,13 +244,11 @@ async def read_complete_github_file(
     read_chars = start_offset
 
     if saved and start_offset == expected_total:
-        final_bytes = saved["content"].encode("utf-8")
-        if len(final_bytes) != expected_size_bytes:
+        computed_blob_sha, actual_size_bytes = _git_blob_sha1_from_text_chunks(
+            [saved["content"]], expected_size_bytes
+        )
+        if actual_size_bytes != expected_size_bytes:
             raise RuntimeError("Checkpoint EOF tidak cocok dengan ukuran byte GitHub.")
-        computed_blob_sha = hashlib.sha1(
-            b"blob " + str(len(final_bytes)).encode("ascii") + b"\0" + final_bytes,
-            usedforsecurity=False,
-        ).hexdigest()
         if computed_blob_sha.casefold() != str(expected_sha).casefold():
             raise RuntimeError("Checkpoint EOF gagal verifikasi Git blob SHA-1.")
         return {
@@ -306,14 +320,14 @@ async def read_complete_github_file(
             if offset + len(content) != total_chars:
                 raise RuntimeError("Panjang konten akhir tidak cocok dengan total_chars; file belum terverifikasi lengkap.")
             final_content = "".join(chunks)
-            final_bytes = final_content.encode("utf-8")
-            if len(final_bytes) != expected_size_bytes:
+            computed_blob_sha, actual_size_bytes = _git_blob_sha1_from_text_chunks(
+                chunks, expected_size_bytes
+            )
+            if actual_size_bytes != expected_size_bytes:
                 raise RuntimeError(
                     "Ukuran byte konten yang terkumpul tidak cocok dengan metadata GitHub; "
                     "file tidak boleh ditandai complete."
                 )
-            git_blob_header = b"blob " + str(len(final_bytes)).encode("ascii") + b"\0"
-            computed_blob_sha = hashlib.sha1(git_blob_header + final_bytes, usedforsecurity=False).hexdigest()
             if computed_blob_sha.casefold() != str(expected_sha).casefold():
                 raise RuntimeError(
                     "Git blob SHA-1 hasil perhitungan ulang tidak cocok dengan SHA GitHub; "
