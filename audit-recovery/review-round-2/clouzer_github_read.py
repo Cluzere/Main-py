@@ -129,6 +129,15 @@ def normalize_github_read_resume_state(raw: object) -> dict[str, Any] | None:
     size_bytes = raw.get("size_bytes")
     sha = raw.get("sha")
     chunks_read = raw.get("chunks_read")
+    repository = raw.get("repository")
+    path = raw.get("path")
+    ref = raw.get("ref")
+    if not isinstance(repository, str) or not repository.strip():
+        return None
+    if not isinstance(path, str) or not path.strip():
+        return None
+    if ref is not None and not isinstance(ref, str):
+        return None
     if not isinstance(content, str):
         return None
     if any(isinstance(value, bool) or not isinstance(value, int) for value in (
@@ -145,6 +154,9 @@ def normalize_github_read_resume_state(raw: object) -> dict[str, Any] | None:
         return None
     return {
         "content": content,
+        "repository": repository,
+        "path": path,
+        "ref": ref,
         "offset": offset,
         "total_chars": total_chars,
         "size_bytes": size_bytes,
@@ -181,6 +193,12 @@ async def read_complete_github_file(
     saved = normalize_github_read_resume_state(resume_state) if resume_state is not None else None
     if resume_state is not None and saved is None:
         raise RuntimeError("Checkpoint pembacaan GitHub tidak valid; pembacaan tidak dilanjutkan.")
+    if saved and (
+        saved["repository"] != repository.strip()
+        or saved["path"] != path.strip()
+        or saved["ref"] != arguments.get("ref")
+    ):
+        raise RuntimeError("Checkpoint GitHub tidak cocok dengan repository/path/ref yang diminta.")
     start_offset = int(saved["offset"]) if saved else 0
 
     ref = arguments.get("ref")
@@ -194,6 +212,8 @@ async def read_complete_github_file(
     ):
         raise ValueError("Sisa anggaran konteks GitHub tidak valid.")
     if max_total_chars is not None:
+        if saved and saved["total_chars"] > max_total_chars:
+            raise GitHubReadContextBudgetExceeded(saved["total_chars"], max_total_chars)
         if max_total_chars < 1_000:
             raise GitHubReadContextBudgetExceeded(1_000, max_total_chars)
         # Never fetch a first chunk larger than the remaining model-context budget.
