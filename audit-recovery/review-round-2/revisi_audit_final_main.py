@@ -7599,19 +7599,44 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     or (github_discovery_seen and not github_read_seen and not requested_file_paths)
                                 )
                             )
-                            plugin_follow_text, next_calls = await self.run_responses_ai(
-                                payload_messages,
-                                status_msg,
-                                mode=mode,
-                                allow_tools=True,
-                                allow_image_tool=False,
-                                extra_input=github_history,
-                                additional_tools=turn_plugin_tools,
-                                tool_choice=(
-                                    {"type": "function", "name": "github_read_file"}
-                                    if force_content_read else None
-                                ),
-                            )
+                            # A Responses stream can fail transiently after the previous GitHub
+                            # tool outputs have already been appended to github_history. Retry the
+                            # MODEL continuation once with the exact same history; do not replay
+                            # completed GitHub tools or discard their function_call_output pairs.
+                            continuation_error = None
+                            for continuation_attempt in range(2):
+                                try:
+                                    plugin_follow_text, next_calls = await self.run_responses_ai(
+                                        payload_messages,
+                                        status_msg,
+                                        mode=mode,
+                                        allow_tools=True,
+                                        allow_image_tool=False,
+                                        extra_input=github_history,
+                                        additional_tools=turn_plugin_tools,
+                                        tool_choice=(
+                                            {"type": "function", "name": "github_read_file"}
+                                            if force_content_read else None
+                                        ),
+                                    )
+                                    continuation_error = None
+                                    break
+                                except Exception as continuation_exc:
+                                    continuation_error = continuation_exc
+                                    logging.warning(
+                                        "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d continuation_attempt=%d/2 error=%s",
+                                        user.id, github_round, continuation_attempt + 1,
+                                        safe_exc_text(continuation_exc)[:240],
+                                    )
+                                    if continuation_attempt == 0:
+                                        await edit_turn_status_message(
+                                            status_msg,
+                                            stage="github_continuation_retry",
+                                            content="◉ **GitHub** · koneksi kelanjutan terputus; mencoba ulang tanpa mengulang file yang sudah berhasil dibaca.",
+                                        )
+                                        await asyncio.sleep(0.8)
+                            if continuation_error is not None:
+                                raise continuation_error
                             if plugin_follow_text:
                                 reply_text = plugin_follow_text
                             # Activity narration may be returned alongside (or before) the next
