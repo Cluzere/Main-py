@@ -381,6 +381,23 @@ if __name__ == "__main__":
 
 
 class GitHubContinuationRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_opt_in_failure_injection_fails_once_then_calls_continuation_once(self):
+        attempts = 0
+        async def continuation():
+            nonlocal attempts
+            attempts += 1
+            return "ok"
+        sleeps = []
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+        result = await run_github_continuation_with_retry(
+            continuation, sleep=fake_sleep, retry_delay=0.8, max_attempts=2,
+            fail_first_attempt=True,
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(attempts, 1)
+        self.assertEqual(sleeps, [0.8])
+
     async def test_transient_failure_retries_same_history_without_replaying_tools(self):
         history = [
             {"type": "function_call", "name": "github_read_file", "call_id": "read-1"},
@@ -506,6 +523,6 @@ class GitHubContinuationFaultInjectionGateTests(unittest.TestCase):
         source = runtime.read_text(encoding="utf-8")
         self.assertIn('os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE")', source)
         self.assertIn("should_inject_github_continuation_test_failure(", source)
-        self.assertIn("nonlocal github_continuation_test_fail_pending", source)
+        self.assertIn("fail_first_attempt=inject_test_failure", source)
         self.assertIn("simulated first-attempt interruption", source)
         self.assertIn("plugin_follow_text, next_calls = await run_github_continuation_with_retry(", source)
