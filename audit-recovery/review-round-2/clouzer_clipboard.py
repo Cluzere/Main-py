@@ -23,17 +23,30 @@ class ClipboardStore:
 
     def __init__(self, clock=time.time, db_path: str | None = None):
         self._clock = clock
-        container_data_dir = os.path.dirname(
-            os.path.dirname(
-                os.path.dirname(
-                    os.path.dirname(os.path.abspath(__file__))
-                )
+        configured_path = os.getenv("CLIPBOARD_STORE_PATH")
+        if db_path is not None:
+            self.db_path = db_path
+        elif configured_path:
+            self.db_path = configured_path
+        else:
+            # Hosting layouts differ: Wispbyte nests the repository one level
+            # deeper than X Systems. Find the actual Pterodactyl container root
+            # instead of assuming a fixed number of parent directories.
+            source_dir = os.path.dirname(os.path.abspath(__file__))
+            candidates = [source_dir]
+            parent = source_dir
+            while True:
+                parent = os.path.dirname(parent)
+                if parent == os.path.dirname(parent):
+                    break
+                candidates.append(parent)
+            container_root = next(
+                (candidate for candidate in candidates
+                 if os.path.basename(candidate).lower() == "container"
+                 and os.path.isdir(candidate)),
+                os.path.abspath(os.getcwd()),
             )
-        )
-        self.db_path = db_path or os.getenv(
-            "CLIPBOARD_STORE_PATH",
-            os.path.join(container_data_dir, "clouzer_clipboard.sqlite3"),
-        )
+            self.db_path = os.path.join(container_root, "clouzer_clipboard.sqlite3")
         parent = os.path.dirname(os.path.abspath(self.db_path))
         os.makedirs(parent, exist_ok=True)
         with self._database() as db:
