@@ -134,7 +134,7 @@ OPS: dict[str, tuple] = {
     "github_remove_reaction_from_pr": ({"issues":"write"}, "DELETE", "/issues/{number}/reactions/{reaction_id}", ("repository","number","reaction_id"), (), ()),
     "github_remove_reaction_from_pr_review_comment": ({"pull_requests":"write"}, "DELETE", "/pulls/comments/{comment_id}/reactions/{reaction_id}", ("repository","comment_id","reaction_id"), (), ()),
 
-    "github_fetch": ({"contents":"read"}, "GET", "/__safe_fetch__", ("url",), ("max_bytes",), ()),
+    "github_fetch": ({"contents":"read"}, "GET", "/__safe_fetch__", ("url",), ("max_bytes","offset","max_chars"), ()),
     "github_download_user_content": ({"contents":"read"}, "GET", "/__safe_download__", ("url",), ("source_url","max_bytes"), ()),
 
     "github_list_repositories_by_installation": ({"metadata":"read"}, "GET", "/installation/repositories", (), ("per_page","page"), ()),
@@ -266,7 +266,9 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
             props[key] = {"type":"integer","minimum":0}
         elif key == "max_chars":
             props[key] = {"type":"integer","minimum":1000,"maximum":25000}
-        elif key in {"page","per_page","number","run_id","job_id","milestone","max_bytes","limit"}:
+        elif key == "max_bytes":
+            props[key] = {"type":"integer","minimum":1024,"maximum":4 * 1024 * 1024}
+        elif key in {"page","per_page","number","run_id","job_id","milestone","limit"}:
             props[key] = {"type":"integer","minimum":1,"maximum":100 if key in {"per_page","limit"} else 2147483647}
         elif key == "workflow_id":
             # GitHub accepts either a numeric workflow ID or a workflow filename such as android.yml.
@@ -311,7 +313,9 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
     elif name == "github_search_branches":
         description = "Cari nama branch di satu repository. Wajib isi repository dan query; hasil mendukung pagination."
     elif name == "github_fetch":
-        description = "Read-only fetch for HTTPS api.github.com REST read endpoints or raw.githubusercontent.com content. Host and route are allowlisted; redirects and arbitrary hosts are blocked."
+        description = ("Read-only fetch for allowlisted GitHub HTTPS endpoints. Actions job/run log redirects are "
+                        "restricted to approved log-storage hosts, read to EOF, and returned in bounded "
+                        "segments with offset/next_offset/complete metadata; pass offset to continue.")
     elif name == "github_download_user_content":
         description = "Download bounded content from allowlisted GitHub attachment hosts only. Returns UTF-8 text or base64 for small binary payloads; redirects and arbitrary hosts are blocked."
     return {"type":"function","name":name,
@@ -594,8 +598,13 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         limit_default = 512 * 1024
         hard_limit = 4 * 1024 * 1024
         limit = args.get("max_bytes",limit_default)
-        if isinstance(limit,bool) or not isinstance(limit,int) or not 1024 <= limit <= hard_limit:
-            raise ValueError(f"max_bytes harus 1.024–{hard_limit:,}.")
+        if limit is None:
+            limit = limit_default
+        if isinstance(limit,bool) or not isinstance(limit,int) or limit < 0:
+            raise ValueError("max_bytes harus bilangan bulat non-negatif.")
+        # Older model/tool schemas allowed values below 1 KiB. Normalize those
+        # requests instead of failing an otherwise valid read at runtime.
+        limit = limit_default if limit == 0 else max(1024, min(limit, hard_limit))
         response = None
         original_path = parsed.path
         actions_log_endpoint = (
@@ -671,11 +680,22 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                 content_type = str(response.headers.get("Content-Type","application/octet-stream"))[:120]
                 try:
                     decoded = raw.decode("utf-8")
+                    if actions_log_endpoint:
+                        metadata = {"url": str(response.url), "content_type": content_type,
+                                    "source_bytes": len(raw), "source_complete": True, "encoding": "utf-8"}
+                        return _text_response_segment("github_get_workflow_job_logs", decoded, metadata,
+                                                      args.get("offset", 0), args.get("max_chars", 12000))
                     return {"url":str(response.url),"content_type":content_type,"content":decoded,"encoding":"utf-8"}
                 except UnicodeDecodeError:
                     import base64 as _base64
+                    encoded = _base64.b64encode(raw).decode("ascii")
+                    if actions_log_endpoint:
+                        metadata = {"url": str(response.url), "content_type": content_type,
+                                    "source_bytes": len(raw), "source_complete": True, "encoding": "base64"}
+                        return _text_response_segment("github_get_workflow_job_logs", encoded, metadata,
+                                                      args.get("offset", 0), args.get("max_chars", 12000))
                     return {"url":str(response.url),"content_type":content_type,
-                            "content":_base64.b64encode(raw).decode("ascii"),"encoding":"base64"}
+                            "content":encoded,"encoding":"base64"}
         raise RuntimeError("Unduhan attachment GitHub tidak selesai.")
     if name in {"github_list_pull_request_review_threads","github_resolve_review_thread",
                 "github_unresolve_review_thread","github_enable_auto_merge"}:
