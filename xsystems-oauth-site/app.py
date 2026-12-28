@@ -1,11 +1,13 @@
-"""HTTPS front door for the existing CLOUZER OAuth listener.
+""""HTTPS front door for the existing CLOUZER OAuth listener.
 
 The website does not store OAuth state, tokens, or installation records.
 It forwards a small allowlist of routes to the bot's existing aiohttp listener.
 """
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
@@ -14,6 +16,7 @@ from flask import Flask, Response, jsonify, request
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 64 * 1024
 
+_CONFIG_PATH = Path(__file__).resolve().with_name("config.json")
 _ALLOWED_METHODS = {"GET", "POST", "HEAD", "OPTIONS"}
 _RESPONSE_HEADERS = {
     "Cache-Control",
@@ -29,8 +32,31 @@ _RESPONSE_HEADERS = {
 _SESSION = requests.Session()
 
 
+def _raw_upstream() -> str:
+    # Environment settings take precedence when the hosting panel supports them.
+    env_value = (os.getenv("CLOUZER_UPSTREAM_URL") or "").strip()
+    if env_value:
+        return env_value
+
+    # Some free website panels do not expose environment-variable editing.
+    # In that case, the operator can upload config.json beside app.py.
+    try:
+        with _CONFIG_PATH.open("r", encoding="utf-8") as config_file:
+            config = json.load(config_file)
+    except FileNotFoundError:
+        return ""
+    except (OSError, json.JSONDecodeError):
+        app.logger.exception("Could not read website config.json.")
+        return ""
+
+    if not isinstance(config, dict):
+        return ""
+    value = config.get("CLOUZER_UPSTREAM_URL", "")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _upstream_base() -> str:
-    raw = (os.getenv("CLOUZER_UPSTREAM_URL") or "").strip()
+    raw = _raw_upstream()
     if not raw:
         raise RuntimeError("CLOUZER_UPSTREAM_URL is not configured.")
     parsed = urlsplit(raw)
@@ -59,7 +85,7 @@ def index():
     return jsonify({
         "service": "clouzer-oauth-https-front",
         "status": "online",
-        "upstream_configured": bool((os.getenv("CLOUZER_UPSTREAM_URL") or "").strip()),
+        "upstream_configured": bool(_raw_upstream()),
     })
 
 
@@ -71,8 +97,8 @@ def forward(path: str):
     try:
         upstream = _upstream_base()
     except RuntimeError:
-        return Response("OAuth front door is not configured.", status=503,
-                        content_type="text/plain")
+        return Response("OAuth front door is not configured. Upload config.json beside app.py.",
+                        status=503, content_type="text/plain")
 
     target = upstream + target_path
     if request.query_string:
