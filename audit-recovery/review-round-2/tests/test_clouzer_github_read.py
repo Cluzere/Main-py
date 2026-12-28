@@ -18,7 +18,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def git_blob_sha(text):
         raw = text.encode("utf-8")
-        return hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw).hexdigest()
+        return hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw).hexdigest()
 
     async def test_reads_all_chunks_sequentially_and_verifies_eof(self):
         source = "abcdefghij"
