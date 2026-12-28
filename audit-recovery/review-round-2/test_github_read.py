@@ -142,7 +142,7 @@ class GitHubReadTests(unittest.IsolatedAsyncioTestCase):
         async def execute(*_args):
             return responses.pop(0)
 
-        with self.assertRaisesRegex(RuntimeError, "File berubah"):
+        with self.assertRaisesRegex(RuntimeError, "File GitHub berubah saat sedang dibaca"):
             await read_complete_github_file(
                 execute, 1, {"repository": "owner/repo", "path": "a.txt", "max_chars": 1000}, object()
             )
