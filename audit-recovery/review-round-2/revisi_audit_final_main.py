@@ -9989,6 +9989,30 @@ async def main():
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     install_log_redaction()  # token/API key tidak boleh bocor ke konsol hosting
+    _runtime_script = os.path.abspath(__file__)
+    _runtime_script_dir = os.path.dirname(_runtime_script)
+    _runtime_cwd = os.getcwd()
+    _runtime_root = "/home/container"
+    try:
+        _root_entries = sorted(os.listdir(_runtime_root))[:60]
+    except OSError as _root_exc:
+        _root_entries = [f"<listdir-error:{type(_root_exc).__name__}>"]
+    try:
+        _cwd_entries = sorted(os.listdir(_runtime_cwd))[:40]
+    except OSError as _cwd_exc:
+        _cwd_entries = [f"<listdir-error:{type(_cwd_exc).__name__}>"]
+    logging.warning(
+        "[ENV-DIAG] cwd=%r script=%r script_dir=%r root_isdir=%s "
+        "root_env_exists=%s root_env_isfile=%s root_entries=%r cwd_entries=%r",
+        _runtime_cwd,
+        _runtime_script,
+        _runtime_script_dir,
+        os.path.isdir(_runtime_root),
+        os.path.exists(os.path.join(_runtime_root, ".env")),
+        os.path.isfile(os.path.join(_runtime_root, ".env")),
+        _root_entries,
+        _cwd_entries,
+    )
     logging.warning(
         "[CONFIG] dotenv_path=%s dotenv_exists=%s DISCORD_TOKEN_loaded=%s XINGCHI_API_KEY_loaded=%s",
         _ENV_FILE or "NOT_FOUND",
