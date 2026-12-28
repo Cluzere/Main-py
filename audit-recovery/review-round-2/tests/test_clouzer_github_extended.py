@@ -96,7 +96,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
     def test_catalog_contains_repository_discovery_and_actions_ci_tools(self):
         tools = {tool["name"]: tool for tool in ext.extended_github_tools()}
         names = set(tools)
-        self.assertEqual(tools["github_fetch"]["parameters"]["properties"]["max_bytes"]["minimum"], 1024)
+        self.assertEqual(tools["github_fetch"]["parameters"]["properties"]["max_bytes"]["minimum"], 0)
+        self.assertEqual(tools["github_download_user_content"]["parameters"]["properties"]["max_bytes"]["minimum"], 0)
         self.assertEqual(tools["github_fetch"]["parameters"]["properties"]["max_bytes"]["maximum"], 4 * 1024 * 1024)
         self.assertIn("offset", tools["github_fetch"]["parameters"]["properties"])
         self.assertIn("max_chars", tools["github_fetch"]["parameters"]["properties"])
