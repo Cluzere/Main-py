@@ -277,21 +277,6 @@ async def read_complete_github_file(
         chunks.append(content)
         chunk_count += 1
         read_chars += len(content)
-        if progress_callback is not None:
-            await progress_callback({
-                "repository": repository,
-                "path": path,
-                "chunk": chunk_count,
-                "read_chars": read_chars,
-                "total_chars": total_chars,
-                "complete": complete is True,
-                "chunk_content": content,
-                "offset": offset,
-                "next_offset": next_offset,
-                "sha": sha,
-                "size_bytes": size_bytes,
-                "chunks_read": chunk_count,
-            })
         truncated = result.get("truncated")
         if not isinstance(truncated, bool) or truncated is complete:
             raise RuntimeError("Flag truncated tidak konsisten dengan complete dari GitHub.")
@@ -300,6 +285,13 @@ async def read_complete_github_file(
                 raise RuntimeError("GitHub menandai file selesai tetapi masih mengirim next_offset.")
             if offset + len(content) != total_chars:
                 raise RuntimeError("Panjang konten akhir tidak cocok dengan total_chars; file belum terverifikasi lengkap.")
+            if progress_callback is not None:
+                await progress_callback({
+                    "repository": repository, "path": path, "chunk": chunk_count,
+                    "read_chars": read_chars, "total_chars": total_chars, "complete": True,
+                    "chunk_content": content, "offset": offset, "next_offset": None,
+                    "sha": sha, "size_bytes": size_bytes, "chunks_read": chunk_count,
+                })
             final_content = "".join(chunks)
             final_bytes = final_content.encode("utf-8")
             if len(final_bytes) != expected_size_bytes:
@@ -335,6 +327,13 @@ async def read_complete_github_file(
             raise RuntimeError("next_offset GitHub tidak maju atau melewati ukuran file.")
         if offset + len(content) != next_offset:
             raise RuntimeError("Panjang potongan tidak cocok dengan next_offset; ada risiko bagian file terlewat.")
+        if progress_callback is not None:
+            await progress_callback({
+                "repository": repository, "path": path, "chunk": chunk_count,
+                "read_chars": read_chars, "total_chars": total_chars, "complete": False,
+                "chunk_content": content, "offset": offset, "next_offset": next_offset,
+                "sha": sha, "size_bytes": size_bytes, "chunks_read": chunk_count,
+            })
         offset = next_offset
 
     raise RuntimeError(f"Pembacaan GitHub melewati batas aman {MAX_CHUNKS} potongan; file tidak dinyatakan lengkap.")
