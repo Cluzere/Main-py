@@ -108,7 +108,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
     async def test_reader_resume_uses_last_persisted_chunk_without_refetching_prefix(self):
         import hashlib
 
-        source = ("0123456789" * 250).encode("utf-8")
+        source = ("0123456789" * 450).encode("utf-8")
         text_source = source.decode("utf-8")
         expected_sha = git_blob_sha(source)
         first_calls = []
