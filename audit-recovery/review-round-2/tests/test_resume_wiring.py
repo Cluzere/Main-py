@@ -111,6 +111,12 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn('checkpoint.get("partial_text")', self.source)
         self.assertIn('checkpoint.get("final_text")', self.source)
 
+    def test_github_resume_persists_each_chunk_and_passes_checkpoint_to_reader(self):
+        self.assertIn('"github_read_progress"', self.source)
+        self.assertIn('"chunk_content": content', Path("audit-recovery/review-round-2/clouzer_github_read.py").read_text(encoding="utf-8"))
+        self.assertIn('resume_state=checkpoint.get("github_read_progress")', self.source)
+        self.assertIn('await self.bot_instance.save_memory()', self.source)
+
     def test_existing_generation_resume_path_remains(self):
         self.assertIn('allow_tools=False, allow_image_tool=False', self.source)
         self.assertIn('AIResumeView(self.bot_instance)', self.source)

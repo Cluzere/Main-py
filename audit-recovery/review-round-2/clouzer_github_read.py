@@ -119,6 +119,52 @@ class GitHubReadContextBudgetExceeded(RuntimeError):
         )
 
 
+def normalize_github_read_resume_state(raw: object) -> dict[str, Any] | None:
+    """Validate a persisted prefix before continuing a chunked file read."""
+    if not isinstance(raw, dict):
+        return None
+    content = raw.get("content")
+    offset = raw.get("offset")
+    total_chars = raw.get("total_chars")
+    size_bytes = raw.get("size_bytes")
+    sha = raw.get("sha")
+    chunks_read = raw.get("chunks_read")
+    repository = raw.get("repository")
+    path = raw.get("path")
+    ref = raw.get("ref")
+    if not isinstance(repository, str) or not repository.strip():
+        return None
+    if not isinstance(path, str) or not path.strip():
+        return None
+    if ref is not None and not isinstance(ref, str):
+        return None
+    if not isinstance(content, str):
+        return None
+    if any(isinstance(value, bool) or not isinstance(value, int) for value in (
+        offset, total_chars, size_bytes, chunks_read
+    )):
+        return None
+    if offset < 0 or total_chars < 0 or size_bytes < 0 or chunks_read < 1:
+        return None
+    if len(content) != offset or offset > total_chars:
+        return None
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+        return None
+    if len(content.encode("utf-8")) > size_bytes:
+        return None
+    return {
+        "content": content,
+        "repository": repository,
+        "path": path,
+        "ref": ref,
+        "offset": offset,
+        "total_chars": total_chars,
+        "size_bytes": size_bytes,
+        "sha": sha.casefold(),
+        "chunks_read": chunks_read,
+    }
+
+
 async def read_complete_github_file(
     execute_tool: Callable[..., Awaitable[dict[str, Any]]],
     discord_user_id: int,
@@ -127,6 +173,7 @@ async def read_complete_github_file(
     *,
     progress_callback: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     max_total_chars: int | None = None,
+    resume_state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Read every chunk sequentially and return only after EOF is verified.
 
@@ -141,10 +188,18 @@ async def read_complete_github_file(
         raise ValueError("Repository GitHub tidak valid.")
     if not isinstance(path, str) or not path.strip():
         raise ValueError("Path file GitHub tidak valid.")
-    # This helper always reads the COMPLETE file. Ignore any model-supplied
-    # offset so a valid segment hint cannot accidentally turn into a failed
-    # full-read orchestration or make the bot claim that earlier bytes were read.
-    start_offset = 0
+    # Model-supplied offsets are ignored. Only a validated, persisted checkpoint
+    # may resume a full read from a non-zero offset.
+    saved = normalize_github_read_resume_state(resume_state) if resume_state is not None else None
+    if resume_state is not None and saved is None:
+        raise RuntimeError("Checkpoint pembacaan GitHub tidak valid; pembacaan tidak dilanjutkan.")
+    if saved and (
+        saved["repository"] != repository.strip()
+        or saved["path"] != path.strip()
+        or saved["ref"] != arguments.get("ref")
+    ):
+        raise RuntimeError("Checkpoint GitHub tidak cocok dengan repository/path/ref yang diminta.")
+    start_offset = int(saved["offset"]) if saved else 0
 
     ref = arguments.get("ref")
     requested_chunk_chars = arguments.get("max_chars", CHUNK_CHARS)
@@ -157,18 +212,36 @@ async def read_complete_github_file(
     ):
         raise ValueError("Sisa anggaran konteks GitHub tidak valid.")
     if max_total_chars is not None:
+        if saved and saved["total_chars"] > max_total_chars:
+            raise GitHubReadContextBudgetExceeded(saved["total_chars"], max_total_chars)
         if max_total_chars < 1_000:
             raise GitHubReadContextBudgetExceeded(1_000, max_total_chars)
         # Never fetch a first chunk larger than the remaining model-context budget.
         chunk_chars = min(chunk_chars, max_total_chars)
     offset = start_offset
-    chunks: list[str] = []
-    expected_sha: str | None = None
-    expected_total: int | None = None
-    expected_size_bytes: int | None = None
+    chunks: list[str] = [saved["content"]] if saved and saved["content"] else []
+    expected_sha: str | None = saved["sha"] if saved else None
+    expected_total: int | None = saved["total_chars"] if saved else None
+    expected_size_bytes: int | None = saved["size_bytes"] if saved else None
     first_result: dict[str, Any] | None = None
-    chunk_count = 0
-    read_chars = 0
+    chunk_count = int(saved["chunks_read"]) if saved else 0
+    read_chars = start_offset
+
+    if saved and start_offset == expected_total:
+        final_bytes = saved["content"].encode("utf-8")
+        if len(final_bytes) != expected_size_bytes:
+            raise RuntimeError("Checkpoint EOF tidak cocok dengan ukuran byte GitHub.")
+        computed_blob_sha = hashlib.sha1(
+            b"blob " + str(len(final_bytes)).encode("ascii") + b"\0" + final_bytes,
+            usedforsecurity=False,
+        ).hexdigest()
+        if computed_blob_sha.casefold() != str(expected_sha).casefold():
+            raise RuntimeError("Checkpoint EOF gagal verifikasi Git blob SHA-1.")
+        return {
+            "content": saved["content"], "offset": 0, "next_offset": None,
+            "complete": True, "truncated": False, "chunks_read": chunk_count,
+            "total_chars": expected_total, "sha": expected_sha, "size_bytes": expected_size_bytes,
+        }
 
     while chunk_count < MAX_CHUNKS:
         request = {
@@ -224,15 +297,6 @@ async def read_complete_github_file(
         chunks.append(content)
         chunk_count += 1
         read_chars += len(content)
-        if progress_callback is not None:
-            await progress_callback({
-                "repository": repository,
-                "path": path,
-                "chunk": chunk_count,
-                "read_chars": read_chars,
-                "total_chars": total_chars,
-                "complete": complete is True,
-            })
         truncated = result.get("truncated")
         if not isinstance(truncated, bool) or truncated is complete:
             raise RuntimeError("Flag truncated tidak konsisten dengan complete dari GitHub.")
@@ -255,16 +319,24 @@ async def read_complete_github_file(
                     "Git blob SHA-1 hasil perhitungan ulang tidak cocok dengan SHA GitHub; "
                     "konten yang diterima tidak identik dengan blob kanonis."
                 )
+            if progress_callback is not None:
+                await progress_callback({
+                    "repository": repository, "path": path, "chunk": chunk_count,
+                    "read_chars": read_chars, "total_chars": total_chars, "complete": True,
+                    "chunk_content": content, "offset": offset, "next_offset": None,
+                    "sha": sha, "size_bytes": size_bytes, "chunks_read": chunk_count,
+                })
             final = first_result or {}
             final.update({
                 "content": final_content,
-                "offset": start_offset,
+                "offset": 0,
                 "next_offset": None,
                 "complete": True,
                 "truncated": False,
                 "chunks_read": chunk_count,
                 "total_chars": total_chars,
                 "sha": expected_sha,
+                "size_bytes": expected_size_bytes,
             })
             return final
         if complete is not False:
@@ -275,6 +347,13 @@ async def read_complete_github_file(
             raise RuntimeError("next_offset GitHub tidak maju atau melewati ukuran file.")
         if offset + len(content) != next_offset:
             raise RuntimeError("Panjang potongan tidak cocok dengan next_offset; ada risiko bagian file terlewat.")
+        if progress_callback is not None:
+            await progress_callback({
+                "repository": repository, "path": path, "chunk": chunk_count,
+                "read_chars": read_chars, "total_chars": total_chars, "complete": False,
+                "chunk_content": content, "offset": offset, "next_offset": next_offset,
+                "sha": sha, "size_bytes": size_bytes, "chunks_read": chunk_count,
+            })
         offset = next_offset
 
     raise RuntimeError(f"Pembacaan GitHub melewati batas aman {MAX_CHUNKS} potongan; file tidak dinyatakan lengkap.")

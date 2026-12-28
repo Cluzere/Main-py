@@ -42,6 +42,7 @@ from clouzer_github_read import (
     read_complete_github_file,
     GitHubReadContextBudgetExceeded,
     github_read_request_metadata,
+    normalize_github_read_resume_state,
     github_requested_file_matches,
     select_github_read_recovery_tools,
     serialize_github_tool_output,
@@ -2033,6 +2034,15 @@ def normalize_pending_resume_turn(raw: object) -> dict | None:
         "created_at": float(raw.get("created_at") or time.time()),
         "updated_at": float(raw.get("updated_at") or time.time()),
     }
+    raw_read_progress = raw.get("github_read_progress")
+    if isinstance(raw_read_progress, dict):
+        raw_progress_content = raw_read_progress.get("content")
+        if isinstance(raw_progress_content, str):
+            safe_progress_content = scrub_secrets(scrub_base64_text(raw_progress_content))
+            if safe_progress_content == raw_progress_content:
+                normalized_progress = normalize_github_read_resume_state(raw_read_progress)
+                if normalized_progress is not None and len(normalized_progress["content"]) <= 900_000:
+                    checkpoint["github_read_progress"] = normalized_progress
     try:
         if len(json.dumps(checkpoint, ensure_ascii=False)) > 1500000:
             return None
@@ -2165,6 +2175,32 @@ class AIResumeView(discord.ui.View):
                             )
                             if tool_name == "github_read_file":
                                 async def _resume_github_read_progress(progress):
+                                    chunk_content = progress.get("chunk_content")
+                                    if not isinstance(chunk_content, str):
+                                        raise RuntimeError("Konten chunk Resume tidak tersedia untuk checkpoint.")
+                                    previous = checkpoint.get("github_read_progress") or {}
+                                    prefix = str(previous.get("content") or "")
+                                    if len(prefix) != int(progress.get("offset") or 0):
+                                        raise RuntimeError("Offset checkpoint Resume tidak berurutan.")
+                                    combined = prefix + chunk_content
+                                    checkpoint["github_read_progress"] = {
+                                        "content": combined,
+                                        "repository": str(progress.get("repository") or ""),
+                                        "path": str(progress.get("path") or ""),
+                                        "ref": tool_args.get("ref"),
+                                        "offset": len(combined),
+                                        "total_chars": int(progress.get("total_chars") or 0),
+                                        "size_bytes": int(progress.get("size_bytes") or 0),
+                                        "sha": str(progress.get("sha") or ""),
+                                        "chunks_read": int(progress.get("chunks_read") or 0),
+                                    }
+                                    checkpoint["updated_at"] = time.time()
+                                    normalized = normalize_pending_resume_turn(checkpoint)
+                                    if normalized is None or not normalized.get("github_read_progress"):
+                                        raise RuntimeError("Checkpoint Resume chunk tidak lolos validasi.")
+                                    checkpoint.update(normalized)
+                                    state["pending_resume_turn"] = checkpoint
+                                    await self.bot_instance.save_memory()
                                     total = max(1, int(progress.get("total_chars") or 1))
                                     done = min(total, int(progress.get("read_chars") or 0))
                                     percent = min(100, int(done * 100 / total))
@@ -2187,8 +2223,12 @@ class AIResumeView(discord.ui.View):
                                     self.bot_instance.http_session,
                                     progress_callback=_resume_github_read_progress,
                                     max_total_chars=remaining_read_budget,
+                                    resume_state=checkpoint.get("github_read_progress"),
                                 )
                                 resume_read_context_chars += len(tool_result.get("content") or "")
+                                checkpoint.pop("github_read_progress", None)
+                                state["pending_resume_turn"] = checkpoint
+                                await self.bot_instance.save_memory()
                             else:
                                 tool_result = await execute_github_tool(
                                     owner_id, tool_name, tool_args,
@@ -7491,7 +7531,54 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             "Tidak ada perubahan GitHub yang dijalankan."
                                         )
                                 if github_call["name"] == "github_read_file":
+                                    guild_state["pending_resume_turn"] = normalize_pending_resume_turn({
+                                        "owner_id": int(user.id),
+                                        "message_id": int(status_msg.id),
+                                        "mode": mode,
+                                        "messages": copy.deepcopy(payload_messages),
+                                        "extra_input": copy.deepcopy(github_history + round_outputs),
+                                        "partial_text": "",
+                                        "resume_kind": "github_read",
+                                        "github_pending_calls": [copy.deepcopy(github_call)],
+                                        "created_at": time.time(),
+                                        "updated_at": time.time(),
+                                    })
+                                    if guild_state["pending_resume_turn"] is None:
+                                        raise RuntimeError("Checkpoint GitHub tidak dapat disiapkan sebelum pembacaan.")
+                                    await self.save_memory()
+
                                     async def _github_read_progress(progress):
+                                        checkpoint = normalize_pending_resume_turn(
+                                            guild_state.get("pending_resume_turn")
+                                        )
+                                        if checkpoint is None or checkpoint.get("message_id") != int(status_msg.id):
+                                            raise RuntimeError("Checkpoint pembacaan GitHub hilang saat proses berjalan.")
+                                        chunk_content = progress.get("chunk_content")
+                                        if not isinstance(chunk_content, str):
+                                            raise RuntimeError("Konten chunk tidak tersedia untuk checkpoint.")
+                                        previous = checkpoint.get("github_read_progress") or {}
+                                        prefix = str(previous.get("content") or "")
+                                        if len(prefix) != int(progress.get("offset") or 0):
+                                            raise RuntimeError("Offset checkpoint tidak berurutan; chunk tidak disimpan.")
+                                        combined = prefix + chunk_content
+                                        checkpoint["github_read_progress"] = {
+                                            "content": combined,
+                                            "repository": str(progress.get("repository") or ""),
+                                            "path": str(progress.get("path") or ""),
+                                            "ref": github_args.get("ref"),
+                                            "offset": len(combined),
+                                            "total_chars": int(progress.get("total_chars") or 0),
+                                            "size_bytes": int(progress.get("size_bytes") or 0),
+                                            "sha": str(progress.get("sha") or ""),
+                                            "chunks_read": int(progress.get("chunks_read") or 0),
+                                        }
+                                        checkpoint["updated_at"] = time.time()
+                                        normalized = normalize_pending_resume_turn(checkpoint)
+                                        if normalized is None or not normalized.get("github_read_progress"):
+                                            raise RuntimeError("Checkpoint chunk tidak lolos validasi atau batas penyimpanan.")
+                                        guild_state["pending_resume_turn"] = normalized
+                                        await self.save_memory()
+
                                         total = max(1, int(progress.get("total_chars") or 1))
                                         done = min(total, int(progress.get("read_chars") or 0))
                                         percent = min(100, int(done * 100 / total))
@@ -7520,6 +7607,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         self.http_session,
                                         progress_callback=_github_read_progress,
                                         max_total_chars=remaining_read_budget,
+                                        resume_state=None,
                                     )
                                     read_content_chars = len(result.get("content") or "") if isinstance(result, dict) else 0
                                     if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:
@@ -7579,6 +7667,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 result_text = json.dumps(
                                     {"success": True, "data": result}, ensure_ascii=False
                                 )
+                                if github_call.get("name") == "github_read_file":
+                                    guild_state.pop("pending_resume_turn", None)
+                                    await self.save_memory()
                                 logging.info(
                                     "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d tool=%s path=%s offset=%s complete=%s elapsed=%.3fs",
                                     user.id, github_round, github_call.get("name"),
@@ -8598,6 +8689,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 if not requested_file_format and isinstance(resume_messages, list) and resume_messages and clean_content and not is_retry_command(clean_content):
                     try:
                         saved_github_history = locals().get("github_history", [])
+                        prior_read_checkpoint = normalize_pending_resume_turn(guild_state.get("pending_resume_turn"))
                         guild_state["pending_resume_turn"] = normalize_pending_resume_turn({
                             "owner_id": int(user.id),
                             "message_id": int(status_msg.id),
@@ -8607,6 +8699,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             "partial_text": partial_text,
                             "resume_kind": "github_read" if locals().get("github_read_intent") else "generation",
                             "github_pending_calls": copy.deepcopy(locals().get("github_failed_calls", []))[:64],
+                            "github_read_progress": (
+                                copy.deepcopy(prior_read_checkpoint.get("github_read_progress"))
+                                if prior_read_checkpoint else None
+                            ),
                             "final_text": str(locals().get("reply_text") or "") if locals().get("turn_generation_finalized") else "",
                             "created_at": time.time(),
                             "updated_at": time.time(),

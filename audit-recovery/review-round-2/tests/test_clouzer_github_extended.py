@@ -105,6 +105,83 @@ def git_blob_sha(raw: bytes) -> str:
 
 
 class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reader_resume_uses_last_persisted_chunk_without_refetching_prefix(self):
+        import hashlib
+
+        source = ("0123456789" * 450).encode("utf-8")
+        text_source = source.decode("utf-8")
+        expected_sha = git_blob_sha(source)
+        first_calls = []
+        saved = None
+
+        async def interrupted_execute(user_id, tool_name, args, session):
+            first_calls.append(dict(args))
+            offset = args["offset"]
+            if offset >= 2000:
+                raise RuntimeError("controlled interruption after two chunks")
+            chunk = text_source[offset:offset + 1000]
+            next_offset = offset + len(chunk)
+            return {
+                "content": chunk, "offset": offset, "total_chars": len(text_source),
+                "next_offset": next_offset, "sha": expected_sha, "size_bytes": len(source),
+                "complete": False, "truncated": True,
+            }
+
+        async def persist_progress(progress):
+            nonlocal saved
+            prefix = (saved or {}).get("content", "")
+            self.assertEqual(len(prefix), progress["offset"])
+            saved = {
+                "content": prefix + progress["chunk_content"],
+                "repository": progress["repository"],
+                "path": progress["path"],
+                "ref": None,
+                "offset": progress["offset"] + len(progress["chunk_content"]),
+                "total_chars": progress["total_chars"],
+                "size_bytes": progress["size_bytes"],
+                "sha": progress["sha"],
+                "chunks_read": progress["chunks_read"],
+            }
+
+        with self.assertRaisesRegex(RuntimeError, "controlled interruption"):
+            await ghread.read_complete_github_file(
+                interrupted_execute, 1,
+                {"repository": "owner/repo", "path": "large.txt", "max_chars": 1000},
+                object(), progress_callback=persist_progress,
+            )
+
+        self.assertEqual([call["offset"] for call in first_calls], [0, 1000, 2000])
+        self.assertEqual(saved["offset"], 2000)
+        self.assertEqual(saved["content"], text_source[:2000])
+
+        resumed_calls = []
+        async def resumed_execute(user_id, tool_name, args, session):
+            resumed_calls.append(dict(args))
+            offset = args["offset"]
+            chunk = text_source[offset:offset + 1000]
+            next_offset = offset + len(chunk)
+            complete = next_offset == len(text_source)
+            return {
+                "content": chunk, "offset": offset, "total_chars": len(text_source),
+                "next_offset": None if complete else next_offset, "sha": expected_sha,
+                "size_bytes": len(source), "complete": complete, "truncated": not complete,
+            }
+
+        final = await ghread.read_complete_github_file(
+            resumed_execute, 1,
+            {"repository": "owner/repo", "path": "large.txt", "max_chars": 1000},
+            object(), resume_state=saved,
+        )
+        self.assertEqual([call["offset"] for call in resumed_calls], [2000, 3000, 4000])
+        self.assertEqual(final["content"], text_source)
+        self.assertEqual(final["chunks_read"], 5)
+        self.assertEqual(final["sha"], expected_sha)
+        self.assertEqual(final["offset"], 0)
+        self.assertEqual(final["size_bytes"], len(source))
+        self.assertTrue(final["complete"])
+        self.assertFalse(final["truncated"])
+        self.assertIsNone(final["next_offset"])
+
     def test_streaming_search_output_keeps_all_repositories_and_cursor_after_compaction(self):
         payload = {"success": True, "data": {
             "repositories": [
