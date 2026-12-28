@@ -432,7 +432,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         branch_url = repository_url + "/branches?" + urlencode({"per_page": per_page, "page": page})
         async with session.get(branch_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
                                allow_redirects=False) as response:
-            raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+            raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, name)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise RuntimeError("Daftar branch GitHub melewati batas respons.")
             if response.status != 200:
@@ -481,7 +481,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             list_url = API + f"/installation/repositories?per_page=100&page={page_index}"
             async with session.get(list_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
                                    allow_redirects=False) as response:
-                raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+                raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, name)
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise RuntimeError("Daftar repository instalasi melewati batas respons.")
                 if response.status != 200:
@@ -682,7 +682,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         async with session.post(API + "/graphql", headers={**headers,"Content-Type":"application/json"},
                                 json={"query":query_text,"variables":variables},
                                 timeout=aiohttp.ClientTimeout(total=45),allow_redirects=False) as response:
-            raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+            raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, name)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise RuntimeError("Respons GraphQL GitHub melewati batas ukuran.")
             if response.status != 200:
