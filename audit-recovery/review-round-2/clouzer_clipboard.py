@@ -93,7 +93,7 @@ class ClipboardStore:
 
         now = self._clock()
         token = secrets.token_urlsafe(32)
-        with self._connect() as db:
+        with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
             self._purge_expired(db, now)
             count, total_chars = db.execute(
@@ -118,7 +118,7 @@ class ClipboardStore:
 
     def get(self, token: str) -> str | None:
         now = self._clock()
-        with self._connect() as db:
+        with self._database() as db:
             self._purge_expired(db, now)
             row = db.execute(
                 "SELECT payload FROM clipboard_payloads WHERE token = ? AND expires_at > ?",
@@ -129,7 +129,7 @@ class ClipboardStore:
 
     def consume(self, token: str) -> bool:
         now = self._clock()
-        with self._connect() as db:
+        with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
             self._purge_expired(db, now)
             cursor = db.execute(
@@ -143,7 +143,7 @@ class ClipboardStore:
     @property
     def stats(self) -> tuple[int, int]:
         now = self._clock()
-        with self._connect() as db:
+        with self._database() as db:
             self._purge_expired(db, now)
             row = db.execute(
                 "SELECT COUNT(*), COALESCE(SUM(length(payload)), 0) FROM clipboard_payloads"
