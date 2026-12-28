@@ -976,7 +976,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         class RedirectSession:
             def __init__(self): self.responses = [redirect, final]; self.calls = []
             def get(self, url, **kwargs):
-                self.calls.append((url, kwargs))
+                self.calls.append((url, {**kwargs, "headers": dict(kwargs.get("headers") or {})}))
                 return FakeContext(self.responses.pop(0))
 
         session = RedirectSession()
@@ -1010,7 +1010,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         class RedirectSession:
             def __init__(self): self.responses = [redirect, final]; self.calls = []
             def get(self, url, **kwargs):
-                self.calls.append((url, kwargs))
+                self.calls.append((url, {**kwargs, "headers": dict(kwargs.get("headers") or {})}))
                 return FakeContext(self.responses.pop(0))
 
         session = RedirectSession()
@@ -1050,7 +1050,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         class PollSession:
             def __init__(self): self.responses = [queued, completed]; self.calls = []
             def get(self, url, **kwargs):
-                self.calls.append((url, kwargs))
+                self.calls.append((url, {**kwargs, "headers": dict(kwargs.get("headers") or {})}))
                 return FakeContext(self.responses.pop(0))
 
         session = PollSession()
