@@ -191,6 +191,8 @@ class GitHubParityExecutionTests(unittest.IsolatedAsyncioTestCase):
     async def test_safe_fetch_reads_allowlisted_github_content(self):
         class Content:
             async def read(self, limit): return b"readme content"
+            async def iter_chunked(self, chunk_size):
+                yield b"readme content"
         class Response:
             status = 200
             headers = {"Content-Type":"text/plain"}
