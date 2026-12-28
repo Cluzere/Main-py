@@ -1,11 +1,11 @@
-"""Bounded, short-lived clipboard handoff for the CLOUZER Wispbyte web listener."""
+"""Bounded, durable clipboard handoff for the CLOUZER Wispbyte web listener."""
 from __future__ import annotations
 
 import html
 import os
 import secrets
+import sqlite3
 import time
-from collections import OrderedDict
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -18,59 +18,118 @@ DEFAULT_PUBLIC_BASE_URL = "https://clouzer-box.wispbyte.app"
 
 
 class ClipboardStore:
-    """In-memory single-use payload store with strict TTL and aggregate limits."""
+    """SQLite-backed single-use payload store shared across restarts/workers."""
 
-    def __init__(self, clock=time.monotonic):
+    def __init__(self, clock=time.time, db_path: str | None = None):
         self._clock = clock
-        self._items: OrderedDict[str, tuple[str, float]] = OrderedDict()
-        self._total_chars = 0
+        self.db_path = db_path or os.getenv(
+            "CLIPBOARD_STORE_PATH",
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "clipboard_sessions.sqlite3"),
+        )
+        parent = os.path.dirname(os.path.abspath(self.db_path))
+        os.makedirs(parent, exist_ok=True)
+        with self._connect() as db:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS clipboard_payloads (
+                    token TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    expires_at REAL NOT NULL
+                )
+                """
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_clipboard_expiry ON clipboard_payloads(expires_at)"
+            )
+        self._restrict_file_permissions()
 
-    def _purge_expired(self) -> None:
-        now = self._clock()
-        for token, (payload, expires_at) in list(self._items.items()):
-            if expires_at <= now:
-                self._items.pop(token, None)
-                self._total_chars -= len(payload)
+    def _connect(self):
+        db = sqlite3.connect(self.db_path, timeout=5.0)
+        db.execute("PRAGMA busy_timeout=5000")
+        db.execute("PRAGMA secure_delete=ON")
+        db.execute("PRAGMA journal_mode=DELETE")
+        return db
+
+    def _restrict_file_permissions(self) -> None:
+        try:
+            os.chmod(self.db_path, 0o600)
+        except OSError:
+            # Some hosting filesystems do not expose chmod; the store remains
+            # protected by the hosting account's directory permissions.
+            pass
+
+    @staticmethod
+    def _purge_expired(db, now: float) -> None:
+        db.execute("DELETE FROM clipboard_payloads WHERE expires_at <= ?", (now,))
 
     def put(self, payload: str) -> str:
         if not isinstance(payload, str) or not payload.strip():
             raise ValueError("Clipboard payload must be a non-empty string.")
         if len(payload) > CLIPBOARD_MAX_TEXT_CHARS:
             raise ValueError("Clipboard payload exceeds the 200,000-character limit.")
-        self._purge_expired()
-        while self._items and (
-            len(self._items) >= CLIPBOARD_MAX_ENTRIES
-            or self._total_chars + len(payload) > CLIPBOARD_MAX_TOTAL_CHARS
-        ):
-            _, (old_payload, _) = self._items.popitem(last=False)
-            self._total_chars -= len(old_payload)
         if len(payload) > CLIPBOARD_MAX_TOTAL_CHARS:
             raise ValueError("Clipboard payload exceeds the aggregate storage limit.")
+
+        now = self._clock()
         token = secrets.token_urlsafe(32)
-        self._items[token] = (payload, self._clock() + CLIPBOARD_TTL_SECONDS)
-        self._total_chars += len(payload)
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._purge_expired(db, now)
+            count, total_chars = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(length(payload)), 0) FROM clipboard_payloads"
+            ).fetchone()
+            while count >= CLIPBOARD_MAX_ENTRIES or total_chars + len(payload) > CLIPBOARD_MAX_TOTAL_CHARS:
+                oldest = db.execute(
+                    "SELECT token, length(payload) FROM clipboard_payloads "
+                    "ORDER BY created_at ASC, rowid ASC LIMIT 1"
+                ).fetchone()
+                if oldest is None:
+                    break
+                db.execute("DELETE FROM clipboard_payloads WHERE token = ?", (oldest[0],))
+                count -= 1
+                total_chars -= int(oldest[1])
+            db.execute(
+                "INSERT INTO clipboard_payloads(token, payload, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token, payload, now, now + CLIPBOARD_TTL_SECONDS),
+            )
+        self._restrict_file_permissions()
         return token
 
     def get(self, token: str) -> str | None:
-        self._purge_expired()
-        item = self._items.get(token)
-        if item is None:
-            return None
-        self._items.move_to_end(token)
-        return item[0]
+        now = self._clock()
+        with self._connect() as db:
+            self._purge_expired(db, now)
+            row = db.execute(
+                "SELECT payload FROM clipboard_payloads WHERE token = ? AND expires_at > ?",
+                (token, now),
+            ).fetchone()
+        self._restrict_file_permissions()
+        return row[0] if row else None
 
     def consume(self, token: str) -> bool:
-        self._purge_expired()
-        item = self._items.pop(token, None)
-        if item is None:
-            return False
-        self._total_chars -= len(item[0])
-        return True
+        now = self._clock()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._purge_expired(db, now)
+            cursor = db.execute(
+                "DELETE FROM clipboard_payloads WHERE token = ? AND expires_at > ?",
+                (token, now),
+            )
+            removed = cursor.rowcount > 0
+        self._restrict_file_permissions()
+        return removed
 
     @property
     def stats(self) -> tuple[int, int]:
-        self._purge_expired()
-        return len(self._items), self._total_chars
+        now = self._clock()
+        with self._connect() as db:
+            self._purge_expired(db, now)
+            row = db.execute(
+                "SELECT COUNT(*), COALESCE(SUM(length(payload)), 0) FROM clipboard_payloads"
+            ).fetchone()
+        self._restrict_file_permissions()
+        return int(row[0]), int(row[1])
 
 
 _CLIPBOARD_STORE = ClipboardStore()
@@ -129,7 +188,7 @@ const token=__TOKEN__;
 const copyButton=document.getElementById('copy'), textArea=document.getElementById('text');
 const confirmButton=document.getElementById('confirm'), status=document.getElementById('status');
 let payload='';
-async function acknowledge(){const r=await fetch('/clipboard/'+token+'/copied',{method:'POST',cache:'no-store'});if(!r.ok)throw new Error('Konfirmasi penghapusan gagal');payload='';textArea.value='';copyButton.disabled=true;confirmButton.style.display='none';status.textContent='✅ Berhasil disalin. Data sementara sudah dihapus dari server.';}
+async function acknowledge(){const r=await fetch('/clipboard/'+token+'/copied',{method:'POST',cache:'no-store'});if(!r.ok)throw new Error('Konfirmasi penghapusan gagal');payload='';textArea.value='';copyButton.disabled=true;confirmButton.style.display='none';status.textContent='';status.style.display='none';}
 async function copyPayload(){if(!payload)return false;try{if(!navigator.clipboard||!navigator.clipboard.writeText)throw new Error('Clipboard API tidak tersedia');await navigator.clipboard.writeText(payload);await acknowledge();return true;}catch(e){return false;}}
 function showManualFallback(){copyButton.disabled=false;copyButton.textContent='Salin Semua';textArea.style.display='block';textArea.focus();textArea.select();confirmButton.style.display='block';status.textContent='Penyalinan otomatis dibatasi browser. Teks sudah dipilih; tekan Salin Semua atau gunakan Copy dari menu browser, lalu hapus data sementara.';}
 (async()=>{try{const r=await fetch('/clipboard/'+token+'/content',{cache:'no-store'});if(!r.ok)throw new Error('Sesi kedaluwarsa');payload=await r.text();textArea.value=payload;copyButton.textContent='Mencoba salin otomatis…';status.textContent='Mencoba menyalin jawaban ke clipboard…';if(!await copyPayload()){showManualFallback();}}catch(e){copyButton.disabled=true;status.textContent='⚠️ '+e.message;}})();
