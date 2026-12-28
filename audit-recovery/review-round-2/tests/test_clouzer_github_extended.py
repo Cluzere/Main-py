@@ -129,10 +129,10 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         payload = {"success": True, "data": {"repositories": [], "count": 0,
                    "scanned": 0, "next_token": None, "has_more": False, "page": 1}}
         encoded = json.dumps(payload, ensure_ascii=False)
-        self.assertEqual(
-            ghread.serialize_github_tool_output("github_search_installed_repositories_streaming", encoded, 30000),
-            encoded,
-        )
+        decoded = json.loads(ghread.serialize_github_tool_output(
+            "github_search_installed_repositories_streaming", encoded, 30000
+        ))
+        self.assertEqual(decoded, payload)
 
     def test_streaming_search_is_allowed_in_read_recovery_catalog(self):
         tools = [{"name": "github_search_installed_repositories_streaming"}, {"name": "github_create_branch"}]
@@ -153,6 +153,9 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("max_chars", tools["github_fetch"]["parameters"]["properties"])
         self.assertIn("github_get_repository_tree", names)
         self.assertIn("github_list_directory", names)
+        streaming = tools["github_search_installed_repositories_streaming"]
+        self.assertIn("next_token", streaming["parameters"]["properties"])
+        self.assertNotIn("next_token", streaming["parameters"]["required"])
         self.assertIn("github_dispatch_workflow", names)
         self.assertIn("github_list_workflow_runs", names)
         self.assertIn("github_get_workflow_job_logs", names)

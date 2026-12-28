@@ -7476,7 +7476,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     )
                                     if remaining_read_budget < 1000:
                                         raise GitHubReadContextBudgetExceeded(1000, remaining_read_budget)
-                                    requested_file_chunk = github_args.get("max_chars", 250_000)
+                                    requested_file_chunk = github_args.get("max_chars", 300_000)
                                     if isinstance(requested_file_chunk, bool) or not isinstance(requested_file_chunk, int):
                                         requested_file_chunk = 300_000
                                     github_args["max_chars"] = min(requested_file_chunk, remaining_read_budget)
