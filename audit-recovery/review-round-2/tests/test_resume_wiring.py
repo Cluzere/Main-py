@@ -69,8 +69,8 @@ class ResumeWiringTests(unittest.TestCase):
         namespace = {}
         exec(compile(ast.Module(body=[function_node], type_ignores=[]), "<resume-helper>", "exec"), namespace)
         combine = namespace["build_resume_clipboard_text"]
-        self.assertEqual(combine("Jawaban awal", "Lanjutan"), "Jawaban awal\\n\\nLanjutan")
-        self.assertEqual(combine("Jawaban awal", "Jawaban awal\\n\\nLanjutan"), "Jawaban awal\\n\\nLanjutan")
+        self.assertEqual(combine("Jawaban awal", "Lanjutan"), "Jawaban awal\n\nLanjutan")
+        self.assertEqual(combine("Jawaban awal", "Jawaban awal\n\nLanjutan"), "Jawaban awal\n\nLanjutan")
         self.assertEqual(combine("", "Hasil resume"), "Hasil resume")
         self.assertEqual(combine("Jawaban awal", ""), "Jawaban awal")
 
