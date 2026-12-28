@@ -84,6 +84,8 @@ OPS: dict[str, tuple] = {
     # Additional GitHub workspace capabilities: Git Data API, PR review operations,
     # issue collaboration, profile lookup and richer Actions diagnostics.
     "github_fetch_blob": ({"contents":"read"}, "GET", "/git/blobs/{sha}", ("repository","sha"), (), ()),
+    "github_verify_file_integrity": ({"contents":"read"}, "GET", "/contents/{path}", ("repository","path"), ("ref",), ()),
+    "github_run_integrity_self_tests": ({}, "GET", "/rate_limit", (), (), ()),
     "github_create_blob": ({"contents":"write"}, "POST", "/git/blobs", ("repository","content"), ("encoding",), ("content","encoding")),
     "github_create_tree": ({"contents":"write"}, "POST", "/git/trees", ("repository","tree"), ("base_tree",), ("tree","base_tree")),
     "github_create_commit": ({"contents":"write"}, "POST", "/git/commits", ("repository","message","tree","parents"), (), ("message","tree","parents")),
@@ -287,6 +289,10 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
             "total_chars, content_sha256, complete, dan truncated. Lanjutkan dengan "
             "offset=next_offset sampai complete=true; jangan menyimpulkan dari satu segmen."
         )
+    elif name == "github_verify_file_integrity":
+        description = "Ambil blob langsung dari GitHub Contents/Git Blob API tanpa memakai cache chunk, lalu hitung ulang UTF-8 byte length dan Git blob SHA-1 secara independen."
+    elif name == "github_run_integrity_self_tests":
+        description = "Jalankan self-test adversarial lokal pada reader GitHub produksi: tamper konten, byte UTF-8, SHA antar-chunk, chunk terlewat, EOF prematur, next_offset hilang, dan offset tidak maju. Tidak mengubah repository."
     elif name == "github_search_branches":
         description = "Cari nama branch di satu repository. Wajib isi repository dan query; hasil mendukung pagination."
     elif name == "github_fetch":
@@ -380,6 +386,9 @@ async def _fetch_directory_entries_with_retry(
 
 
 async def execute_extended_github_tool(discord_user_id: int, name: str, args: dict[str,Any], session: aiohttp.ClientSession) -> dict[str,Any]:
+    if name == "github_run_integrity_self_tests":
+        from clouzer_github_read import run_github_integrity_self_tests
+        return await run_github_integrity_self_tests()
     spec=OPS[name]
     permissions, method, endpoint, required, optional, body_fields=spec
     if not isinstance(args,dict) or set(args)-set(required)-{x for x in optional if x}:
@@ -429,6 +438,55 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                     f"request_id={_github_request_id(response)})."
                 )
             data = _parse_github_json(raw, response, name)
+        if name == "github_verify_file_integrity":
+            if not isinstance(data, dict) or data.get("type") != "file":
+                raise RuntimeError("GitHub Contents API tidak mengembalikan file biasa.")
+            expected_sha = data.get("sha")
+            if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", expected_sha):
+                raise RuntimeError("GitHub Contents API tidak memberikan blob SHA kanonis.")
+            blob_data = data
+            if blob_data.get("encoding") != "base64" or not blob_data.get("content"):
+                async with session.get(
+                    _repo_base(args["repository"]) + "/git/blobs/" + quote(expected_sha, safe=""),
+                    headers=headers, timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False,
+                ) as blob_response:
+                    blob_raw = await blob_response.read()
+                    if blob_response.status != 200:
+                        raise RuntimeError(
+                            f"GitHub Blob API gagal (HTTP {blob_response.status}; "
+                            f"request_id={_github_request_id(blob_response)})."
+                        )
+                    blob_data = _parse_github_json(blob_raw, blob_response, "github_verify_file_integrity_blob")
+            if not isinstance(blob_data, dict) or blob_data.get("encoding") != "base64":
+                raise RuntimeError("GitHub Blob API tidak mengembalikan base64 blob yang utuh.")
+            try:
+                verified_bytes = base64.b64decode(
+                    str(blob_data.get("content") or "").replace("\\n", ""), validate=True
+                )
+                verified_text = verified_bytes.decode("utf-8", errors="strict")
+            except Exception as exc:
+                raise RuntimeError("Blob kanonis bukan base64/UTF-8 valid; verifikasi dihentikan.") from exc
+            if len(verified_bytes) > MAX_FILE_BYTES:
+                raise RuntimeError("Blob melewati batas verifikasi file.")
+            blob_response_sha = str(blob_data.get("sha") or expected_sha)
+            if blob_response_sha.casefold() != expected_sha.casefold():
+                raise RuntimeError("SHA pada respons Git Blob API berbeda dari Contents API.")
+            git_header = b"blob " + str(len(verified_bytes)).encode("ascii") + b"\\0"
+            actual_sha = hashlib.sha1(git_header + verified_bytes).hexdigest()
+            if actual_sha.casefold() != expected_sha.casefold():
+                raise RuntimeError("Git blob SHA-1 hasil hitung independen tidak cocok dengan SHA kanonis.")
+            declared_size = blob_data.get("size", data.get("size"))
+            if isinstance(declared_size, bool) or not isinstance(declared_size, int) or declared_size != len(verified_bytes):
+                raise RuntimeError("Ukuran byte blob tidak cocok dengan ukuran yang dinyatakan GitHub.")
+            return {
+                "repository": args["repository"], "path": args["path"],
+                "ref": args.get("ref"), "source": "github_git_blob_api",
+                "independent_from_chunk_cache": True,
+                "expected_blob_sha": expected_sha, "computed_blob_sha": actual_sha,
+                "sha_match": True, "byte_length": len(verified_bytes),
+                "character_length": len(verified_text), "utf8_valid": True,
+                "complete": True,
+            }
             link_header = str(response.headers.get("Link", ""))
         if not isinstance(data, list):
             raise RuntimeError("GitHub mengembalikan daftar branch dengan schema tidak valid.")
