@@ -7350,6 +7350,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         user.id, github_turn_status,
                     )
 
+                # This state is also rendered for ordinary turns with no GitHub calls.
+                # Initialize it outside the tool-only branch to prevent UnboundLocalError.
+                github_read_deferred_paths = set()
+
                 if github_calls:
                     pending_github_calls = list(github_calls)
                     github_history = list(activity_history)
