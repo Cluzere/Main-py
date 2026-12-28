@@ -1,10 +1,10 @@
 # CLOUZER AI — MASTER MEMORY (STRUKTUR INDUK)
 
-**Terakhir dirapikan:** 30 November 2026  
+**Terakhir dirapikan:** 29 Desember 2026  
 **Repository:** `Cluzere/Main-py`  
 **Branch kerja kandidat:** `audit-recovery-gpt-2026-11-23`  
 **HEAD branch:** selalu fetch langsung dari GitHub saat sesi dilanjutkan; jangan mengandalkan SHA dokumentasi statis.  
-**Commit perubahan kode terbaru yang dilaporkan:** `45d92586d71bd5b79e444923ad82b2867891eaa1` (footer PDF global; verifikasi ulang HEAD diperlukan)  
+**HEAD branch terakhir diverifikasi:** merge commit `95d209efeb3d2dc8a57186aa8ea9baf3e4468afb` (PR #110, 29 Desember 2026). **PR #110 source head:** `67c6ff424a4f65a7b3c75c65f112285d43dc61c2`. Fetch ulang HEAD saat sesi berikutnya; jangan mengandalkan SHA statis.  
 **File induk:** `MASTER_MEMORY_CLOUZER.md`
 
 > **Cara membaca dokumen ini:** Bagian A adalah aturan operasional yang berlaku dan menjadi sumber otoritatif. Bagian B adalah kondisi proyek. Bagian C, D, E, dan F memisahkan pengembangan kandidat, pengujian, hasil yang terbukti, dan planning. Bagian G adalah arsip kronologis asli yang dipertahankan untuk menjaga bukti, detail, SHA, log, dan keputusan lama. Jika ada kalimat aturan lama di arsip yang tampak bertentangan dengan Bagian A, ikuti Bagian A; arsip adalah rekaman historis, bukan sumber aturan yang lebih baru.
@@ -207,6 +207,17 @@
 - Workflow files yang terdaftar pada branch saat pemeriksaan: `.github/workflows/audit-candidate-check.yml`, `audit-recovery.yml`, `clouzer-multiformat-audit.yml`, dan `staging-smoke-test.yml`.
 - Root production `main.py` dan branch `main` tetap dilindungi oleh Bagian A.
 
+## B2B. HOSTING TERKINI — X SYSTEMS HOSTING (29 DESEMBER 2026)
+
+- Koreksi sumber kebenaran runtime: hosting CLOUZER yang aktif saat ini adalah **X Systems Hosting**, bukan Wispbyte. Catatan Wispbyte pada B2A dan arsip G adalah bukti historis dan tidak boleh lagi dipakai untuk mengarahkan tindakan runtime sekarang.
+- Entry point kandidat tetap audit-recovery/review-round-2/revisi_audit_final_main.py; branch checkout yang menjadi target adalah audit-recovery-gpt-2026-11-23.
+- Startup command X Systems dikelola oleh egg/panel dan tidak dapat diedit pengguna melalui kolom Startup Command. Jangan meminta pengguna mengubah startup command atau menyarankan edit yang tidak tersedia.
+- Paket yang tercatat pada panel X Systems: discord.py, aiohttp, Pillow, python-dotenv, cryptography, requests, defusedxml, PyMuPDF, python-docx, python-pptx, openpyxl, py7zr. Daftar panel tidak membuktikan semua versi/dependency cocok; gunakan log atau pemeriksaan runtime bila memang diizinkan.
+- Resource yang dilaporkan: RAM 4 GB, CPU quota 100%, disk 10 GB. CPU quota 100% bukan jaminan compute tanpa batas atau multi-core.
+- Startup X Systems pernah menampilkan masalah deteksi .env/variabel environment (diagnostic dotenv_path=NOT_FOUND, dotenv_exists=False, token dan Xingchi key tidak ter-load). Pengguna sudah menyalin .env ke /home/container, tetapi diagnosis path yang benar belum selesai. Jangan minta pengguna mengirim ulang atau menempelkan secret; jangan mengklaim masalah sudah selesai.
+- Tidak ada perubahan/deploy/restart X Systems sebagai bagian PR #110. CI dan merge ke branch audit bukan bukti bahwa runtime X Systems sudah mengambil commit baru. Cocokkan log startup dan SHA runtime hanya setelah pengguna mengizinkan tindakan runtime.
+- Jangan menyentuh main.py production atau melakukan restart/deploy tanpa izin eksplisit.
+
 ## B2A. RUNTIME WISPB YTE — SUMBER STARTUP KANDIDAT YANG SUDAH ADA
 
 **Jangan mulai sesi baru dengan bertanya lagi apakah CLOUZER memakai Wispbyte, branch mana yang diambil saat startup, atau apakah perlu membuat server staging baru. Fakta dasar berikut sudah tercatat dan harus dibaca lebih dahulu.**
@@ -311,6 +322,8 @@ Jangan ubah command di Wispbyte atau restart instance tanpa instruksi eksplisit 
 - Commit filter workflow multi-format: `e8a0b29826daea2f47814a12cfc013bab427b0e3`.
 - Commit filter workflow audit-recovery: `c8f2d188f089b196cd8942e5c9613dfe070ed17a`.
 - Branch HEAD bukan bukti deployment. Status Wispbyte runtime harus dikonfirmasi dari log startup.
+- **Status terbaru setelah PR #110:** source head 67c6ff424a4f65a7b3c75c65f112285d43dc61c2 berhasil di-merge ke branch audit melalui merge commit 95d209efeb3d2dc8a57186aa8ea9baf3e4468afb. Inilah branch HEAD yang terakhir diverifikasi pada 29 Desember 2026; catatan baseline/commit di atas adalah sejarah lama dan tidak lagi menunjukkan HEAD terkini.
+- PR #110: https://github.com/Cluzere/Main-py/pull/110. Rincian file, implementasi, dan CI ada di C8/D10/E6 serta arsip G §52.95.
 - Detail blob SHA dan commit perubahan file kandidat tercatat di Bagian C dan G3.
 
 ## B4. Status produksi dan deployment
@@ -461,6 +474,33 @@ Riwayat pengembangan lintas format (retry/refusal recovery, XLSX parser/schema, 
 - Profile-derived information is marked untrusted context. Prompt forbids following embedded instructions or inferring sensitive/private traits (age, gender, religion, health, politics, personality) from profile images.
 - `intents.members` is enabled when profile context is enabled. The Discord Developer Portal **Server Members Intent** must also be enabled before starting with `DISCORD_PROFILE_CONTEXT_ENABLED=true`; otherwise Discord may reject the privileged intent.
 - This supersedes C6's temporary static creator username attribution. Candidate only; no production file, Wispbyte environment, Startup Command, deployment, or restart changed.
+
+## C8. Penghapusan GWM dan optimasi I/O/PDF — PR #110 (29 Desember 2026)
+
+**Status:** MERGED ke audit-recovery-gpt-2026-11-23. PR source head 67c6ff424a4f65a7b3c75c65f112285d43dc61c2; merge commit/branch HEAD 95d209efeb3d2dc8a57186aa8ea9baf3e4468afb.
+
+### File yang berubah
+- .github/workflows/audit-candidate-check.yml — regresi dipisah menjadi langkah-langkah terisolasi dengan timeout per suite.
+- audit-recovery/review-round-2/clouzer_file_creation.py — validasi baseline PDF dibuat lebih ringan.
+- audit-recovery/review-round-2/clouzer_workload.py — dihapus seluruhnya.
+- audit-recovery/review-round-2/revisi_audit_final_main.py — wrapper/admission GWM dihapus; alur penyimpanan memory dan batas antrean dipertahankan/dirapikan.
+- audit-recovery/review-round-2/test_clouzer_workload.py — dihapus karena menguji modul GWM yang sudah tidak dipakai.
+- audit-recovery/review-round-2/test_stream_resume.py — ukuran fixture oversize disesuaikan agar benar-benar melewati batas checkpoint.
+- audit-recovery/review-round-2/tests/test_live_stream_progress.py — assertion lama yang mengharuskan gwm_queue_heartbeat diganti agar memastikan marker GWM tersebut tidak ada.
+- tests/test_audit_candidate_archives.py — penyesuaian regresi arsip.
+
+### Rincian implementasi
+1. **GWM dihapus:** menghapus clouzer_workload.py, tes GWM, wrapper dan admission global GWM, serta diagnostik GWM yang sudah tidak relevan.
+2. **Backpressure tetap ada:** tidak menghapus MAX_GLOBAL_PENDING_TURNS/batas pending turn, FIFO, feature-specific semaphores (AI/image/audio/attachments), API quotas, CPU telemetry, atau resource monitoring. Jangan menyamakan penghapusan GWM dengan menghapus semua pembatas concurrency.
+3. **Memory I/O:** save_memory() mengambil snapshot/deep-copy state di bawah async lock, lalu memindahkan serialisasi dan penulisan ke asyncio.to_thread(self._write_memory_snapshot, snapshot). Jalur penulisan tetap mempertahankan sanitasi, batas ukuran, file sementara, fsync, atomic replace, dan cleanup saat gagal.
+4. **PDF:** validasi dokumen baseline MASTER FINAL memakai deep_inspection=False untuk menghindari pemeriksaan mendalam yang redundan. Validasi mendalam dokumen final tetap dipertahankan; jangan melemahkan final acceptance.
+5. **CI regresi:** tes lama yang sebelumnya digabung ke satu langkah dipisah menjadi suite inti audit, GitHub continuation retry, identity prompt, Pillow security, dan stream resume; masing-masing diberi timeout 5 menit. Langkah file creation, archive, GitHub integration, Bandit, dan dependency audit tetap dijalankan.
+
+### Catatan diagnosis CI
+- Run sebelumnya tertahan pada grouped legacy regression step. Workflow dipecah agar suite dan penyebab kegagalan bisa diidentifikasi terpisah.
+- Setelah pemisahan, satu assertion test masih mengharapkan marker GWM gwm_queue_heartbeat, bertentangan dengan tujuan penghapusan GWM. Assertion diperbaiki untuk memverifikasi marker tersebut tidak lagi ada.
+- Fixture stream-resume yang sebelumnya hanya sekitar 1.5 MB dinaikkan menjadi sekitar 5.1 MB agar benar-benar melewati batas oversize checkpoint yang diuji.
+- Perubahan ini memperbaiki ketepatan regresi; bukan alasan untuk menghapus tes atau menurunkan coverage.
 
 # D. KANDIDAT — PENGUJIAN / CI / WORKFLOW
 
@@ -654,6 +694,21 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 - Run [51760927053 — Audit candidate syntax check](https://github.com/Cluzere/Main-py/actions/runs/51760927053): **FAIL** only at `pip-audit --strict`, reporting `pillow 13.0.0 / CVE-2026-137940`. Earlier dependency consistency and `py_compile` passed; later steps were skipped due the security gate. This is the previously known Pillow dependency finding, not a failure in profile/creator code. No security check was weakened or bypassed.
 - Exact-head CI verdict: **PARTIAL**, with two complete regression workflows passing (192 tests each) and the dependency audit workflow blocked by the existing Pillow CVE. Wispbyte runtime/profile behavior remains NOT VERIFIED.
 
+## D10. PR #110 — exact-head CI dan merge acceptance (29 Desember 2026)
+
+- Exact source head yang diuji: 67c6ff424a4f65a7b3c75c65f112285d43dc61c2.
+- Seluruh 5 GitHub checks selesai completed / success:
+  - Plugin Platform Tests — run [52377907288](https://github.com/Cluzere/Main-py/actions/runs/52377907288).
+  - GitHub Finalization Regression Tests — run [52377907063](https://github.com/Cluzere/Main-py/actions/runs/52377907063).
+  - Clouzer Runtime Syntax — run [52377906980](https://github.com/Cluzere/Main-py/actions/runs/52377906980).
+  - GitHub context budget regression — run [52377906964](https://github.com/Cluzere/Main-py/actions/runs/52377906964).
+  - Audit candidate syntax check — run [52377906971](https://github.com/Cluzere/Main-py/actions/runs/52377906971).
+- Audit candidate workflow menyelesaikan dependency installation/consistency, compile, Bandit medium/high severity, document file creation tests, verified original ZIP fixture, archive regressions, core audit regressions, GitHub continuation retry regressions, identity prompt regressions, Pillow security regressions, stream-resume regressions, GitHub integration regressions, dan pip-audit untuk dependency PyPI-resolvable — seluruh step sukses.
+- Tes file creation, archive, seluruh suite regresi yang dipisah, dan dependency vulnerability audit berakhir sukses pada exact source head tersebut.
+- PR #110 berhasil di-squash merge ke audit-recovery-gpt-2026-11-23 pada 2026-12-28T20:23:14Z (timestamp GitHub). Merge commit: 95d209efeb3d2dc8a57186aa8ea9baf3e4468afb. Branch HEAD diverifikasi sama dengan merge commit.
+- Tidak ada merge ke main, perubahan production main.py, deploy, atau restart X Systems/Wispbyte.
+- CI PASS membuktikan test dan scan yang dikonfigurasi pada source head; belum ada benchmark runtime. Jangan mengklaim persentase peningkatan speed, throughput, CPU, atau memory sebelum pengukuran runtime yang terkontrol.
+
 # E. KANDIDAT — HASIL YANG SUDAH TERBUKTI# E. KANDIDAT — HASIL YANG SUDAH TERBUKTI
 
 Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rinci tetap di Bagian G.
@@ -698,6 +753,15 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 - The two full regression workflows passed 192 tests each, including tests for stable creator-ID attribution, dynamic current username/profile media context, bio API limitation, member intent/event wiring, dynamic model identity, and thread titles.
 - Candidate source compile and high-severity Bandit scan passed in the two successful workflows.
 - Overall exact-head CI remains **PARTIAL**, not full PASS, because the separate strict dependency audit fails on the existing Pillow 13.0.0 CVE. No live Discord or Wispbyte behavior is proven.
+
+## E6. Hasil terbukti PR #110 — 29 Desember 2026
+
+- **GitHub merge acceptance: PASS.** PR #110 closed/merged ke branch audit; merge commit 95d209efeb3d2dc8a57186aa8ea9baf3e4468afb dan branch HEAD cocok.
+- **Exact-head CI: PASS 5/5** pada source head 67c6ff424a4f65a7b3c75c65f112285d43dc61c2. Semua lima workflow/check selesai sukses; suite regresi, archive, GitHub integration, document file creation, Bandit, dan dependency audit selesai tanpa kegagalan.
+- **Penghapusan GWM: source-level PASS** — helper dan test GWM dihapus; assertion live progress diselaraskan; backpressure FIFO/pending guard dan semaphores khusus fitur tetap ada.
+- **Memory persistence dan PDF baseline optimization: source + CI PASS** pada kandidat exact head. Validasi final PDF tetap mendalam.
+- **Runtime X Systems, hasil live Discord/provider, efek performa aktual, latency, CPU, RAM, throughput, dan kualitas PDF di runtime: NOT VERIFIED.** Tidak ada deployment/restart dan tidak ada benchmark dalam pekerjaan PR ini.
+- Jangan menyamakan CI PASS dengan runtime acceptance atau klaim performa terukur.
 
 # F. KANDIDAT — PLANNING / PEKERJAAN BERIKUTNYA
 
@@ -808,6 +872,16 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 4. Do not restart Wispbyte or change its environment from ChatGPT. User controls the panel and restart.
 5. After a safe, user-authorized next startup, verify logs for profile cache refresh and test: creator recognition after username change; non-creator spoofing the same username; new member profile; avatar/banner available/unavailable; no bio claims. Runtime and visual understanding remain NOT VERIFIED until live evidence exists.
 6. Discord bio/About Me is unavailable through standard bot API. Profile image analysis depends on the configured model's vision support and provider acceptance of Discord CDN image URLs.
+
+## F8. Next actions setelah PR #110 — benchmark dan optimasi reader (29 Desember 2026)
+
+1. Jangan restart/deploy X Systems dan jangan ubah production main.py/branch main tanpa izin eksplisit. Runtime X Systems memiliki masalah .env/environment yang terpisah dan belum selesai; jangan campurkan ke klaim hasil PR #110.
+2. Lakukan audit read-only pada jalur GitHub reader: fetch, blob cache, SHA verification, continuation, chunking, context assembly, serta batas konteks sekitar 700k karakter. Hindari menganggap setiap chunk selalu menghasilkan network API call; periksa implementasi cache dan alur aktual.
+3. Rancang ekstraksi struktur/targeted excerpts untuk file besar agar konteks yang dikirim ke model lebih relevan dan kecil, sambil mempertahankan full-read mode sebagai opsi. Tambahkan regresi untuk akurasi, urutan chunk, kelengkapan, retry, dan provenance.
+4. Audit PDF generator secara terpisah: ukur waktu tiap fase (parse, layout, table rendering, validation, serialization), identifikasi bottleneck, dan optimalkan hanya setelah ada baseline.
+5. Buat benchmark reproducible sebelum/sesudah: latency p50/p95, wall-clock total, ukuran input/output, CPU time/usage, peak RSS, dan hasil correctness. Catat lingkungan serta fixture yang sama; jangan menyimpulkan peningkatan dari CI saja.
+6. Prioritaskan perubahan pada feature branch, buat PR ke audit-recovery-gpt-2026-11-23, pantau seluruh required CI hingga terminal, perbaiki kegagalan, lalu merge otomatis bila semua required checks PASS.
+7. Jangan menjalankan benchmark berat/live pada X Systems tanpa izin eksplisit. Benchmark offline di runner atau fixture lokal terlebih dahulu; pastikan keterbatasan runner tidak disamakan dengan profil runtime hosting.
 
 # G. ARSIP KRONOLOGIS LENGKAP — RIWAYAT ASLI DIPERTAHANKAN
 
@@ -6574,3 +6648,42 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 - Candidate code defaults CREATOR_DISCORD_ID to the user's supplied Discord ID and profile context enabled; Discord Server Members Intent must be enabled in the Developer Portal before startup.
 - IMPORTANT runtime gap: Wispbyte's live startup still installs Pillow separately from `/home/container/requirements.txt` and the panel's package list. CI success does not upgrade that live runtime. No Wispbyte startup, environment, restart, or deployment has been changed.
 - Pillow remediation in candidate CI is verified by exact upstream commit provenance and the direct crash regression tests. pip-audit is strict for the remaining PyPI-resolvable dependencies; Pillow's unpublished dev build is separately tested because PyPI advisory lookup cannot resolve 13.1.0.dev0. Replace the VCS pin with an official patched PyPI release once available.
+
+## 52.95 Penghapusan GWM, optimasi memory/PDF I/O, dan PR #110 merged — 29 Desember 2026
+
+### Scope dan branch identity
+- Pekerjaan dilakukan pada feature branch perf/remove-gwm-optimize-io-pdf-20261229, melalui PR [#110](https://github.com/Cluzere/Main-py/pull/110), base audit-recovery-gpt-2026-11-23.
+- PR source head yang diuji: 67c6ff424a4f65a7b3c75c65f112285d43dc61c2.
+- PR berhasil squash-merge pada timestamp GitHub 2026-12-28T20:23:14Z; merge commit 95d209efeb3d2dc8a57186aa8ea9baf3e4468afb. Fetch-back PR dan branch mengonfirmasi PR closed/merged=true dan branch HEAD sama dengan merge commit.
+- File yang berubah (8): .github/workflows/audit-candidate-check.yml; audit-recovery/review-round-2/clouzer_file_creation.py; audit-recovery/review-round-2/clouzer_workload.py (removed); audit-recovery/review-round-2/revisi_audit_final_main.py; audit-recovery/review-round-2/test_clouzer_workload.py (removed); audit-recovery/review-round-2/test_stream_resume.py; audit-recovery/review-round-2/tests/test_live_stream_progress.py; tests/test_audit_candidate_archives.py.
+
+### Perubahan yang masuk
+- GWM global admission/workload manager dihapus, termasuk helper clouzer_workload.py, tes GWM, wrappers, admission slots, dan diagnostik GWM.
+- Backpressure yang masih diperlukan dipertahankan: FIFO, bounded global pending-turn guard, feature-specific semaphores untuk AI/image/audio/attachments, API quotas, CPU telemetry, dan resource monitoring. Penghapusan GWM tidak berarti concurrency tanpa batas.
+- save_memory() sekarang mengambil snapshot/deep-copy di bawah async lock dan menjalankan serialisasi/penulisan melalui asyncio.to_thread(self._write_memory_snapshot, snapshot). Sanitasi, batas ukuran, temp file, fsync, atomic replace, dan cleanup tetap dipertahankan.
+- Validasi baseline MASTER FINAL memakai deep_inspection=False untuk menghindari deep validation redundan; deep validation pada final PDF tetap dipertahankan.
+- Workflow audit memisahkan regression suites (core audit, GitHub continuation retry, identity prompt, Pillow security, stream resume) dengan timeout 5 menit per suite, selain document creation, archive, GitHub integration, Bandit, dependency consistency, dan pip-audit.
+- Regression fixture stream-resume dinaikkan dari ~1.5 MB ke ~5.1 MB agar benar-benar menguji oversize checkpoint. Regression live progress diubah agar memastikan marker GWM lama tidak lagi diwajibkan.
+
+### Diagnosis kegagalan yang diperbaiki sebelum PASS
+- CI sebelumnya tertahan pada satu langkah grouped legacy regression. Langkah tersebut dipecah agar test suite dan akar kegagalan dapat dilokalisasi.
+- Setelah dipisah, ditemukan assertion test lama masih mengharuskan gwm_queue_heartbeat, padahal marker itu berasal dari GWM yang sengaja dihapus. Assertion diperbaiki menjadi pemeriksaan bahwa marker tersebut tidak ada.
+- Tidak ada test suite yang sengaja dilewati untuk membuat CI hijau; seluruh suite yang dikonfigurasi pada workflow final berjalan hingga selesai.
+
+### Exact-head CI evidence
+- Semua 5 checks pada source head 67c6ff424a4f65a7b3c75c65f112285d43dc61c2 selesai completed / success:
+  - Plugin Platform Tests — run 52377907288: https://github.com/Cluzere/Main-py/actions/runs/52377907288
+  - GitHub Finalization Regression Tests — run 52377907063: https://github.com/Cluzere/Main-py/actions/runs/52377907063
+  - Clouzer Runtime Syntax — run 52377906980: https://github.com/Cluzere/Main-py/actions/runs/52377906980
+  - GitHub context budget regression — run 52377906964: https://github.com/Cluzere/Main-py/actions/runs/52377906964
+  - Audit candidate syntax check — run 52377906971: https://github.com/Cluzere/Main-py/actions/runs/52377906971
+- Audit candidate job menyelesaikan compile, dependency consistency, Bandit medium/high severity, document file creation, verified original ZIP fixture, archive regression, core audit regression, GitHub continuation retry, identity prompt, Pillow security, stream resume, GitHub integration, dan pip-audit untuk dependency PyPI-resolvable; semua step sukses.
+- Verdict: **PR #110 MERGED; exact source-head CI PASS 5/5.**
+
+### Batas bukti dan hal yang tidak dilakukan
+- Belum ada benchmark runtime sebelum/sesudah; tidak ada angka peningkatan latency, throughput, CPU, atau RAM yang dapat diklaim.
+- Belum ada verifikasi bahwa X Systems runtime sudah checkout merge commit 95d209e; CI/merge tidak membuktikan deployment.
+- Tidak ada perubahan/deploy/restart X Systems, tidak ada restart Wispbyte, tidak ada perubahan production main.py atau branch main, dan tidak ada merge ke main.
+- Masalah .env/environment X Systems tetap pekerjaan terpisah dan belum selesai. Jangan meminta user mengirim ulang secret.
+- Prioritas berikutnya: audit GitHub reader (cache/SHA/chunk/context/targeted excerpts), optimasi PDF berbasis profiling, lalu benchmark reproducible offline. Lihat F8.
+
