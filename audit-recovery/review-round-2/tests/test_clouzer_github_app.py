@@ -10,7 +10,7 @@ import clouzer_github_app as app
 
 def git_blob_sha(raw: bytes) -> str:
     import hashlib
-    return hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw, usedforsecurity=False).hexdigest()
+    return hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + bytes([0]) + raw, usedforsecurity=False).hexdigest()
 
 
 class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
