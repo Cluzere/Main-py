@@ -306,7 +306,10 @@ async def _fetch_directory_entries_with_retry(
                 try:
                     data = _parse_github_json(raw, response, "github_list_directory")
                 except RuntimeError as exc:
-                    if attempt == 0 and "non-JSON" in str(exc):
+                    if attempt == 0 and any(
+                        marker in str(exc)
+                        for marker in ("non-JSON", "JSON tidak valid", "encoding bukan UTF-8")
+                    ):
                         last_error = exc
                         retry_body = True
                     else:
@@ -640,6 +643,9 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     query={}
     for key in optional:
         if not key or key in body_fields or key not in args or args[key] is None: continue
+        if name == "github_get_repository_tree" and key == "recursive" and args[key] is False:
+            # Git Trees API requests recursion only with recursive=1; omit false.
+            continue
         value=args[key]
         if isinstance(value,bool):
             value="1" if value else "0"
