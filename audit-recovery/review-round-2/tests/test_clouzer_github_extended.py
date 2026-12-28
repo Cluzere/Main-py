@@ -128,7 +128,9 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
                 ]
                 self.calls = []
             def get(self, url, **kwargs):
-                self.calls.append((url, kwargs))
+                recorded_kwargs = dict(kwargs)
+                recorded_kwargs["headers"] = dict(kwargs.get("headers") or {})
+                self.calls.append((url, recorded_kwargs))
                 return FakeContext(self.responses.pop(0))
 
         session = SequencedSession()
