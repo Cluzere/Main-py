@@ -143,6 +143,44 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ghread.CHUNK_CHARS, 300_000)
 
 
+    async def test_streaming_search_follows_exact_cursor_without_model_round_trip(self):
+        pages = [
+            {"repositories": [{"full_name": "owner/first", "name": "first"}],
+             "count": 1, "scanned": 100, "next_token": "p1:o6", "has_more": True, "page": 1},
+            {"repositories": [{"full_name": "owner/second", "name": "second"}],
+             "count": 1, "scanned": 50, "next_token": None, "has_more": False, "page": 1},
+        ]
+        with patch.object(ext, "execute_extended_github_tool", new=AsyncMock(side_effect=pages)) as execute:
+            result = await app.execute_github_tool(
+                123, "github_search_installed_repositories_streaming",
+                {"query": "Cluzere", "limit": 6}, object(),
+            )
+        self.assertEqual(execute.await_count, 2)
+        second_args = execute.await_args_list[1].args[2]
+        self.assertEqual(second_args["next_token"], "p1:o6")
+        self.assertEqual(second_args["query"], "Cluzere")
+        self.assertEqual(second_args["limit"], 6)
+        self.assertEqual([x["full_name"] for x in result["repositories"]],
+                         ["owner/first", "owner/second"])
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["scanned"], 150)
+        self.assertIsNone(result["next_token"])
+        self.assertFalse(result["has_more"])
+        self.assertEqual(result["pages_fetched"], 2)
+        self.assertEqual(result["continuation_mode"], "deterministic_orchestrator")
+
+    async def test_streaming_search_stops_on_repeated_cursor(self):
+        pages = [
+            {"repositories": [], "scanned": 1, "next_token": "p1:o6", "has_more": True},
+            {"repositories": [], "scanned": 1, "next_token": "p1:o6", "has_more": True},
+        ]
+        with patch.object(ext, "execute_extended_github_tool", new=AsyncMock(side_effect=pages)):
+            with self.assertRaisesRegex(RuntimeError, "berulang"):
+                await app.execute_github_tool(
+                    123, "github_search_installed_repositories_streaming",
+                    {"query": "Cluzere", "limit": 6}, object(),
+                )
+
     def test_catalog_contains_repository_discovery_and_actions_ci_tools(self):
         tools = {tool["name"]: tool for tool in ext.extended_github_tools()}
         names = set(tools)

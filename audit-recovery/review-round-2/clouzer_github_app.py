@@ -709,6 +709,72 @@ async def execute_github_tool(
         return {"login": str(info["account_login"]), "account_type": info.get("account_type"),
                 "account_id": info.get("account_id")}
     if is_extended_github_tool(tool_name):
+        if tool_name == "github_search_installed_repositories_streaming":
+            if not isinstance(arguments, dict):
+                raise ValueError("Argumen pencarian repository streaming harus berupa objek.")
+            base_args = dict(arguments)
+            requested_limit = base_args.get("limit", 10)
+            # Keep model-visible pagination bounded: automatically follow one exact
+            # cursor when the caller asks for a small page, avoiding another model
+            # round-trip for the common two-page search without unbounded API work.
+            max_auto_pages = 2 if (
+                isinstance(requested_limit, int)
+                and not isinstance(requested_limit, bool)
+                and 1 <= requested_limit <= 10
+            ) else 1
+            repositories = []
+            seen_repositories = set()
+            seen_tokens = set()
+            scanned = 0
+            next_token = base_args.get("next_token")
+            first_page = None
+            pages_fetched = 0
+            for _ in range(max_auto_pages):
+                page_args = dict(base_args)
+                if next_token is None:
+                    page_args.pop("next_token", None)
+                else:
+                    page_args["next_token"] = next_token
+                page_result = await execute_extended_github_tool(
+                    discord_user_id, tool_name, page_args, session
+                )
+                if not isinstance(page_result, dict) or not isinstance(page_result.get("repositories"), list):
+                    raise RuntimeError("Hasil pencarian repository streaming tidak valid.")
+                if first_page is None:
+                    first_page = page_result
+                pages_fetched += 1
+                page_scanned = page_result.get("scanned", 0)
+                if isinstance(page_scanned, int) and not isinstance(page_scanned, bool):
+                    scanned += max(0, page_scanned)
+                for item in page_result["repositories"]:
+                    if not isinstance(item, dict):
+                        continue
+                    identity = str(item.get("full_name") or "").casefold()
+                    if not identity or identity in seen_repositories:
+                        continue
+                    seen_repositories.add(identity)
+                    repositories.append(item)
+                returned_token = page_result.get("next_token")
+                if returned_token is None:
+                    next_token = None
+                    break
+                if not isinstance(returned_token, str) or not returned_token or len(returned_token) > 64:
+                    raise RuntimeError("Cursor repository streaming dari GitHub tidak valid.")
+                if returned_token in seen_tokens or returned_token == next_token:
+                    raise RuntimeError("Cursor repository streaming berulang; pagination dihentikan.")
+                seen_tokens.add(returned_token)
+                next_token = returned_token
+            result = dict(first_page or {})
+            result.update({
+                "repositories": repositories,
+                "count": len(repositories),
+                "scanned": scanned,
+                "next_token": next_token,
+                "has_more": next_token is not None,
+                "pages_fetched": pages_fetched,
+                "continuation_mode": "deterministic_orchestrator",
+            })
+            return result
         return await execute_extended_github_tool(discord_user_id, tool_name, arguments, session)
     read_args = {
         "github_list_repositories": {"page","page_size","page_offset","owner"}, "github_get_repository": {"repository"},
