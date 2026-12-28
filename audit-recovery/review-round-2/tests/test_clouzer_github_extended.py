@@ -656,5 +656,28 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("next_offset", tools[name]["description"])
 
 
+
+
+    def test_github_json_parser_accepts_utf8_bom_and_reports_structured_json(self):
+        response = FakeResponse(payload={"ignored": True})
+        parsed = app._parse_github_json(b'\\xef\\xbb\\xbf{"ok":true,"count":2}', response, "bom-test")
+        self.assertEqual(parsed, {"ok": True, "count": 2})
+
+    async def test_installation_repository_listing_accepts_bom_prefixed_json(self):
+        raw = b'\\xef\\xbb\\xbf' + json.dumps({
+            "total_count": 1,
+            "repositories": [{
+                "full_name": "owner/repo", "name": "repo", "private": False,
+                "default_branch": "main", "owner": {"login": "owner"},
+            }],
+        }).encode("utf-8")
+        session = FakeSession(FakeResponse(raw=raw))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_list_repositories_by_installation", {}, session,
+            )
+        self.assertEqual(result["repositories"][0]["full_name"], "owner/repo")
+
+
 if __name__ == "__main__":
     unittest.main()
