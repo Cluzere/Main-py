@@ -743,5 +743,57 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
 
 
 
+    async def test_integrity_verifier_reads_large_json_body_to_eof(self):
+        import base64
+        import hashlib
+
+        source = b"# " + (b"stream-integrity-" * 1200) + b"\n"
+        expected_sha = hashlib.sha1(
+            b"blob " + str(len(source)).encode("ascii") + b"\0" + source
+        ).hexdigest()
+        payload = json.dumps({
+            "type": "file", "encoding": "base64",
+            "content": base64.b64encode(source).decode("ascii"),
+            "sha": expected_sha, "size": len(source),
+        }).encode("utf-8")
+
+        class PartialChunkContent:
+            def __init__(self, raw):
+                self.raw = raw
+                self.read_calls = 0
+                self.iter_calls = 0
+                self.yielded = 0
+            async def read(self, limit):
+                self.read_calls += 1
+                return self.raw[:min(limit, 8192)]
+            async def iter_chunked(self, chunk_size):
+                self.iter_calls += 1
+                for offset in range(0, len(self.raw), 4096):
+                    self.yielded += 1
+                    yield self.raw[offset:offset + 4096]
+
+        response = FakeResponse(raw=payload)
+        response.headers["Content-Length"] = str(len(payload))
+        response.content = PartialChunkContent(payload)
+        session = FakeSession(response)
+
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_verify_file_integrity",
+                {"repository": "owner/repo", "path": "src/large.py", "ref": "audit"}, session,
+            )
+
+        self.assertGreater(len(payload), 16 * 1024)
+        self.assertEqual(response.content.read_calls, 0)
+        self.assertEqual(response.content.iter_calls, 1)
+        self.assertGreater(response.content.yielded, 1)
+        self.assertTrue(result["complete"])
+        self.assertTrue(result["sha_match"])
+        self.assertEqual(result["expected_blob_sha"], expected_sha)
+        self.assertEqual(result["computed_blob_sha"], expected_sha)
+        self.assertEqual(result["byte_length"], len(source))
+
+
+
 if __name__ == "__main__":
     unittest.main()
