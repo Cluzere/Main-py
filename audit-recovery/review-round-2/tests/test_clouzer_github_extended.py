@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clouzer_github_app as app
 import clouzer_github_extended as ext
+import clouzer_github_read as ghread
 
 
 class FakeContent:
@@ -104,6 +105,44 @@ def git_blob_sha(raw: bytes) -> str:
 
 
 class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
+    def test_streaming_search_output_keeps_cursor_and_valid_json_after_compaction(self):
+        payload = {"success": True, "data": {
+            "repositories": [
+                {"full_name": f"owner/repo-{i}", "name": f"repo-{i}", "private": False,
+                 "default_branch": "main", "description": "x" * 1200, "owner": "owner", "archived": False}
+                for i in range(80)
+            ],
+            "count": 80, "scanned": 100, "next_token": "p2:o37", "has_more": True, "page": 1,
+        }}
+        serialized = ghread.serialize_github_tool_output(
+            "github_search_installed_repositories_streaming", json.dumps(payload, ensure_ascii=False), 30000
+        )
+        decoded = json.loads(serialized)
+        self.assertLessEqual(len(serialized), 30000)
+        self.assertEqual(decoded["data"]["next_token"], "p2:o37")
+        self.assertTrue(decoded["data"]["has_more"])
+        self.assertEqual(decoded["data"]["count"], 80)
+        self.assertTrue(decoded["data"]["repositories_truncated"])
+        self.assertLess(decoded["data"]["returned_count"], 80)
+
+    def test_streaming_search_output_without_overflow_is_preserved(self):
+        payload = {"success": True, "data": {"repositories": [], "count": 0,
+                   "scanned": 0, "next_token": None, "has_more": False, "page": 1}}
+        encoded = json.dumps(payload, ensure_ascii=False)
+        self.assertEqual(
+            ghread.serialize_github_tool_output("github_search_installed_repositories_streaming", encoded, 30000),
+            encoded,
+        )
+
+    def test_streaming_search_is_allowed_in_read_recovery_catalog(self):
+        tools = [{"name": "github_search_installed_repositories_streaming"}, {"name": "github_create_branch"}]
+        selected = ghread.select_github_read_recovery_tools(tools)
+        self.assertEqual([tool["name"] for tool in selected], ["github_search_installed_repositories_streaming"])
+
+    def test_large_github_file_reader_uses_300k_chunks(self):
+        self.assertEqual(ghread.CHUNK_CHARS, 300_000)
+
+
     def test_catalog_contains_repository_discovery_and_actions_ci_tools(self):
         tools = {tool["name"]: tool for tool in ext.extended_github_tools()}
         names = set(tools)

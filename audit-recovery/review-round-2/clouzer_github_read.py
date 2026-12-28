@@ -3,15 +3,87 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
 import hashlib
+import json
 import re
 
 
-CHUNK_CHARS = 250_000
+CHUNK_CHARS = 300_000
 MIN_CHUNK_CHARS = 1_000
 MAX_CHUNKS = 128
 # Full UTF-8 text is read in verified chunks. The orchestration layer separately
 # enforces a lower, model-context-aware budget before forwarding it to Responses.
 MAX_READ_CHARS = 1_500_000
+
+
+def serialize_github_tool_output(
+    tool_name: str, output_text: str, max_chars: int = 30_000
+) -> str:
+    """Keep tool output valid JSON and preserve streaming control metadata."""
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 512:
+        raise ValueError("Batas output GitHub tidak valid.")
+    try:
+        envelope = json.loads(output_text)
+    except (TypeError, ValueError):
+        return json.dumps(
+            {"success": False, "reason": "GitHub menghasilkan output non-JSON; hasil tidak diteruskan.", "truncated": True},
+            ensure_ascii=False,
+        )
+    encoded = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+    if len(encoded) <= max_chars:
+        return encoded
+    if (
+        tool_name != "github_search_installed_repositories_streaming"
+        or not isinstance(envelope, dict)
+        or envelope.get("success") is not True
+        or not isinstance(envelope.get("data"), dict)
+    ):
+        return json.dumps(
+            {"success": False, "reason": "Output GitHub melebihi batas konteks; gunakan pembacaan bertahap.", "truncated": True},
+            ensure_ascii=False,
+        )
+    source = envelope["data"]
+    repositories = source.get("repositories")
+    if not isinstance(repositories, list):
+        repositories = []
+    compact_data = {
+        "next_token": source.get("next_token"),
+        "has_more": source.get("has_more") is True,
+        "count": source.get("count", len(repositories)),
+        "scanned": source.get("scanned", 0),
+        "page": source.get("page", 1),
+        "returned_count": 0,
+        "repositories_truncated": bool(repositories),
+        "repositories": [],
+    }
+    compact = {"success": True, "data": compact_data}
+    for repository in repositories:
+        if not isinstance(repository, dict):
+            continue
+        item = {
+            "full_name": str(repository.get("full_name") or "")[:220],
+            "name": str(repository.get("name") or "")[:160],
+            "private": repository.get("private"),
+            "default_branch": str(repository.get("default_branch") or "")[:160],
+            "description": str(repository.get("description") or "")[:500],
+            "owner": str(repository.get("owner") or "")[:120],
+            "archived": repository.get("archived"),
+        }
+        compact_data["repositories"].append(item)
+        compact_data["returned_count"] += 1
+        if len(json.dumps(compact, ensure_ascii=False, separators=(",", ":"))) > max_chars:
+            compact_data["repositories"].pop()
+            compact_data["returned_count"] -= 1
+            break
+    compact_data["repositories_truncated"] = compact_data["returned_count"] < len(repositories)
+    result = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    if len(result) > max_chars:
+        minimal = {"success": True, "data": {
+            "next_token": source.get("next_token"), "has_more": source.get("has_more") is True,
+            "count": source.get("count", len(repositories)), "scanned": source.get("scanned", 0),
+            "repositories": [], "returned_count": 0, "repositories_truncated": bool(repositories),
+        }}
+        result = json.dumps(minimal, ensure_ascii=False, separators=(",", ":"))
+    return result
 
 
 class GitHubReadContextBudgetExceeded(RuntimeError):
@@ -191,6 +263,7 @@ async def read_complete_github_file(
 # This prevents a required tool call from selecting a mutation or unrelated action.
 GITHUB_READ_RECOVERY_TOOLS = frozenset({
     "github_list_repositories",
+    "github_search_installed_repositories_streaming",
     "github_get_repository_tree",
     "github_list_directory",
     "github_read_file",
