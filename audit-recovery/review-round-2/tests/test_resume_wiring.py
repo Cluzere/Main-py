@@ -1,4 +1,5 @@
 import ast
+import json
 import unittest
 from pathlib import Path
 
@@ -23,6 +24,28 @@ class ResumeWiringTests(unittest.TestCase):
     def test_verified_github_read_output_is_not_cut_below_context_budget(self):
         self.assertIn('result_text[:MAX_GITHUB_READ_CONTEXT_CHARS + 50_000]', self.source)
         self.assertNotIn('result_text[:500000]', self.source)
+
+    def test_resume_github_read_uses_remaining_budget_and_preserves_valid_json(self):
+        self.assertIn("resume_read_context_chars = github_read_context_chars_from_history(history)", self.source)
+        self.assertIn("max_total_chars=remaining_read_budget", self.source)
+        self.assertIn('json.dumps({"success": True, "data": tool_result}, ensure_ascii=False)', self.source)
+        self.assertNotIn('json.dumps({"success": True, "data": tool_result}, ensure_ascii=False)[:500000]', self.source)
+
+    def test_resume_history_context_counter_counts_only_successful_file_content(self):
+        node = next(
+            item for item in self.tree.body
+            if isinstance(item, ast.FunctionDef) and item.name == "github_read_context_chars_from_history"
+        )
+        namespace = {"json": json}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "<resume-context-helper>", "exec"), namespace)
+        history = [
+            {"type": "function_call_output", "output": json.dumps({"success": True, "data": {"content": "abc"}})},
+            {"type": "function_call_output", "output": json.dumps({"success": True, "data": {"content": "de"}})},
+            {"type": "function_call_output", "output": json.dumps({"success": False, "data": {"content": "ignored"}})},
+            {"type": "function_call_output", "output": "not-json"},
+            {"type": "message", "content": "ignored"},
+        ]
+        self.assertEqual(namespace["github_read_context_chars_from_history"](history), 5)
 
     def test_github_context_budget_is_preflighted_and_deferred_without_stream_failure(self):
         self.assertIn("GitHubReadContextBudgetExceeded", self.source)
