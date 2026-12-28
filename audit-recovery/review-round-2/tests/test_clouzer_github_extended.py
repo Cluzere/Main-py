@@ -718,7 +718,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         ).hexdigest()
         session = FakeSession(FakeResponse(payload={
             "type": "file", "encoding": "base64",
-            "content": base64.b64encode(content).decode("ascii"),
+            "content": "\\n".join(base64.b64encode(content).decode("ascii")[i:i+8] for i in range(0, len(base64.b64encode(content).decode("ascii")), 8)),
             "sha": canonical_sha, "size": len(content),
         }))
         with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
