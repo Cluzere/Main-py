@@ -133,6 +133,9 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(prefix), progress["offset"])
             saved = {
                 "content": prefix + progress["chunk_content"],
+                "repository": progress["repository"],
+                "path": progress["path"],
+                "ref": None,
                 "offset": progress["offset"] + len(progress["chunk_content"]),
                 "total_chars": progress["total_chars"],
                 "size_bytes": progress["size_bytes"],
