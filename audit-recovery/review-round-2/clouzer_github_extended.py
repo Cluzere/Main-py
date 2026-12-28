@@ -178,6 +178,49 @@ def _text_cache_set(key: tuple, content: str, metadata: dict[str, Any]) -> None:
     _TEXT_RESPONSE_CACHE_BYTES += weight
 
 
+async def _read_complete_response_body(response: Any, limit: int, operation: str) -> bytes:
+    """Read an HTTP response to EOF; never treat one partial stream read as a full body."""
+    headers = getattr(response, "headers", {}) or {}
+    declared_length = headers.get("Content-Length") or headers.get("content-length")
+    expected_length = None
+    if declared_length is not None:
+        try:
+            expected_length = int(declared_length)
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"GitHub mengirim Content-Length tidak valid untuk {operation}.") from exc
+        if expected_length < 0 or expected_length > limit:
+            raise RuntimeError(
+                f"Respons GitHub {operation} melewati batas {limit} byte "
+                f"(content_length={expected_length}; request_id={_github_request_id(response)})."
+            )
+
+    stream = getattr(response, "content", None)
+    iterator = getattr(stream, "iter_chunked", None)
+    if iterator is None:
+        raise RuntimeError(f"HTTP stream tidak mendukung pembacaan bertahap untuk {operation}.")
+
+    chunks = []
+    received = 0
+    async for chunk in iterator(64 * 1024):
+        if not chunk:
+            continue
+        received += len(chunk)
+        if received > limit:
+            raise RuntimeError(
+                f"Respons GitHub {operation} melewati batas {limit} byte "
+                f"(request_id={_github_request_id(response)})."
+            )
+        chunks.append(bytes(chunk))
+
+    if expected_length is not None and received != expected_length:
+        raise RuntimeError(
+            f"Respons GitHub {operation} tidak lengkap "
+            f"(content_length={expected_length}; received_bytes={received}; "
+            f"request_id={_github_request_id(response)})."
+        )
+    return b"".join(chunks)
+
+
 def _text_response_segment(name: str, content: str, metadata: dict[str, Any],
                            offset: int, max_chars: int) -> dict[str, Any]:
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset > len(content):
@@ -703,12 +746,15 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             20 * 1024 * 1024 if name in {"github_download_workflow_artifact", "github_get_workflow_job_logs"}
             else (8 * 1024 * 1024 if name in {"github_get_pr_diff", "github_fetch_pr_patch"} else MAX_RESPONSE_BYTES)
         )
-        raw=await response.content.read(response_limit+1)
-        if len(raw)>response_limit:
-            raise RuntimeError(
-                f"Respons GitHub melewati batas {response_limit // (1024 * 1024)} MB; "
-                "persempit hasil dengan filter atau pagination."
-            )
+        if name in {"github_get_pr_diff", "github_fetch_pr_patch"}:
+            raw = await _read_complete_response_body(response, response_limit, name)
+        else:
+            raw=await response.content.read(response_limit+1)
+            if len(raw)>response_limit:
+                raise RuntimeError(
+                    f"Respons GitHub melewati batas {response_limit // (1024 * 1024)} MB; "
+                    "persempit hasil dengan filter atau pagination."
+                )
         if name in {"github_get_pr_diff", "github_fetch_pr_patch"}:
             if response.status != 200:
                 raise RuntimeError(
