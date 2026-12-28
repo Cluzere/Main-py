@@ -158,7 +158,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         from clouzer_github_read import run_github_integrity_self_tests
         result = await run_github_integrity_self_tests()
         self.assertTrue(result["all_passed"], result)
-        self.assertEqual(result["executed"], 7)
+        self.assertEqual(result["executed"], 8)
         self.assertEqual(result["failed"], 0)
 
     async def test_rejects_non_advancing_offset(self):
