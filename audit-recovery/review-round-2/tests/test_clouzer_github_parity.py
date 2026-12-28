@@ -34,8 +34,10 @@ class GitHubParityCatalogTests(unittest.TestCase):
     def test_every_mutating_endpoint_is_classified_as_write(self):
         self.assertEqual(
             gh.WRITE_TOOLS,
-            {name for name, spec in gh.OPS.items() if spec[1] != "GET"},
+            {name for name, spec in gh.OPS.items()
+             if spec[1] != "GET" and name not in gh.READ_ONLY_POST_TOOLS},
         )
+        self.assertEqual(gh.github_tool_permission("github_list_pull_request_review_threads"), "read")
         for name in gh.WRITE_TOOLS:
             self.assertEqual(gh.github_tool_permission(name), "write")
 
