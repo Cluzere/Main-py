@@ -7631,15 +7631,24 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             # above is never replayed by this helper.
                             async def _on_github_continuation_retry(continuation_exc, attempt):
                                 logging.warning(
-                                    "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d continuation_attempt=%d/2 error=%s",
+                                    "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d continuation_attempt=%d/2 outcome=retrying error=%s",
                                     user.id, github_round, attempt,
                                     safe_exc_text(continuation_exc)[:240],
                                 )
-                                await edit_turn_status_message(
-                                    status_msg,
-                                    stage="github_continuation_retry",
-                                    content="◉ **GitHub** · koneksi kelanjutan terputus; mencoba ulang tanpa mengulang file yang sudah berhasil dibaca.",
-                                )
+                                # Discord status edits are best-effort telemetry. They must
+                                # never abort the actual model retry if Discord is unavailable.
+                                try:
+                                    await edit_turn_status_message(
+                                        status_msg,
+                                        stage="github_continuation_retry",
+                                        content="◉ **GitHub** · koneksi kelanjutan terputus; mencoba ulang tanpa mengulang file yang sudah berhasil dibaca.",
+                                    )
+                                except Exception as status_exc:
+                                    logging.warning(
+                                        "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d continuation_status_update_failed=%s",
+                                        user.id, github_round,
+                                        type(status_exc).__name__,
+                                    )
 
                             inject_test_failure = github_continuation_test_fail_pending
                             github_continuation_test_fail_pending = False
@@ -7666,6 +7675,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 retry_delay=0.8,
                                 max_attempts=2,
                                 fail_first_attempt=inject_test_failure,
+                            )
+                            logging.warning(
+                                "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d continuation_attempts_complete=true outcome=success",
+                                user.id, github_round,
                             )
                             if plugin_follow_text:
                                 reply_text = plugin_follow_text

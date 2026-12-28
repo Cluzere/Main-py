@@ -499,6 +499,19 @@ class GitHubContinuationRuntimeWiringTests(unittest.TestCase):
         self.assertIn("github_history.extend(round_outputs)", source)
 
 
+    def test_retry_status_edit_failure_cannot_abort_model_retry(self):
+        runtime = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = runtime.read_text(encoding="utf-8")
+        callback_start = source.index("async def _on_github_continuation_retry(")
+        callback_end = source.index("inject_test_failure = github_continuation_test_fail_pending", callback_start)
+        callback = source[callback_start:callback_end]
+        self.assertIn("try:", callback)
+        self.assertIn("await edit_turn_status_message(", callback)
+        self.assertIn("except Exception as status_exc:", callback)
+        self.assertIn("continuation_status_update_failed=%s", callback)
+        self.assertIn("continuation_attempts_complete=true outcome=success", source)
+
+
 class GitHubContinuationFaultInjectionGateTests(unittest.TestCase):
     def test_requires_both_environment_flag_and_explicit_prompt_marker(self):
         from clouzer_github_continuation import (
