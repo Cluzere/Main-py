@@ -12,7 +12,7 @@ from clouzer_github_read import (
 
 def git_blob_sha(text):
     raw = text.encode("utf-8")
-    header = b"blob " + str(len(raw)).encode("ascii") + b"\\0"
+    header = b"blob " + str(len(raw)).encode("ascii") + b"\0"
     return hashlib.sha1(header + raw, usedforsecurity=False).hexdigest()
 
 
