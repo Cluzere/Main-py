@@ -4,6 +4,7 @@ import unittest
 from clouzer_github_read import (
     GitHubReadContextBudgetExceeded,
     read_complete_github_file,
+    _git_blob_sha1_from_text_chunks,
 )
 
 
@@ -14,6 +15,14 @@ def git_blob_sha(text):
 
 
 class GitHubReadPerformanceRegressionTests(unittest.IsolatedAsyncioTestCase):
+
+    def test_streaming_blob_hash_matches_canonical_hash_across_unicode_chunks(self):
+        source = "Lampung 🏝️ café 漢字"
+        chunks = ["Lampung ", "🏝️ ", "café ", "漢字"]
+        actual_sha, actual_size = _git_blob_sha1_from_text_chunks(chunks, len(source.encode("utf-8")))
+        self.assertEqual(actual_sha, git_blob_sha(source))
+        self.assertEqual(actual_size, len(source.encode("utf-8")))
+
     async def test_multichunk_read_uses_deterministic_cache_continuation(self):
         source = "A" * 1000 + "B" * 1000 + "C" * 317
         sha = git_blob_sha(source)
