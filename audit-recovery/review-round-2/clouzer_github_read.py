@@ -155,7 +155,7 @@ async def read_complete_github_file(
                     "Ukuran byte konten yang terkumpul tidak cocok dengan metadata GitHub; "
                     "file tidak boleh ditandai complete."
                 )
-            git_blob_header = b"blob " + str(len(final_bytes)).encode("ascii") + b"\\0"
+            git_blob_header = b"blob " + str(len(final_bytes)).encode("ascii") + b"\0"
             computed_blob_sha = hashlib.sha1(git_blob_header + final_bytes).hexdigest()
             if computed_blob_sha.casefold() != str(expected_sha).casefold():
                 raise RuntimeError(
