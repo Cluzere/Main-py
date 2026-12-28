@@ -6,6 +6,7 @@ The CLOUZER bot polls this website over outbound HTTPS; this app never calls the
 from __future__ import annotations
 
 import hashlib
+import html
 import hmac
 import json
 import os
@@ -243,9 +244,29 @@ def clipboard_page(token):
                          (token, int(time.time()))).fetchone()
     if not row:
         return Response("Clipboard session expired.", status=410, content_type="text/plain")
-    return Response(row["payload"], content_type="text/plain; charset=utf-8",
+    safe_payload = html.escape(row["payload"])
+    page = (
+        "<!doctype html><html lang='id'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<meta name='referrer' content='no-referrer'><title>Clouzer Clipboard</title>"
+        "<style>:root{color-scheme:dark}body{font:16px system-ui;background:#080b10;color:#eee;padding:20px}"
+        "main{max-width:700px;margin:6vh auto;background:#111923;padding:22px;border-radius:16px}"
+        "textarea{width:100%;height:65vh;box-sizing:border-box;background:#080b10;color:#eee;padding:12px}"
+        "button{padding:14px 22px;background:#1b8992;color:white;border:0;border-radius:10px;font-weight:700}</style>"
+        "</head><body><main><h2>Clouzer Clipboard</h2>"
+        "<p>Link berlaku lima menit. Tekan tombol untuk menyalin seluruh teks.</p>"
+        "<textarea id='payload' readonly>" + safe_payload + "</textarea>"
+        "<p><button id='copy'>Salin Semua</button></p><p id='status' role='status'></p>"
+        "<script>document.getElementById('copy').addEventListener('click',async function(){"
+        "const area=document.getElementById('payload');const status=document.getElementById('status');"
+        "try{await navigator.clipboard.writeText(area.value);status.textContent='Berhasil disalin.';}"
+        "catch(e){area.focus();area.select();status.textContent='Teks dipilih. Gunakan Copy dari menu browser.';}"
+        "});</script></main></body></html>"
+    )
+    return Response(page, content_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-                             "X-Content-Type-Options": "nosniff"})
+                             "X-Content-Type-Options": "nosniff",
+                             "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"})
 
 
 
