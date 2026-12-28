@@ -2041,6 +2041,29 @@ def normalize_pending_resume_turn(raw: object) -> dict | None:
     return checkpoint
 
 
+def github_read_context_chars_from_history(history):
+    """Count already-delivered GitHub file content before resuming another read."""
+    total = 0
+    if not isinstance(history, list):
+        return total
+    for item in history:
+        if not isinstance(item, dict) or item.get("type") != "function_call_output":
+            continue
+        output = item.get("output")
+        if not isinstance(output, str):
+            continue
+        try:
+            envelope = json.loads(output)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(envelope, dict) or envelope.get("success") is not True:
+            continue
+        data = envelope.get("data")
+        if isinstance(data, dict) and isinstance(data.get("content"), str):
+            total += len(data["content"])
+    return total
+
+
 class AIResumeView(discord.ui.View):
     def __init__(self, bot_instance):
         super().__init__(timeout=None)
@@ -2103,6 +2126,7 @@ class AIResumeView(discord.ui.View):
                     if checkpoint.get("resume_kind") == "github_read":
                         owner_id = int(checkpoint["owner_id"])
                         history = copy.deepcopy(checkpoint.get("extra_input") or [])
+                        resume_read_context_chars = github_read_context_chars_from_history(history)
                         pending_calls = list(checkpoint.get("github_pending_calls") or [])
                         remaining_pending_calls = list(pending_calls)
                         # Completed outputs are checkpointed after EACH successful call.
@@ -2153,11 +2177,18 @@ class AIResumeView(discord.ui.View):
                                             + " — " + str(percent) + "% selesai*"
                                         ),
                                     )
+                                remaining_read_budget = max(
+                                    0, MAX_GITHUB_READ_CONTEXT_CHARS - resume_read_context_chars
+                                )
+                                if remaining_read_budget < 1000:
+                                    raise GitHubReadContextBudgetExceeded(1000, remaining_read_budget)
                                 tool_result = await read_complete_github_file(
                                     execute_github_tool, owner_id, tool_args,
                                     self.bot_instance.http_session,
                                     progress_callback=_resume_github_read_progress,
+                                    max_total_chars=remaining_read_budget,
                                 )
+                                resume_read_context_chars += len(tool_result.get("content") or "")
                             else:
                                 tool_result = await execute_github_tool(
                                     owner_id, tool_name, tool_args,
@@ -2169,7 +2200,7 @@ class AIResumeView(discord.ui.View):
                                     "type": "function_call_output",
                                     "call_id": call_id,
                                     "output": (
-                                        json.dumps({"success": True, "data": tool_result}, ensure_ascii=False)[:500000]
+                                        json.dumps({"success": True, "data": tool_result}, ensure_ascii=False)
                                         if tool_name == "github_read_file"
                                         else serialize_github_tool_output(
                                             tool_name,
