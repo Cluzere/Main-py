@@ -606,8 +606,8 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                 original_path,
             ) is not None
         )
+        request_headers = dict(headers)
         for redirect_count in range(4):
-            request_headers = dict(headers)
             context = session.get(current_url,headers=request_headers,timeout=aiohttp.ClientTimeout(total=45),
                                   allow_redirects=False)
             async with context as response:
