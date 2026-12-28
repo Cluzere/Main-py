@@ -18,7 +18,7 @@ MAX_READ_CHARS = 1_500_000
 def _git_blob_sha1_from_text_chunks(chunks: list[str], expected_size_bytes: int) -> tuple[str, int]:
     """Hash Git blob text incrementally without allocating one full UTF-8 byte copy."""
     digest = hashlib.sha1(
-        b"blob " + str(expected_size_bytes).encode("ascii") + b"\\0",
+        b"blob " + str(expected_size_bytes).encode("ascii") + b"\0",
         usedforsecurity=False,
     )
     actual_size_bytes = 0
