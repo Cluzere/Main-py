@@ -21,9 +21,10 @@ class FakeContent:
 
 
 class FakeResponse:
-    def __init__(self, status=200, payload=None, raw=None):
+    def __init__(self, status=200, payload=None, raw=None, headers=None, url="https://api.github.com/"):
         self.status = status
-        self.headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "TEST-REQ"}
+        self.headers = {"Content-Type": "application/json", "X-GitHub-Request-Id": "TEST-REQ", **(headers or {})}
+        self.url = url
         self.content = FakeContent(raw if raw is not None else json.dumps(payload or {}).encode())
     async def read(self):
         return self.content.raw
@@ -109,6 +110,56 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
                 placeholders = set(__import__("re").findall(r"\{([a-z_]+)\}", endpoint))
                 self.assertTrue(placeholders.issubset(accepted))
                 self.assertIn(method, {"GET", "POST", "PATCH", "PUT", "DELETE"})
+
+    async def test_github_fetch_follows_only_scoped_actions_log_redirect_and_drops_auth(self):
+        class SequencedSession:
+            def __init__(self):
+                self.responses = [
+                    FakeResponse(
+                        status=302,
+                        raw=b"",
+                        headers={"Location": "https://clouzer-test.blob.core.windows.net/logs/job.zip?sig=opaque"},
+                    ),
+                    FakeResponse(
+                        status=200,
+                        raw=b"step 1 passed\\n",
+                        url="https://clouzer-test.blob.core.windows.net/logs/job.zip?sig=opaque",
+                    ),
+                ]
+                self.calls = []
+            def get(self, url, **kwargs):
+                self.calls.append((url, kwargs))
+                return FakeContext(self.responses.pop(0))
+
+        session = SequencedSession()
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123,
+                "github_fetch",
+                {"url": "https://api.github.com/repos/owner/repo/actions/jobs/123/logs"},
+                session,
+            )
+        self.assertEqual(result["content"], "step 1 passed\\n")
+        self.assertEqual(len(session.calls), 2)
+        self.assertIn("Authorization", session.calls[0][1]["headers"])
+        self.assertNotIn("Authorization", session.calls[1][1]["headers"])
+
+    async def test_github_fetch_rejects_unscoped_redirects(self):
+        class RedirectSession:
+            def get(self, url, **kwargs):
+                return FakeContext(FakeResponse(
+                    status=302,
+                    raw=b"",
+                    headers={"Location": "https://attacker.example/collect"},
+                ))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            with self.assertRaisesRegex(RuntimeError, "allowlist"):
+                await ext.execute_extended_github_tool(
+                    123,
+                    "github_fetch",
+                    {"url": "https://api.github.com/repos/owner/repo/contents/README.md"},
+                    RedirectSession(),
+                )
 
     async def test_tree_tool_uses_repository_tree_api_and_returns_entries(self):
         session = FakeSession(FakeResponse(payload={
