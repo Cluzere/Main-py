@@ -56,7 +56,8 @@ class OAuthWebsiteTests(unittest.TestCase):
         token = created.json['token']
         page = self.client.get('/clipboard/' + token)
         self.assertEqual(page.status_code, 200)
-        self.assertEqual(page.get_data(as_text=True), 'clipboard test')
+        self.assertIn('clipboard test', page.get_data(as_text=True))
+        self.assertIn('Salin Semua', page.get_data(as_text=True))
 
 
 if __name__ == '__main__':
