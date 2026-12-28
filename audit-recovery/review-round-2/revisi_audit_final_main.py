@@ -6140,11 +6140,6 @@ class ClouzerBot(commands.Bot):
             await self.http_session.close()
         await super().close()
 
-    @asynccontextmanager
-    async def _provider_admission_context(self, target_msg=None, *, heavy: bool = False):
-        """Provider and feature semaphores own concurrency; no global admission queue."""
-        yield
-
     async def run_responses_ai(
         self,
         messages: list[dict],
@@ -6163,36 +6158,8 @@ class ClouzerBot(commands.Bot):
         """Provider concurrency is bounded by the dedicated AI semaphore."""
         _diag_loop = asyncio.get_running_loop()
         _diag_start = _diag_loop.time()
-        prompt_chars = 0
-        has_image_payload = False
-        has_file_payload = False
-        file_markers = ("--- manifest lampiran ---", "--- konten ", "--- transkrip audio", "[file pdf", "[konten lampiran", "konten lampiran:")
-        for message in messages or []:
-            content = message.get("content", "") if isinstance(message, dict) else ""
-            if isinstance(content, str):
-                prompt_chars += len(content)
-                lowered_content = content.lower()
-                has_image_payload = has_image_payload or "data:image/" in lowered_content
-                has_file_payload = has_file_payload or any(marker in lowered_content for marker in file_markers)
-            elif isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict):
-                        prompt_chars += len(str(part.get("text", "")))
-                        has_image_payload = has_image_payload or str(part.get("type", "")).lower() in {
-                            "input_image", "image_url"
-                        }
-        if extra_input:
-            prompt_chars += sum(len(str(item)) for item in extra_input)
-        lightweight_file_request = bool(
-            file_generation and is_lightweight_file_format(file_format)
-        )
-        heavy_ai = bool(
-            (file_generation and not lightweight_file_request)
-            or (not lightweight_file_request and prompt_chars >= 12000)
-            or has_image_payload or has_file_payload or extra_input or additional_tools
-        )
         _diag_admission_start = _diag_loop.time()
-        async with self._provider_admission_context(target_msg, heavy=heavy_ai):
+        async with _unrestricted_workload_slot():
             _diag_admission_done = _diag_loop.time()
             _diag_semaphore_start = _diag_loop.time()
             async with self.ai_semaphore:
