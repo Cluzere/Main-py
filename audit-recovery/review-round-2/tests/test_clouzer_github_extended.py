@@ -714,7 +714,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         import hashlib
         content = "café-integrity-check".encode("utf-8")
         canonical_sha = hashlib.sha1(
-            b"blob " + str(len(content)).encode("ascii") + b"\\0" + content
+            b"blob " + str(len(content)).encode("ascii") + b"\0" + content
         ).hexdigest()
         session = FakeSession(FakeResponse(payload={
             "type": "file", "encoding": "base64",
