@@ -23,9 +23,16 @@ class ClipboardStore:
 
     def __init__(self, clock=time.time, db_path: str | None = None):
         self._clock = clock
+        container_data_dir = os.path.dirname(
+            os.path.dirname(
+                os.path.dirname(
+                    os.path.dirname(os.path.abspath(__file__))
+                )
+            )
+        )
         self.db_path = db_path or os.getenv(
             "CLIPBOARD_STORE_PATH",
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "clipboard_sessions.sqlite3"),
+            os.path.join(container_data_dir, "clouzer_clipboard.sqlite3"),
         )
         parent = os.path.dirname(os.path.abspath(self.db_path))
         os.makedirs(parent, exist_ok=True)
