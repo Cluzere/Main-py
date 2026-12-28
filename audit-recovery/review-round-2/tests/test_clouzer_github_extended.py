@@ -1039,5 +1039,35 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
                 )
 
 
+    async def test_wait_for_workflow_run_polls_until_completed_with_bounded_interval(self):
+        queued = FakeResponse(payload={"id": 501, "status": "in_progress", "name": "CI"})
+        completed = FakeResponse(payload={
+            "id": 501, "status": "completed", "conclusion": "success",
+            "name": "CI", "head_branch": "audit", "head_sha": "a" * 40,
+            "html_url": "https://github.com/owner/repo/actions/runs/501",
+        })
+
+        class PollSession:
+            def __init__(self): self.responses = [queued, completed]; self.calls = []
+            def get(self, url, **kwargs):
+                self.calls.append((url, kwargs))
+                return FakeContext(self.responses.pop(0))
+
+        session = PollSession()
+        with (
+            patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")),
+            patch.object(ext.asyncio, "sleep", new=AsyncMock()) as sleep,
+        ):
+            result = await ext.execute_extended_github_tool(
+                123, "github_wait_for_workflow_run",
+                {"repository": "owner/repo", "run_id": 501, "timeout_seconds": 15}, session,
+            )
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["conclusion"], "success")
+        self.assertEqual(len(session.calls), 2)
+        self.assertTrue(all("timeout_seconds" not in call[0] for call in session.calls))
+        sleep.assert_awaited_once()
+
+
 if __name__ == "__main__":
     unittest.main()
