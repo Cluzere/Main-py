@@ -88,6 +88,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
 
     def test_write_actions_are_separately_classified(self):
         self.assertEqual(ext.github_tool_permission("github_get_repository_tree"), "read")
+        self.assertEqual(ext.github_tool_permission("github_list_pull_request_review_threads"), "read")
+        self.assertNotIn("github_list_pull_request_review_threads", ext.WRITE_TOOLS)
         self.assertEqual(ext.github_tool_permission("github_dispatch_workflow"), "write")
         self.assertEqual(ext.github_tool_permission("github_merge_pull_request"), "write")
 
@@ -200,6 +202,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         timeout = tools["github_wait_for_workflow_run"]["parameters"]["properties"]["timeout_seconds"]
         self.assertEqual(workflow_id["type"], "string")
         self.assertEqual(timeout["type"], "integer")
+        self.assertEqual(timeout["minimum"], 15)
+        self.assertEqual(timeout["maximum"], 300)
 
     async def test_installation_token_accepts_implicit_metadata_read_permission(self):
         class TokenResponse:
@@ -291,7 +295,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(session.delete_called)
 
 
-    async def test_workflow_job_logs_accept_archives_larger_than_one_megabyte(self):
+    async def test_workflow_job_logs_accept_archives_larger_than_one_megabyte_and_page_from_start(self):
         import io
         import os
         import zipfile
@@ -303,8 +307,9 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             headers = {"Content-Type": "application/zip", "X-GitHub-Request-Id": "LOG-REQ"}
             def __init__(self, raw): self.content = FakeContent(raw)
         class LogSession:
+            def __init__(self): self.calls = []
             def get(self, url, **kwargs):
-                self.url = url
+                self.calls.append(url)
                 return FakeContext(LogResponse(archive_buffer.getvalue()))
         session = LogSession()
         with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
@@ -312,9 +317,19 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
                 123, "github_get_workflow_job_logs",
                 {"repository": "owner/repo", "job_id": 321}, session,
             )
-        self.assertEqual(result["truncated"], True)
+            second = await ext.execute_extended_github_tool(
+                123, "github_get_workflow_job_logs",
+                {"repository": "owner/repo", "job_id": 321, "offset": result["next_offset"]}, session,
+            )
+        self.assertTrue(result["truncated"])
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["offset"], 0)
         self.assertEqual(len(result["logs"]), 25000)
-        self.assertTrue(session.url.endswith("/actions/jobs/321/logs"))
+        self.assertGreater(result["total_chars"], 25000)
+        self.assertEqual(second["offset"], result["next_offset"])
+        self.assertTrue(second["logs"])
+        self.assertEqual(len(session.calls), 1)
+        self.assertTrue(session.calls[0].endswith("/actions/jobs/321/logs"))
 
 
     async def test_github_read_file_consumes_complete_http_body_before_json_parse(self):
@@ -544,6 +559,124 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["complete"])
         self.assertEqual(result["content"], content.decode("utf-8"))
         self.assertIsNone(result["next_offset"])
+
+
+
+
+    async def test_diff_and_patch_are_returned_as_verified_segments(self):
+        raw = ("diff --git a/file.py b/file.py\\n" + "x" * 30000).encode("utf-8")
+        session = FakeSession(FakeResponse(raw=raw))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            first = await ext.execute_extended_github_tool(
+                123, "github_get_pr_diff",
+                {"repository": "owner/repo", "number": 77, "max_chars": 12000}, session,
+            )
+            second = await ext.execute_extended_github_tool(
+                123, "github_get_pr_diff",
+                {"repository": "owner/repo", "number": 77, "offset": first["next_offset"], "max_chars": 12000}, session,
+            )
+        self.assertFalse(first["complete"])
+        self.assertTrue(first["truncated"])
+        self.assertEqual(first["offset"], 0)
+        self.assertEqual(len(first["diff"]), 12000)
+        self.assertEqual(second["offset"], first["next_offset"])
+        self.assertEqual(len(session.calls), 1)
+        self.assertEqual(first["content_sha256"], second["content_sha256"])
+
+    async def test_streaming_repository_search_continues_within_a_page(self):
+        items = [
+            {"full_name": f"owner/repo-{i}", "name": f"repo-{i}", "owner": {"login": "owner"}}
+            for i in range(3)
+        ]
+        session = FakeSession(FakeResponse(payload={"repositories": items, "total_count": 3}))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            first = await ext.execute_extended_github_tool(
+                123, "github_search_installed_repositories_streaming", {"limit": 1}, session,
+            )
+            second = await ext.execute_extended_github_tool(
+                123, "github_search_installed_repositories_streaming",
+                {"limit": 1, "next_token": first["next_token"]}, session,
+            )
+            third = await ext.execute_extended_github_tool(
+                123, "github_search_installed_repositories_streaming",
+                {"limit": 1, "next_token": second["next_token"]}, session,
+            )
+        self.assertEqual(first["repositories"][0]["full_name"], "owner/repo-0")
+        self.assertEqual(first["next_token"], "p1:o1")
+        self.assertEqual(second["repositories"][0]["full_name"], "owner/repo-1")
+        self.assertEqual(second["next_token"], "p1:o2")
+        self.assertEqual(third["repositories"][0]["full_name"], "owner/repo-2")
+        self.assertIsNone(third["next_token"])
+
+    async def test_search_branches_uses_repository_branches_endpoint(self):
+        session = FakeSession(FakeResponse(payload=[
+            {"name": "main", "protected": True, "commit": {"sha": "a" * 40}},
+            {"name": "fix/parser", "protected": False, "commit": {"sha": "b" * 40}},
+            {"name": "feature/ui", "protected": False, "commit": {"sha": "c" * 40}},
+        ]))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_search_branches",
+                {"repository": "owner/repo", "query": "fix"}, session,
+            )
+        self.assertIn("/repos/owner/repo/branches?", session.calls[0][1])
+        self.assertNotIn("/search/branches", session.calls[0][1])
+        self.assertEqual([item["name"] for item in result["branches"]], ["fix/parser"])
+
+    async def test_nonrecursive_tree_omits_recursive_parameter(self):
+        session = FakeSession(FakeResponse(payload={
+            "sha": "a" * 40, "truncated": False,
+            "tree": [{"path": "README.md", "type": "blob", "sha": "b" * 40}],
+        }))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            await ext.execute_extended_github_tool(
+                123, "github_get_repository_tree",
+                {"repository": "owner/repo", "ref": "main", "recursive": False}, session,
+            )
+        self.assertTrue(session.calls[0][1].endswith("/git/trees/main"))
+        self.assertNotIn("recursive=0", session.calls[0][1])
+
+    async def test_workflow_runs_expose_total_count_and_returned_count_mismatch(self):
+        session = FakeSession(FakeResponse(payload={"total_count": 4, "workflow_runs": []}))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_list_workflow_runs",
+                {"repository": "owner/repo", "status": "in_progress", "page": 1, "per_page": 30}, session,
+            )
+        self.assertEqual(result["total_count"], 4)
+        self.assertEqual(result["returned_count"], 0)
+        self.assertTrue(result["count_mismatch"])
+
+    def test_diff_and_log_tool_schemas_advertise_chunk_controls(self):
+        tools = {tool["name"]: tool for tool in ext.extended_github_tools()}
+        for name in ("github_get_pr_diff", "github_fetch_pr_patch", "github_get_workflow_job_logs"):
+            properties = tools[name]["parameters"]["properties"]
+            self.assertEqual(properties["offset"]["minimum"], 0)
+            self.assertEqual(properties["max_chars"]["maximum"], 25000)
+            self.assertIn("next_offset", tools[name]["description"])
+
+
+
+
+    def test_github_json_parser_accepts_utf8_bom_and_reports_structured_json(self):
+        response = FakeResponse(payload={"ignored": True})
+        parsed = app._parse_github_json(bytes((0xEF, 0xBB, 0xBF)) + b'{"ok":true,"count":2}', response, "bom-test")
+        self.assertEqual(parsed, {"ok": True, "count": 2})
+
+    async def test_installation_repository_listing_accepts_bom_prefixed_json(self):
+        raw = bytes((0xEF, 0xBB, 0xBF)) + json.dumps({
+            "total_count": 1,
+            "repositories": [{
+                "full_name": "owner/repo", "name": "repo", "private": False,
+                "default_branch": "main", "owner": {"login": "owner"},
+            }],
+        }).encode("utf-8")
+        session = FakeSession(FakeResponse(raw=raw))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_list_repositories_by_installation", {}, session,
+            )
+        self.assertEqual(result["repositories"][0]["full_name"], "owner/repo")
 
 
 if __name__ == "__main__":

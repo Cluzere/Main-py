@@ -11,6 +11,9 @@ import re
 import io
 import zipfile
 import asyncio
+import hashlib
+import time
+from collections import OrderedDict
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit, urljoin
 
@@ -26,7 +29,7 @@ from clouzer_github_app import (
 OPS: dict[str, tuple] = {
     "github_get_repository_tree": ({"contents":"read"}, "GET", "/git/trees/{ref}", ("repository","ref"), ("recursive",), ()),
     "github_list_directory": ({"contents":"read"}, "GET", "/contents/{path}", ("repository",), ("path","ref"), ()),
-    "github_search_branches": ({"contents":"read"}, "GET", "/search/branches", ("query",), ("repository","per_page","page"), ()),
+    "github_search_branches": ({"contents":"read"}, "GET", "/branches", ("repository","query"), ("per_page","page"), ()),
     "github_search_commits": ({"contents":"read"}, "GET", "/search/commits", ("query",), ("repository","per_page","page"), ()),
     "github_search_issues": ({"issues":"read"}, "GET", "/search/issues", ("query",), ("repository","per_page","page"), ()),
     "github_search_pull_requests": ({"pull_requests":"read"}, "GET", "/search/issues", ("query",), ("repository","per_page","page"), ()),
@@ -42,7 +45,7 @@ OPS: dict[str, tuple] = {
     "github_cancel_workflow_run": ({"actions":"write"}, "POST", "/actions/runs/{run_id}/cancel", ("repository","run_id"), (), ()),
     "github_rerun_workflow_run": ({"actions":"write"}, "POST", "/actions/runs/{run_id}/rerun", ("repository","run_id"), (), ()),
     "github_list_workflow_jobs": ({"actions":"read"}, "GET", "/actions/runs/{run_id}/jobs", ("repository","run_id"), ("per_page","page"), ()),
-    "github_get_workflow_job_logs": ({"actions":"read"}, "GET", "/actions/jobs/{job_id}/logs", ("repository","job_id"), (), ()),
+    "github_get_workflow_job_logs": ({"actions":"read"}, "GET", "/actions/jobs/{job_id}/logs", ("repository","job_id"), ("offset","max_chars"), ()),
     "github_list_workflow_artifacts": ({"actions":"read"}, "GET", "/actions/runs/{run_id}/artifacts", ("repository","run_id"), ("per_page","page"), ()),
     "github_download_workflow_artifact": ({"actions":"read"}, "GET", "/actions/artifacts/{artifact_id}/zip", ("repository","artifact_id"), (), ()),
     "github_wait_for_workflow_run": ({"actions":"read"}, "GET", "/actions/runs/{run_id}", ("repository","run_id"), ("timeout_seconds",), ()),
@@ -85,8 +88,8 @@ OPS: dict[str, tuple] = {
     "github_create_tree": ({"contents":"write"}, "POST", "/git/trees", ("repository","tree"), ("base_tree",), ("tree","base_tree")),
     "github_create_commit": ({"contents":"write"}, "POST", "/git/commits", ("repository","message","tree","parents"), (), ("message","tree","parents")),
     "github_update_ref": ({"contents":"write"}, "PATCH", "/git/refs/heads/{branch}", ("repository","branch","sha"), ("force",), ("sha","force")),
-    "github_get_pr_diff": ({"pull_requests":"read"}, "GET", "/pulls/{number}", ("repository","number"), (), ()),
-    "github_fetch_pr_patch": ({"pull_requests":"read"}, "GET", "/pulls/{number}", ("repository","number"), (), ()),
+    "github_get_pr_diff": ({"pull_requests":"read"}, "GET", "/pulls/{number}", ("repository","number"), ("offset","max_chars"), ()),
+    "github_fetch_pr_patch": ({"pull_requests":"read"}, "GET", "/pulls/{number}", ("repository","number"), ("offset","max_chars"), ()),
     "github_fetch_pr_file_patch": ({"pull_requests":"read"}, "GET", "/pulls/{number}/files", ("repository","number"), ("per_page","page"), ()),
     "github_remove_pull_request_reviewers": ({"pull_requests":"write"}, "DELETE", "/pulls/{number}/requested_reviewers", ("repository","number","reviewers"), ("team_reviewers",), ("reviewers","team_reviewers")),
     "github_mark_pull_request_ready_for_review": ({"pull_requests":"write"}, "POST", "/pulls/{number}/ready_for_review", ("repository","number"), (), ()),
@@ -136,7 +139,62 @@ OPS: dict[str, tuple] = {
     "github_search_repositories": ({"metadata":"read"}, "GET", "/search/repositories", ("query",), ("org","per_page","page"), ()),
 }
 
-WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET"}
+# GraphQL queries use HTTP POST too; classify the validated operation, not its transport verb.
+READ_ONLY_POST_TOOLS = {"github_list_pull_request_review_threads"}
+WRITE_TOOLS = {name for name, spec in OPS.items() if spec[1] != "GET" and name not in READ_ONLY_POST_TOOLS}
+
+_TEXT_RESPONSE_CACHE: OrderedDict[tuple, tuple[float, str, dict[str, Any], int]] = OrderedDict()
+_TEXT_RESPONSE_CACHE_BYTES = 0
+_TEXT_RESPONSE_CACHE_LIMIT = 16 * 1024 * 1024
+_TEXT_RESPONSE_CACHE_TTL = 120.0
+
+
+def _text_cache_get(key: tuple):
+    global _TEXT_RESPONSE_CACHE_BYTES
+    item = _TEXT_RESPONSE_CACHE.get(key)
+    if item is None:
+        return None
+    expires_at, content, metadata, weight = item
+    if expires_at <= time.monotonic():
+        _TEXT_RESPONSE_CACHE.pop(key, None)
+        _TEXT_RESPONSE_CACHE_BYTES = max(0, _TEXT_RESPONSE_CACHE_BYTES - weight)
+        return None
+    _TEXT_RESPONSE_CACHE.move_to_end(key)
+    return content, metadata
+
+
+def _text_cache_set(key: tuple, content: str, metadata: dict[str, Any]) -> None:
+    global _TEXT_RESPONSE_CACHE_BYTES
+    weight = len(content.encode("utf-8"))
+    if not weight or weight > _TEXT_RESPONSE_CACHE_LIMIT:
+        return
+    old = _TEXT_RESPONSE_CACHE.pop(key, None)
+    if old is not None:
+        _TEXT_RESPONSE_CACHE_BYTES = max(0, _TEXT_RESPONSE_CACHE_BYTES - old[3])
+    while _TEXT_RESPONSE_CACHE and _TEXT_RESPONSE_CACHE_BYTES + weight > _TEXT_RESPONSE_CACHE_LIMIT:
+        _, removed = _TEXT_RESPONSE_CACHE.popitem(last=False)
+        _TEXT_RESPONSE_CACHE_BYTES = max(0, _TEXT_RESPONSE_CACHE_BYTES - removed[3])
+    _TEXT_RESPONSE_CACHE[key] = (time.monotonic() + _TEXT_RESPONSE_CACHE_TTL, content, dict(metadata), weight)
+    _TEXT_RESPONSE_CACHE_BYTES += weight
+
+
+def _text_response_segment(name: str, content: str, metadata: dict[str, Any],
+                           offset: int, max_chars: int) -> dict[str, Any]:
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset > len(content):
+        raise ValueError("Offset respons GitHub harus berada dalam rentang konten.")
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 1000 <= max_chars <= 25000:
+        raise ValueError("max_chars harus integer 1.000–25.000.")
+    end = min(len(content), offset + max_chars)
+    segment = content[offset:end]
+    return {
+        "operation": name,
+        "logs" if name == "github_get_workflow_job_logs" else "diff": segment,
+        "offset": offset, "next_offset": end if end < len(content) else None,
+        "returned_chars": len(segment), "total_chars": len(content),
+        "complete": end >= len(content), "truncated": end < len(content),
+        "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        **metadata,
+    }
 
 def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
     _, method, endpoint, required, optional, body = spec
@@ -144,8 +202,14 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
     for key in set(required + tuple(x for x in optional if x)):
         if key in {"recursive","draft","maintainer_can_modify","prerelease"}:
             props[key] = {"type":"boolean"}
-        elif key in {"page","per_page","number","run_id","job_id","milestone","timeout_seconds","max_bytes","limit"}:
-            props[key] = {"type":"integer","minimum":1}
+        elif key == "timeout_seconds":
+            props[key] = {"type":"integer","minimum":15,"maximum":300}
+        elif key == "offset":
+            props[key] = {"type":"integer","minimum":0}
+        elif key == "max_chars":
+            props[key] = {"type":"integer","minimum":1000,"maximum":25000}
+        elif key in {"page","per_page","number","run_id","job_id","milestone","max_bytes","limit"}:
+            props[key] = {"type":"integer","minimum":1,"maximum":100 if key in {"per_page","limit"} else 2147483647}
         elif key == "workflow_id":
             # GitHub accepts either a numeric workflow ID or a workflow filename such as android.yml.
             props[key] = {"type":"string","minLength":1,"maxLength":200}
@@ -174,7 +238,15 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
             max_len = 10000 if key in {"body","query","message"} else 500
             props[key] = {"type":"string","minLength":1,"maxLength":max_len}
     description = f"GitHub {method} {endpoint}. Gunakan untuk operasi {name.removeprefix('github_').replace('_',' ')}. Operasi tulis perlu persetujuan eksplisit."
-    if name == "github_fetch":
+    if name in {"github_get_pr_diff", "github_fetch_pr_patch", "github_get_workflow_job_logs"}:
+        description = (
+            "Baca konten GitHub secara bertahap. Respons berisi offset, next_offset, "
+            "total_chars, content_sha256, complete, dan truncated. Lanjutkan dengan "
+            "offset=next_offset sampai complete=true; jangan menyimpulkan dari satu segmen."
+        )
+    elif name == "github_search_branches":
+        description = "Cari nama branch di satu repository. Wajib isi repository dan query; hasil mendukung pagination."
+    elif name == "github_fetch":
         description = "Read-only fetch for HTTPS api.github.com REST read endpoints or raw.githubusercontent.com content. Host and route are allowlisted; redirects and arbitrary hosts are blocked."
     elif name == "github_download_user_content":
         description = "Download bounded content from allowlisted GitHub attachment hosts only. Returns UTF-8 text or base64 for small binary payloads; redirects and arbitrary hosts are blocked."
@@ -234,7 +306,10 @@ async def _fetch_directory_entries_with_retry(
                 try:
                     data = _parse_github_json(raw, response, "github_list_directory")
                 except RuntimeError as exc:
-                    if attempt == 0 and "non-JSON" in str(exc):
+                    if attempt == 0 and any(
+                        marker in str(exc)
+                        for marker in ("non-JSON", "JSON tidak valid", "encoding bukan UTF-8")
+                    ):
                         last_error = exc
                         retry_body = True
                     else:
@@ -288,52 +363,116 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         token_permissions["workflows"] = "write"
     token=await _installation_token_with_permissions(discord_user_id,session,token_permissions)
     headers=_headers(token)
+    if name == "github_search_branches":
+        repository_url = _repo_base(args["repository"])
+        query_text = str(args["query"]).strip().casefold()
+        if not query_text:
+            raise ValueError("Query pencarian branch tidak boleh kosong.")
+        page = args.get("page", 1)
+        per_page = args.get("per_page", 100)
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
+            raise ValueError("page branch harus integer positif.")
+        if isinstance(per_page, bool) or not isinstance(per_page, int) or not 1 <= per_page <= 100:
+            raise ValueError("per_page branch harus integer 1–100.")
+        branch_url = repository_url + "/branches?" + urlencode({"per_page": per_page, "page": page})
+        async with session.get(branch_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
+                               allow_redirects=False) as response:
+            raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise RuntimeError("Daftar branch GitHub melewati batas respons.")
+            if response.status != 200:
+                raise RuntimeError(
+                    f"GitHub gagal mencari branch (HTTP {response.status}; "
+                    f"request_id={_github_request_id(response)})."
+                )
+            data = _parse_github_json(raw, response, name)
+            link_header = str(response.headers.get("Link", ""))
+        if not isinstance(data, list):
+            raise RuntimeError("GitHub mengembalikan daftar branch dengan schema tidak valid.")
+        branches = [
+            {"name": item.get("name"), "protected": item.get("protected"),
+             "commit_sha": (item.get("commit") or {}).get("sha")}
+            for item in data if isinstance(item, dict)
+            and query_text in str(item.get("name") or "").casefold()
+        ]
+        has_more = 'rel="next"' in link_header or (not link_header and len(data) == per_page)
+        return {"repository": args["repository"], "query": args["query"], "branches": branches,
+                "count": len(branches), "page": page, "per_page": per_page,
+                "source_count": len(data), "has_more": has_more}
     if name in {"github_list_repositories_by_installation","github_search_installed_repositories_v2",
                 "github_search_installed_repositories_streaming"}:
-        page = args.get("page",1)
-        limit = args.get("limit",args.get("per_page",100))
+        page = args.get("page", 1)
+        limit = args.get("limit", args.get("per_page", 100))
+        start_offset = 0
         if name == "github_search_installed_repositories_streaming" and args.get("next_token"):
-            try: page = int(args["next_token"])
-            except (TypeError,ValueError): raise ValueError("next_token repository tidak valid.")
-        if isinstance(page,bool) or not isinstance(page,int) or page < 1:
+            token = str(args["next_token"])
+            match = re.fullmatch(r"p([1-9][0-9]*):o(0|[1-9][0-9]*)", token)
+            if match:
+                page, start_offset = int(match.group(1)), int(match.group(2))
+            elif token.isdigit() and int(token) > 0:
+                page = int(token)
+            else:
+                raise ValueError("next_token repository tidak valid.")
+        if isinstance(page, bool) or not isinstance(page, int) or page < 1:
             raise ValueError("page repository harus integer positif.")
-        if isinstance(limit,bool) or not isinstance(limit,int) or not 1 <= limit <= 100:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
             raise ValueError("limit repository harus integer 1–100.")
-        matches=[]
-        scanned=0
-        max_pages=10 if name != "github_list_repositories_by_installation" else 1
-        for page_index in range(page,page+max_pages):
-            list_url=API+f"/installation/repositories?per_page=100&page={page_index}"
-            async with session.get(list_url,headers=headers,timeout=aiohttp.ClientTimeout(total=25),
+        matches = []
+        scanned = 0
+        next_token = None
+        max_pages = 10 if name != "github_list_repositories_by_installation" else 1
+        for page_index in range(page, page + max_pages):
+            list_url = API + f"/installation/repositories?per_page=100&page={page_index}"
+            async with session.get(list_url, headers=headers, timeout=aiohttp.ClientTimeout(total=25),
                                    allow_redirects=False) as response:
-                raw=await response.content.read(MAX_RESPONSE_BYTES+1)
-                if len(raw)>MAX_RESPONSE_BYTES:
+                raw = await response.content.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
                     raise RuntimeError("Daftar repository instalasi melewati batas respons.")
-                if response.status!=200:
-                    raise RuntimeError(f"GitHub gagal membaca repository instalasi (HTTP {response.status}; request_id={_github_request_id(response)}).")
-                data=_parse_github_json(raw,response,name)
-            if not isinstance(data,dict) or not isinstance(data.get("repositories"),list):
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"GitHub gagal membaca repository instalasi (HTTP {response.status}; "
+                        f"request_id={_github_request_id(response)})."
+                    )
+                data = _parse_github_json(raw, response, name)
+            if not isinstance(data, dict) or not isinstance(data.get("repositories"), list):
                 raise RuntimeError("GitHub mengembalikan daftar repository dengan schema tidak valid.")
-            items=data["repositories"]
+            items = data["repositories"]
             scanned += len(items)
-            for item in items:
-                if not isinstance(item,dict): continue
-                full_name=str(item.get("full_name") or "")
-                owner=str((item.get("owner") or {}).get("login") or "")
-                query=str(args.get("query") or "").casefold()
-                owner_prefix=str(args.get("owner_prefix") or "").casefold()
-                haystack=(full_name+" "+str(item.get("description") or "")+" "+owner).casefold()
-                if query and query not in haystack: continue
-                if owner_prefix and not owner.casefold().startswith(owner_prefix): continue
-                if args.get("include_archived") is False and item.get("archived") is True: continue
-                matches.append({"full_name":full_name,"name":item.get("name"),"private":item.get("private"),
-                                "default_branch":item.get("default_branch"),"description":item.get("description"),
-                                "owner":owner,"archived":item.get("archived")})
-                if len(matches)>=limit: break
-            if len(matches)>=limit or len(items)<100: break
-        return {"repositories":matches[:limit],"count":len(matches[:limit]),"scanned":scanned,
-                "next_token":str(page+1) if scanned >= 100 and name == "github_search_installed_repositories_streaming" else None,
-                "page":page}
+            query = str(args.get("query") or "").casefold()
+            owner_prefix = str(args.get("owner_prefix") or "").casefold()
+            for item_index, item in enumerate(items):
+                if page_index == page and item_index < start_offset:
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                full_name = str(item.get("full_name") or "")
+                owner = str((item.get("owner") or {}).get("login") or "")
+                haystack = (full_name + " " + str(item.get("description") or "") + " " + owner).casefold()
+                if query and query not in haystack:
+                    continue
+                if owner_prefix and not owner.startswith(owner_prefix):
+                    continue
+                if args.get("include_archived") is False and item.get("archived") is True:
+                    continue
+                matches.append({"full_name": full_name, "name": item.get("name"), "private": item.get("private"),
+                                "default_branch": item.get("default_branch"), "description": item.get("description"),
+                                "owner": owner, "archived": item.get("archived")})
+                if len(matches) >= limit:
+                    if name == "github_search_installed_repositories_streaming":
+                        if item_index + 1 < len(items):
+                            next_token = f"p{page_index}:o{item_index + 1}"
+                        elif len(items) >= 100:
+                            next_token = f"p{page_index + 1}:o0"
+                    break
+            if len(matches) >= limit:
+                break
+            if len(items) < 100:
+                break
+            if name == "github_search_installed_repositories_streaming":
+                next_token = f"p{page_index + 1}:o0"
+        return {"repositories": matches[:limit], "count": len(matches[:limit]), "scanned": scanned,
+                "next_token": next_token if name == "github_search_installed_repositories_streaming" else None,
+                "has_more": next_token is not None, "page": page}
     if name in {"github_fetch","github_download_user_content"}:
         current_url = str(args["url"])
         parsed = urlsplit(current_url)
@@ -504,6 +643,9 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     query={}
     for key in optional:
         if not key or key in body_fields or key not in args or args[key] is None: continue
+        if name == "github_get_repository_tree" and key == "recursive" and args[key] is False:
+            # Git Trees API requests recursion only with recursive=1; omit false.
+            continue
         value=args[key]
         if isinstance(value,bool):
             value="1" if value else "0"
@@ -528,6 +670,18 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         if name=="github_search_issues" and "is:issue" not in q: q += " is:issue"
         query["q"]=q
     if query: url += "?"+urlencode(query)
+    text_cache_key = (
+        int(discord_user_id), name, str(args.get("repository") or "").casefold(),
+        str(args.get("number") or args.get("job_id") or ""),
+    )
+    if name in {"github_get_pr_diff", "github_fetch_pr_patch", "github_get_workflow_job_logs"}:
+        cached_text = _text_cache_get(text_cache_key)
+        if cached_text is not None:
+            cached_content, cached_metadata = cached_text
+            return _text_response_segment(
+                name, cached_content, cached_metadata,
+                args.get("offset", 0), args.get("max_chars", 25000),
+            )
     if name == "github_list_directory":
         return {"entries": await _fetch_directory_entries_with_retry(session, url, headers)}
     payload={key:args[key] for key in body_fields if key in args and key}
@@ -546,8 +700,8 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                    json=payload if payload else None,timeout=aiohttp.ClientTimeout(total=45),
                    allow_redirects=(name in {"github_get_workflow_job_logs","github_download_workflow_artifact"})) as response:
         response_limit = (
-            20 * 1024 * 1024 if name == "github_download_workflow_artifact"
-            else (8 * 1024 * 1024 if name == "github_get_workflow_job_logs" else MAX_RESPONSE_BYTES)
+            20 * 1024 * 1024 if name in {"github_download_workflow_artifact", "github_get_workflow_job_logs"}
+            else (8 * 1024 * 1024 if name in {"github_get_pr_diff", "github_fetch_pr_patch"} else MAX_RESPONSE_BYTES)
         )
         raw=await response.content.read(response_limit+1)
         if len(raw)>response_limit:
@@ -555,10 +709,24 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                 f"Respons GitHub melewati batas {response_limit // (1024 * 1024)} MB; "
                 "persempit hasil dengan filter atau pagination."
             )
-        if name in {"github_get_pr_diff","github_fetch_pr_patch"}:
+        if name in {"github_get_pr_diff", "github_fetch_pr_patch"}:
             if response.status != 200:
-                raise RuntimeError(f"GitHub gagal mengambil diff PR (HTTP {response.status}; request_id={_github_request_id(response)}).")
-            return {"operation":name,"diff":raw.decode("utf-8",errors="replace"),"truncated":False}
+                raise RuntimeError(
+                    f"GitHub gagal mengambil diff PR (HTTP {response.status}; "
+                    f"request_id={_github_request_id(response)})."
+                )
+            try:
+                full_text = raw.decode("utf-8", errors="strict")
+            except UnicodeDecodeError as exc:
+                raise RuntimeError(
+                    f"Diff PR bukan UTF-8 valid (byte_offset={exc.start}; "
+                    f"request_id={_github_request_id(response)})."
+                ) from exc
+            metadata = {"source_bytes": len(raw), "source_complete": True}
+            _text_cache_set(text_cache_key, full_text, metadata)
+            return _text_response_segment(
+                name, full_text, metadata, args.get("offset", 0), args.get("max_chars", 25000)
+            )
         if name == "github_download_workflow_artifact":
             if response.status != 200:
                 raise RuntimeError(f"GitHub gagal mengunduh artifact (HTTP {response.status}; request_id={_github_request_id(response)}).")
@@ -599,31 +767,62 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             raise RuntimeError(f"GitHub {name} gagal: HTTP {response.status}; request_id={_github_request_id(response)}"+(f"; {detail}" if detail else ""))
         if not raw:
             return {"success":True,"operation":name,"http_status":response.status}
-        if name=="github_get_workflow_job_logs":
+        if name == "github_get_workflow_job_logs":
             try:
                 with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-                    chunks=[]
-                    remaining_uncompressed = 8 * 1024 * 1024
-                    for item in archive.infolist()[:30]:
-                        if item.is_dir() or item.file_size <= 0 or item.file_size > 2*1024*1024 or remaining_uncompressed <= 0:
-                            continue
-                        chunk = archive.read(item, pwd=None)[:remaining_uncompressed]
-                        remaining_uncompressed -= len(chunk)
-                        chunks.append(chunk.decode("utf-8",errors="replace"))
-                    joined="\n".join(chunks)
-                    return {"logs":joined[-25000:],"truncated":len(joined)>25000 or remaining_uncompressed <= 0}
-            except (zipfile.BadZipFile, OSError):
-                return {"logs":raw.decode("utf-8",errors="replace")[-25000:]}
+                    entries = [item for item in archive.infolist() if not item.is_dir()]
+                    if len(entries) > 100:
+                        raise RuntimeError("Arsip log memiliki lebih dari 100 file; ekstraksi dibatalkan agar tidak diam-diam parsial.")
+                    total_uncompressed = sum(max(0, int(item.file_size or 0)) for item in entries)
+                    if total_uncompressed > 32 * 1024 * 1024:
+                        raise RuntimeError("Log terkompresi melebihi batas ekstraksi aman 32 MiB.")
+                    chunks = []
+                    for item in entries:
+                        if item.file_size > 8 * 1024 * 1024:
+                            raise RuntimeError("Satu file log melebihi batas ekstraksi aman 8 MiB.")
+                        with archive.open(item, "r") as source:
+                            chunk = source.read(8 * 1024 * 1024 + 1)
+                        if len(chunk) > 8 * 1024 * 1024:
+                            raise RuntimeError("Satu file log melewati batas ekstraksi aman.")
+                        chunks.append(
+                            f"===== {item.filename[:300]} =====\\n"
+                            + chunk.decode("utf-8", errors="replace")
+                        )
+                    joined = "\\n".join(chunks)
+            except zipfile.BadZipFile as exc:
+                raise RuntimeError("GitHub mengembalikan arsip log yang bukan ZIP valid.") from exc
+            metadata = {"archive_bytes": len(raw), "log_files": len(entries), "source_complete": True}
+            _text_cache_set(text_cache_key, joined, metadata)
+            return _text_response_segment(
+                name, joined, metadata, args.get("offset", 0), args.get("max_chars", 25000)
+            )
         data=_parse_github_json(raw,response,name)
         if name=="github_get_repository_tree":
             if not isinstance(data,dict) or not isinstance(data.get("tree"),list):
                 raise RuntimeError("GitHub tree response tidak sesuai schema.")
-            return {"sha":data.get("sha"),"truncated":data.get("truncated",False),
-                    "entries":[{"path":x.get("path"),"type":x.get("type"),"size":x.get("size"),"sha":x.get("sha")} for x in data["tree"][:500] if isinstance(x,dict)]}
+            return {"sha": data.get("sha"),
+                    "truncated": bool(data.get("truncated", False) or len(data["tree"]) > 500),
+                    "total_entries": len(data["tree"]),
+                    "returned_entries": min(len(data["tree"]), 500),
+                    "entries": [{"path": x.get("path"), "type": x.get("type"), "size": x.get("size"), "sha": x.get("sha")}
+                                for x in data["tree"][:500] if isinstance(x, dict)]}
         if name=="github_list_directory":
             if not isinstance(data,list):
                 raise RuntimeError("Path bukan direktori; gunakan github_read_file untuk file.")
             return {"entries":[{"name":x.get("name"),"path":x.get("path"),"type":x.get("type"),"size":x.get("size"),"sha":x.get("sha")} for x in data[:200] if isinstance(x,dict)]}
+        if name == "github_list_workflow_runs" and isinstance(data, dict):
+            runs = data.get("workflow_runs")
+            if isinstance(runs, list):
+                total = data.get("total_count")
+                page_number = args.get("page", 1)
+                per_page = args.get("per_page", 30)
+                return {
+                    "operation": name, "total_count": total, "returned_count": len(runs),
+                    "workflow_runs": runs, "page": page_number, "per_page": per_page,
+                    "has_more": isinstance(total, int) and total > ((page_number - 1) * per_page + len(runs)),
+                    "count_mismatch": isinstance(total, int) and total > 0 and len(runs) == 0,
+                    "filters": {key: args.get(key) for key in ("branch", "event", "status") if key in args},
+                }
         if isinstance(data,(dict,list)):
             return {"operation":name,"data":data}
         return {"operation":name,"data":str(data)[:25000]}

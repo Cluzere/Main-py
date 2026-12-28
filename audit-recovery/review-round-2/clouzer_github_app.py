@@ -341,15 +341,25 @@ def _github_request_id(response: Any) -> str:
 
 
 def _parse_github_json(raw: bytes, response: Any, operation: str) -> Any:
-    content_type = str((getattr(response, "headers", {}) or {}).get("Content-Type", "unknown"))[:100]
+    headers = getattr(response, "headers", {}) or {}
+    content_type = str(headers.get("Content-Type", "unknown"))[:100]
     try:
-        return json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
+        # GitHub/proxies occasionally prepend a UTF-8 BOM to otherwise valid JSON.
+        # utf-8-sig removes only that marker; it does not hide malformed/truncated JSON.
+        decoded = raw.decode("utf-8-sig", errors="strict")
+        return json.loads(decoded)
+    except UnicodeDecodeError as exc:
         raise RuntimeError(
-            f"GitHub mengirim respons non-JSON untuk {operation} "
-            f"(HTTP {getattr(response, 'status', 'unknown')}; "
-            f"content-type={content_type}; request_id={_github_request_id(response)}; "
-            f"bytes={len(raw)})."
+            f"GitHub mengirim body dengan encoding bukan UTF-8 untuk {operation} "
+            f"(HTTP {getattr(response, 'status', 'unknown')}; content-type={content_type}; "
+            f"request_id={_github_request_id(response)}; bytes={len(raw)}; byte_offset={exc.start})."
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"GitHub mengirim JSON tidak valid atau tidak lengkap untuk {operation} "
+            f"(HTTP {getattr(response, 'status', 'unknown')}; content-type={content_type}; "
+            f"request_id={_github_request_id(response)}; bytes={len(raw)}; "
+            f"line={exc.lineno}; column={exc.colno}; char_offset={exc.pos}; reason={exc.msg[:100]})."
         ) from exc
 
 
