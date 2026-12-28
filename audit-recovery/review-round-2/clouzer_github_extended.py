@@ -624,16 +624,18 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                         advertised_size = int(response.headers.get("Content-Length") or 0)
                     except (TypeError, ValueError):
                         advertised_size = 0
+                    content_encoding = str(response.headers.get("Content-Encoding") or "identity").strip().lower()
+                    if content_encoding not in {"", "identity"}:
+                        # aiohttp yields decompressed bytes, while Content-Length describes
+                        # the compressed wire body. Do not under-budget a valid decoded response.
+                        advertised_size = 0
                     effective_limit = min(hard_limit, max(limit, advertised_size or hard_limit))
                     if advertised_size > hard_limit:
                         raise RuntimeError(
                             "Respons GitHub lebih besar dari batas aman 4 MiB; gunakan endpoint "
                             "lebih spesifik atau paginasi agar hasil tidak terpotong."
                         )
-                if name == "github_fetch":
-                    raw = await _read_complete_response_body(response, effective_limit, name)
-                else:
-                    raw = await _read_complete_response_body(response, effective_limit, name)
+                raw = await _read_complete_response_body(response, effective_limit, name)
                 if len(raw) > effective_limit:
                     raise RuntimeError(
                         f"Konten GitHub melebihi batas aman {effective_limit:,} byte; "
@@ -722,21 +724,32 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         base=_repo_base(args["repository"])
         deadline=asyncio.get_running_loop().time()+timeout_seconds
         last={}
-        while asyncio.get_running_loop().time()<deadline:
-            async with session.get(base+"/actions/runs/"+_safe_segment(args["run_id"],"run_id"),
-                                   headers=headers,timeout=aiohttp.ClientTimeout(total=25),
-                                   allow_redirects=False) as response:
-                raw=await _read_complete_response_body(response, MAX_RESPONSE_BYTES, name)
-                if response.status!=200:
-                    raise RuntimeError(f"GitHub gagal membaca workflow run (HTTP {response.status}; request_id={_github_request_id(response)}).")
-                last=_parse_github_json(raw,response,name)
-            if not isinstance(last,dict):
+        while asyncio.get_running_loop().time() < deadline:
+            remaining = max(0.0, deadline - asyncio.get_running_loop().time())
+            if remaining <= 0:
+                break
+            async with session.get(
+                base + "/actions/runs/" + _safe_segment(args["run_id"], "run_id"),
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=min(25.0, remaining)),
+                allow_redirects=False,
+            ) as response:
+                raw = await _read_complete_response_body(response, MAX_RESPONSE_BYTES, name)
+                if response.status != 200:
+                    raise RuntimeError(
+                        f"GitHub gagal membaca workflow run (HTTP {response.status}; request_id={_github_request_id(response)})."
+                    )
+                last = _parse_github_json(raw, response, name)
+            if not isinstance(last, dict):
                 raise RuntimeError("GitHub workflow run response tidak sesuai schema.")
-            if last.get("status")=="completed":
-                return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
-                        "html_url":last.get("html_url"),"workflow_name":last.get("name"),"head_branch":last.get("head_branch"),
-                        "head_sha":last.get("head_sha"),"completed":True}
-            await asyncio.sleep(8)
+            if last.get("status") == "completed":
+                return {
+                    "run_id": last.get("id"), "status": last.get("status"),
+                    "conclusion": last.get("conclusion"), "html_url": last.get("html_url"),
+                    "workflow_name": last.get("name"), "head_branch": last.get("head_branch"),
+                    "head_sha": last.get("head_sha"), "completed": True,
+                }
+            await asyncio.sleep(min(8.0, max(0.0, deadline - asyncio.get_running_loop().time())))
         return {"run_id":last.get("id"),"status":last.get("status"),"conclusion":last.get("conclusion"),
                 "html_url":last.get("html_url"),"completed":False,"timed_out":True}
     base=API if name in {"github_get_rate_limit","github_get_profile","github_list_user_orgs","github_fetch","github_download_user_content","github_search_code","github_search_branches","github_search_commits","github_search_issues","github_search_pull_requests","github_search_repositories"} else _repo_base(args.get("repository"))
