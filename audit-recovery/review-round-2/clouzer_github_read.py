@@ -156,7 +156,7 @@ async def read_complete_github_file(
                     "file tidak boleh ditandai complete."
                 )
             git_blob_header = b"blob " + str(len(final_bytes)).encode("ascii") + b"\0"
-            computed_blob_sha = hashlib.sha1(git_blob_header + final_bytes).hexdigest()
+            computed_blob_sha = hashlib.sha1(git_blob_header + final_bytes, usedforsecurity=False).hexdigest()
             if computed_blob_sha.casefold() != str(expected_sha).casefold():
                 raise RuntimeError(
                     "Git blob SHA-1 hasil perhitungan ulang tidak cocok dengan SHA GitHub; "
@@ -307,23 +307,23 @@ async def run_github_integrity_self_tests() -> dict[str, Any]:
 
     valid = "café-integrity"
     valid_raw = valid.encode("utf-8")
-    valid_sha = hashlib.sha1(b"blob " + str(len(valid_raw)).encode("ascii") + b"\0" + valid_raw).hexdigest()
+    valid_sha = hashlib.sha1(b"blob " + str(len(valid_raw)).encode("ascii") + b"\0" + valid_raw, usedforsecurity=False).hexdigest()
     await run_case("valid_utf8_blob", [response(valid, 0, len(valid), valid_sha, len(valid_raw), True, None)], False)
 
     canonical = "original-data"
     altered = "tampered-data"
     canonical_raw = canonical.encode("utf-8")
-    canonical_sha = hashlib.sha1(b"blob " + str(len(canonical_raw)).encode("ascii") + b"\0" + canonical_raw).hexdigest()
+    canonical_sha = hashlib.sha1(b"blob " + str(len(canonical_raw)).encode("ascii") + b"\0" + canonical_raw, usedforsecurity=False).hexdigest()
     await run_case("same_length_content_tamper", [response(altered, 0, len(canonical), canonical_sha, len(canonical_raw), True, None)], True)
 
     unicode_text = "café"
     unicode_raw = unicode_text.encode("utf-8")
-    unicode_sha = hashlib.sha1(b"blob " + str(len(unicode_raw)).encode("ascii") + b"\0" + unicode_raw).hexdigest()
+    unicode_sha = hashlib.sha1(b"blob " + str(len(unicode_raw)).encode("ascii") + b"\0" + unicode_raw, usedforsecurity=False).hexdigest()
     await run_case("utf8_byte_length_mismatch", [response(unicode_text, 0, len(unicode_text), unicode_sha, len(unicode_raw) - 1, True, None)], True)
 
     multi = "A" * 1001
     multi_raw = multi.encode("utf-8")
-    multi_sha = hashlib.sha1(b"blob " + str(len(multi_raw)).encode("ascii") + b"\0" + multi_raw).hexdigest()
+    multi_sha = hashlib.sha1(b"blob " + str(len(multi_raw)).encode("ascii") + b"\0" + multi_raw, usedforsecurity=False).hexdigest()
     await run_case("sha_changed_between_chunks", [
         response(multi[:1000], 0, len(multi), multi_sha, len(multi_raw), False, 1000),
         response(multi[1000:], 1000, len(multi), "f" * 40, len(multi_raw), True, None),
@@ -331,12 +331,12 @@ async def run_github_integrity_self_tests() -> dict[str, Any]:
 
     gap = "abcdef"
     gap_raw = gap.encode("utf-8")
-    gap_sha = hashlib.sha1(b"blob " + str(len(gap_raw)).encode("ascii") + b"\0" + gap_raw).hexdigest()
+    gap_sha = hashlib.sha1(b"blob " + str(len(gap_raw)).encode("ascii") + b"\0" + gap_raw, usedforsecurity=False).hexdigest()
     await run_case("skipped_chunk_offset", [response("abc", 0, len(gap), gap_sha, len(gap_raw), False, 4)], True)
 
     premature = "abcdef"
     premature_raw = premature.encode("utf-8")
-    premature_sha = hashlib.sha1(b"blob " + str(len(premature_raw)).encode("ascii") + b"\0" + premature_raw).hexdigest()
+    premature_sha = hashlib.sha1(b"blob " + str(len(premature_raw)).encode("ascii") + b"\0" + premature_raw, usedforsecurity=False).hexdigest()
     await run_case("premature_eof", [response("abc", 0, len(premature), premature_sha, len(premature_raw), True, None)], True)
 
     await run_case("missing_next_offset", [response("abc", 0, 6, "a" * 40, 6, False, None)], True)
