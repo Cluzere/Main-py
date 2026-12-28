@@ -905,9 +905,13 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             if not isinstance(blob_data, dict) or blob_data.get("encoding") != "base64":
                 raise RuntimeError("GitHub Blob API tidak mengembalikan base64 blob yang utuh.")
             try:
-                verified_bytes = base64.b64decode(
-                    str(blob_data.get("content") or "").replace("\\n", ""), validate=True
+                encoded_blob = str(blob_data.get("content") or "")
+                # GitHub may pretty-print base64 with embedded ASCII line breaks.
+                # Strip transport whitespace only; keep strict validation for all other bytes.
+                encoded_blob = encoded_blob.replace("\\n", "").translate(
+                    str.maketrans("", "", " \t\r\n")
                 )
+                verified_bytes = base64.b64decode(encoded_blob, validate=True)
                 verified_text = verified_bytes.decode("utf-8", errors="strict")
             except Exception as exc:
                 raise RuntimeError("Blob kanonis bukan base64/UTF-8 valid; verifikasi dihentikan.") from exc
