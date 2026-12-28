@@ -497,7 +497,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         import base64
         raw_content = "GitHub Base64 café payload".encode("utf-8")
         encoded = base64.b64encode(raw_content).decode("ascii")
-        wrapped = encoded[:5] + " \\t\\r\\n" + encoded[5:]
+        wrapped = encoded[:5] + " " + chr(9) + chr(13) + chr(10) + encoded[5:]
         payload = {
             "type": "file", "encoding": "base64", "content": wrapped,
             "sha": git_blob_sha(raw_content),
