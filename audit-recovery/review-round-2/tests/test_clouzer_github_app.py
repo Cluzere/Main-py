@@ -8,6 +8,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clouzer_github_app as app
 
 
+def git_blob_sha(raw: bytes) -> str:
+    import hashlib
+    return hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw, usedforsecurity=False).hexdigest()
+
+
 class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -142,7 +147,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             "type": "file",
             "encoding": "base64",
             "content": base64.b64encode(b"a" * 1500).decode("ascii"),
-            "sha": "a" * 40,
+            "sha": git_blob_sha(b"a" * 1500),
         }
 
         class FakeResponse:
@@ -183,7 +188,7 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         payload = {
             "type":"file","encoding":"base64",
             "content":base64.b64encode(b"a"*3000).decode("ascii"),
-            "sha":"c"*40,
+            "sha":git_blob_sha(b"a"*3000),
         }
         class FakeResponse:
             status=200
