@@ -173,6 +173,8 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final["content"], text_source)
         self.assertEqual(final["chunks_read"], 5)
         self.assertEqual(final["sha"], expected_sha)
+        self.assertEqual(final["offset"], 0)
+        self.assertEqual(final["size_bytes"], len(source))
         self.assertTrue(final["complete"])
         self.assertFalse(final["truncated"])
         self.assertIsNone(final["next_offset"])
