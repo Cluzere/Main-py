@@ -7,7 +7,7 @@ SOURCE_PATH = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
 SOURCE = SOURCE_PATH.read_text(encoding="utf-8")
 
 
-class ConciseOutputPolicyTests(unittest.TestCase):
+class AuditOnlyOutputPolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         tree = ast.parse(SOURCE)
@@ -22,7 +22,7 @@ class ConciseOutputPolicyTests(unittest.TestCase):
         module = ast.Module(body=[method], type_ignores=[])
         namespace = {
             "BASE_SYSTEM_PROMPT": "BASE SAFETY AND STYLE PROMPT",
-            "CONCISE_OUTPUT_POLICY": "STRICT CONCISE OUTPUT CONTRACT",
+            "AUDIT_OUTPUT_POLICY": "AUDIT-ONLY OUTPUT CONTRACT",
         }
         exec(compile(ast.fix_missing_locations(module), str(SOURCE_PATH), "exec"), namespace)
         cls.converter = namespace["to_responses_input"]
@@ -37,7 +37,7 @@ class ConciseOutputPolicyTests(unittest.TestCase):
         )
         self.assertIn("BASE SAFETY AND STYLE PROMPT", instructions)
         self.assertIn("GITHUB CONNECTION CONTEXT", instructions)
-        self.assertIn("STRICT CONCISE OUTPUT CONTRACT", instructions)
+        self.assertIn("AUDIT-ONLY OUTPUT CONTRACT", instructions)
         self.assertEqual(input_items[0]["content"][0]["text"], "Check the repo")
 
     def test_duplicate_system_messages_are_not_repeated(self):
@@ -48,6 +48,12 @@ class ConciseOutputPolicyTests(unittest.TestCase):
             ],
         )
         self.assertEqual(instructions.count("BASE SAFETY AND STYLE PROMPT"), 1)
+
+    def test_short_output_rules_are_scoped_to_audits_only(self):
+        self.assertIn("Untuk tugas non-audit, jangan menerapkan batas audit di atas.", SOURCE)
+        self.assertIn("Chat normal dan /fast mengikuti konteks percakapan", SOURCE)
+        self.assertNotIn("Jawaban default harus pendek:", SOURCE)
+        self.assertNotIn("Pertanyaan sederhana: jawab langsung dalam 1–3 kalimat", SOURCE)
 
     def test_dedicated_dm_link_control_is_registered(self):
         self.assertIn('custom_id="ai_dm_link"', SOURCE)
