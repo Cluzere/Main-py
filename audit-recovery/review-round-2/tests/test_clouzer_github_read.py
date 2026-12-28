@@ -531,6 +531,7 @@ class GitHubContinuationFaultInjectionGateTests(unittest.TestCase):
         self.assertGreater(normal_chat_start, ordinary_turn_state)
         self.assertIn("github_user_request_text,", source[normal_chat:normal_chat_end])
         self.assertIn("fault_injection_gate env_enabled=%s marker_present=%s armed=%s", source[normal_chat:normal_chat_end])
+        self.assertIn('logging.warning(\n                        "[GITHUB-READ-ORCHESTRATION] fault_injection_gate', source[normal_chat:normal_chat_end])
         helper = Path(__file__).resolve().parents[1] / "clouzer_github_continuation.py"
         helper_source = helper.read_text(encoding="utf-8")
         self.assertIn("simulated first-attempt interruption", helper_source)
