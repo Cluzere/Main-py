@@ -32,6 +32,15 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn("github_read_completed_paths | github_read_not_found_paths | github_read_deferred_paths", self.source)
         self.assertIn("Batas konteks per giliran tercapai", self.source)
 
+
+    def test_deferred_path_state_is_initialized_before_optional_github_orchestration(self):
+        guard = self.source.index("                if github_calls:")
+        initialized = self.source.rfind("                github_read_deferred_paths = set()", 0, guard)
+        self.assertGreaterEqual(
+            initialized, 0,
+            "Deferred GitHub path state must exist even when a normal chat has no GitHub calls",
+        )
+
     def test_resume_retries_only_read_only_github_tools(self):
         self.assertIn('allowed_read_names = {', self.source)
         self.assertIn('"github_read_file", "github_read_file_segment"', self.source)
