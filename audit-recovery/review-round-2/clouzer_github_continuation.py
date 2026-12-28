@@ -1,0 +1,36 @@
+"""Bounded retry helper for GitHub model continuations.
+
+Only the model continuation is retried. Callers must keep tool execution outside
+this helper and close over the already accumulated tool history.
+"""
+import asyncio
+
+
+async def run_github_continuation_with_retry(
+    operation,
+    *,
+    on_retry=None,
+    sleep=asyncio.sleep,
+    retry_delay=0.8,
+    max_attempts=2,
+):
+    """Run a continuation with bounded retries, preserving caller-owned state."""
+    if not callable(operation):
+        raise TypeError("operation must be callable")
+    if not isinstance(max_attempts, int) or max_attempts < 1:
+        raise ValueError("max_attempts must be a positive integer")
+    if retry_delay < 0:
+        raise ValueError("retry_delay must be non-negative")
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return await operation()
+        except Exception as exc:
+            if attempt >= max_attempts:
+                raise
+            if on_retry is not None:
+                await on_retry(exc, attempt)
+            if retry_delay:
+                await sleep(retry_delay)
+
+    raise RuntimeError("unreachable continuation retry state")
