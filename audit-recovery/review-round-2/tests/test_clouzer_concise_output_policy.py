@@ -29,7 +29,6 @@ class ConciseOutputPolicyTests(unittest.TestCase):
 
     def test_later_system_messages_do_not_replace_base_prompt(self):
         instructions, input_items = self.converter(
-            object(),
             [
                 {"role": "system", "content": "BASE SAFETY AND STYLE PROMPT"},
                 {"role": "user", "content": "Check the repo"},
