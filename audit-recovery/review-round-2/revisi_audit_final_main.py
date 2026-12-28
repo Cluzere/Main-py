@@ -69,7 +69,7 @@ from clouzer_file_creation import (
     embed_pptx_visuals,
 )
 from clouzer_box_oauth import start_box_oauth_server, box_api_request
-from clouzer_clipboard import create_clipboard_payload, clipboard_public_url
+from clouzer_clipboard import create_clipboard_payload_async, clipboard_public_url
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools, request_github_approval
 from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call, is_plugin_enabled
@@ -2381,7 +2381,7 @@ class AIResumeView(discord.ui.View):
                 ).strip()
                 if clipboard_source:
                     try:
-                        clipboard_token = create_clipboard_payload(clipboard_source)
+                        clipboard_token = await create_clipboard_payload_async(clipboard_source)
                         response_view.set_clipboard_url(clipboard_public_url(clipboard_token))
                     except (ValueError, RuntimeError):
                         logging.warning("[RESUME] clipboard link unavailable for resumed answer", exc_info=True)
@@ -3093,7 +3093,7 @@ class AIResponseView(discord.ui.View):
                             regenerated_view = AIResponseView(self.bot_instance)
                             if combined:
                                 try:
-                                    clipboard_token = create_clipboard_payload(
+                                    clipboard_token = await create_clipboard_payload_async(
                                         scrub_secrets(scrub_base64_text(combined)).strip()
                                     )
                                     regenerated_view.set_clipboard_url(clipboard_public_url(clipboard_token))
@@ -3136,7 +3136,7 @@ class AIResponseView(discord.ui.View):
             regenerated_text = f"**Hasil Regenerate:**\n\n{(new_reply or 'Tidak ada respons.')}"
             regenerated_view = AIResponseView(self.bot_instance)
             try:
-                clipboard_token = create_clipboard_payload(
+                clipboard_token = await create_clipboard_payload_async(
                     scrub_secrets(scrub_base64_text(regenerated_text)).strip()
                 )
                 regenerated_view.set_clipboard_url(clipboard_public_url(clipboard_token))
@@ -8661,7 +8661,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 clipboard_source = scrub_secrets(scrub_base64_text(reply_text or "")).strip()
                 if clipboard_source:
                     try:
-                        clipboard_token = create_clipboard_payload(clipboard_source)
+                        clipboard_token = await create_clipboard_payload_async(clipboard_source)
                         ui_view.set_clipboard_url(clipboard_public_url(clipboard_token))
                     except (ValueError, RuntimeError):
                         logging.warning("Clipboard link tidak dibuat untuk jawaban ini.", exc_info=True)
