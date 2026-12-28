@@ -709,5 +709,39 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["repositories"][0]["full_name"], "owner/repo")
 
 
+    async def test_combined_integrity_audit_runs_self_tests_and_canonical_blob_verification(self):
+        import base64
+        import hashlib
+        content = "café-integrity-check".encode("utf-8")
+        canonical_sha = hashlib.sha1(
+            b"blob " + str(len(content)).encode("ascii") + b"\\0" + content
+        ).hexdigest()
+        session = FakeSession(FakeResponse(payload={
+            "type": "file", "encoding": "base64",
+            "content": base64.b64encode(content).decode("ascii"),
+            "sha": canonical_sha, "size": len(content),
+        }))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_audit_file_integrity",
+                {"repository": "owner/repo", "path": "src/check.py", "ref": "audit"}, session,
+            )
+        self.assertTrue(result["canonical_verification"]["sha_match"])
+        self.assertEqual(result["canonical_verification"]["computed_blob_sha"], canonical_sha)
+        self.assertEqual(result["canonical_verification"]["byte_length"], len(content))
+        self.assertEqual(result["self_tests_executed"], 8)
+        self.assertEqual(result["self_tests_failed"], 0)
+        self.assertTrue(result["all_passed"])
+        self.assertEqual(result["mutations"], 0)
+        self.assertEqual(len(session.calls), 1)
+
+    def test_combined_integrity_audit_is_exposed_as_read_only_tool(self):
+        tools = {tool["name"]: tool for tool in ext.extended_github_tools()}
+        self.assertIn("github_audit_file_integrity", tools)
+        self.assertEqual(ext.github_tool_permission("github_audit_file_integrity"), "read")
+        self.assertIn("WAJIB gunakan tool ini", tools["github_audit_file_integrity"]["description"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
