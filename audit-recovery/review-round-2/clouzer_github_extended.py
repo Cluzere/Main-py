@@ -914,7 +914,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             blob_response_sha = str(blob_data.get("sha") or expected_sha)
             if blob_response_sha.casefold() != expected_sha.casefold():
                 raise RuntimeError("SHA pada respons Git Blob API berbeda dari Contents API.")
-            git_header = b"blob " + str(len(verified_bytes)).encode("ascii") + b"\\0"
+            git_header = b"blob " + str(len(verified_bytes)).encode("ascii") + b"\0"
             actual_sha = hashlib.sha1(git_header + verified_bytes).hexdigest()
             if actual_sha.casefold() != expected_sha.casefold():
                 raise RuntimeError("Git blob SHA-1 hasil hitung independen tidak cocok dengan SHA kanonis.")
