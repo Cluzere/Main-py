@@ -7,6 +7,7 @@ Discord dispatcher can require one-shot user approval.
 from __future__ import annotations
 
 import json
+import base64
 import re
 import io
 import zipfile
@@ -20,7 +21,7 @@ from urllib.parse import quote, urlencode, urlsplit, urljoin
 import aiohttp
 
 from clouzer_github_app import (
-    API, MAX_RESPONSE_BYTES, _headers, _github_request_id, _parse_github_json,
+    API, MAX_RESPONSE_BYTES, MAX_FILE_BYTES, _headers, _github_request_id, _parse_github_json,
     _installation_token_with_permissions,
 )
 
@@ -85,6 +86,7 @@ OPS: dict[str, tuple] = {
     # issue collaboration, profile lookup and richer Actions diagnostics.
     "github_fetch_blob": ({"contents":"read"}, "GET", "/git/blobs/{sha}", ("repository","sha"), (), ()),
     "github_verify_file_integrity": ({"contents":"read"}, "GET", "/contents/{path}", ("repository","path"), ("ref",), ()),
+    "github_audit_file_integrity": ({"contents":"read"}, "GET", "/contents/{path}", ("repository","path"), ("ref",), ()),
     "github_run_integrity_self_tests": ({}, "GET", "/rate_limit", (), (), ()),
     "github_create_blob": ({"contents":"write"}, "POST", "/git/blobs", ("repository","content"), ("encoding",), ("content","encoding")),
     "github_create_tree": ({"contents":"write"}, "POST", "/git/trees", ("repository","tree"), ("base_tree",), ("tree","base_tree")),
@@ -291,6 +293,8 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
         )
     elif name == "github_verify_file_integrity":
         description = "Ambil blob langsung dari GitHub Contents/Git Blob API tanpa memakai cache chunk, lalu hitung ulang UTF-8 byte length dan Git blob SHA-1 secara independen."
+    elif name == "github_audit_file_integrity":
+        description = "WAJIB gunakan tool ini untuk audit integritas file setelah pembacaan chunk. Satu pemanggilan menjalankan self-test adversarial reader produksi dan mengambil blob kanonis langsung dari GitHub tanpa cache chunk, lalu menghitung ulang UTF-8 byte length serta Git blob SHA-1. Read-only; tidak mengubah repository."
     elif name == "github_run_integrity_self_tests":
         description = "Jalankan self-test adversarial lokal pada reader GitHub produksi: tamper konten, byte UTF-8, SHA antar-chunk, chunk terlewat, EOF prematur, next_offset hilang, dan offset tidak maju. Tidak mengubah repository."
     elif name == "github_search_branches":
@@ -386,6 +390,30 @@ async def _fetch_directory_entries_with_retry(
 
 
 async def execute_extended_github_tool(discord_user_id: int, name: str, args: dict[str,Any], session: aiohttp.ClientSession) -> dict[str,Any]:
+    if name == "github_audit_file_integrity":
+        if not isinstance(args, dict) or set(args) - {"repository", "path", "ref"}:
+            raise ValueError("Argumen audit integritas GitHub tidak valid.")
+        if not isinstance(args.get("repository"), str) or not args["repository"].strip():
+            raise ValueError("Repository wajib diisi untuk audit integritas GitHub.")
+        if not isinstance(args.get("path"), str) or not args["path"].strip():
+            raise ValueError("Path wajib diisi untuk audit integritas GitHub.")
+        from clouzer_github_read import run_github_integrity_self_tests
+        self_tests = await run_github_integrity_self_tests()
+        canonical = await execute_extended_github_tool(
+            discord_user_id, "github_verify_file_integrity", dict(args), session
+        )
+        all_passed = bool(self_tests.get("all_passed") is True and canonical.get("sha_match") is True
+                          and canonical.get("complete") is True and canonical.get("utf8_valid") is True)
+        return {
+            "repository": args["repository"], "path": args["path"],
+            "canonical_verification": canonical,
+            "reader_self_tests": self_tests,
+            "self_tests_executed": self_tests.get("executed", 0),
+            "self_tests_passed": self_tests.get("passed", 0),
+            "self_tests_failed": self_tests.get("failed", 0),
+            "all_passed": all_passed,
+            "mutations": 0,
+        }
     if name == "github_run_integrity_self_tests":
         from clouzer_github_read import run_github_integrity_self_tests
         return await run_github_integrity_self_tests()
@@ -601,9 +629,9 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                     decoded = raw.decode("utf-8")
                     return {"url":str(response.url),"content_type":content_type,"content":decoded,"encoding":"utf-8"}
                 except UnicodeDecodeError:
-                    import base64
+                    import base64 as _base64
                     return {"url":str(response.url),"content_type":content_type,
-                            "content":base64.b64encode(raw).decode("ascii"),"encoding":"base64"}
+                            "content":_base64.b64encode(raw).decode("ascii"),"encoding":"base64"}
         raise RuntimeError("Unduhan attachment GitHub tidak selesai.")
     if name in {"github_list_pull_request_review_threads","github_resolve_review_thread",
                 "github_unresolve_review_thread","github_enable_auto_merge"}:
@@ -886,7 +914,7 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
             blob_response_sha = str(blob_data.get("sha") or expected_sha)
             if blob_response_sha.casefold() != expected_sha.casefold():
                 raise RuntimeError("SHA pada respons Git Blob API berbeda dari Contents API.")
-            git_header = b"blob " + str(len(verified_bytes)).encode("ascii") + b"\\0"
+            git_header = b"blob " + str(len(verified_bytes)).encode("ascii") + b"\0"
             actual_sha = hashlib.sha1(git_header + verified_bytes).hexdigest()
             if actual_sha.casefold() != expected_sha.casefold():
                 raise RuntimeError("Git blob SHA-1 hasil hitung independen tidak cocok dengan SHA kanonis.")
