@@ -1,5 +1,6 @@
 import sys
 import unittest
+import hashlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -14,6 +15,11 @@ from clouzer_github_read import (
 
 
 class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def git_blob_sha(text):
+        raw = text.encode("utf-8")
+        return hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\\0" + raw).hexdigest()
+
     async def test_reads_all_chunks_sequentially_and_verifies_eof(self):
         source = "abcdefghij"
         calls = []
@@ -28,7 +34,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
                 "offset": offset,
                 "next_offset": end if end < len(source) else None,
                 "total_chars": len(source),
-                "sha": "stable-sha",
+                "sha": self.git_blob_sha(source), "size_bytes": len(source.encode("utf-8")),
                 "complete": end >= len(source),
                 "truncated": end < len(source),
             }
@@ -111,7 +117,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
             calls.append(dict(args))
             return {
                 "content": "abc", "offset": 0, "next_offset": None,
-                "total_chars": 3, "sha": "stable-sha",
+                "total_chars": 3, "sha": self.git_blob_sha("abc"), "size_bytes": 3,
                 "complete": True, "truncated": False,
             }
 
@@ -125,10 +131,52 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_non_advancing_offset(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "abc", "offset": 0, "next_offset": 0,
-                    "total_chars": 5, "sha": "sha", "complete": False, "truncated": True}
+                    "total_chars": 5, "sha": "a" * 40, "size_bytes": 5, "complete": False, "truncated": True}
         with self.assertRaisesRegex(RuntimeError, "tidak maju"):
             await read_complete_github_file(
                 execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
+            )
+
+    async def test_rejects_content_that_matches_metadata_but_not_canonical_git_blob(self):
+        canonical = "complete-original-content"
+        altered = "complete-altered-content"
+        canonical_sha = self.git_blob_sha(canonical)
+
+        async def execute(user_id, tool_name, args, session):
+            return {
+                "content": altered,
+                "offset": 0,
+                "next_offset": None,
+                "total_chars": len(canonical),
+                "sha": canonical_sha,
+                "size_bytes": len(canonical.encode("utf-8")),
+                "complete": True,
+                "truncated": False,
+            }
+
+        with self.assertRaisesRegex(RuntimeError, "Git blob SHA-1"):
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "tampered.md"}, object()
+            )
+
+    async def test_rejects_byte_size_mismatch_even_when_character_count_matches(self):
+        source = "café"
+
+        async def execute(user_id, tool_name, args, session):
+            return {
+                "content": source,
+                "offset": 0,
+                "next_offset": None,
+                "total_chars": len(source),
+                "sha": self.git_blob_sha(source),
+                "size_bytes": len(source.encode("utf-8")) + 1,
+                "complete": True,
+                "truncated": False,
+            }
+
+        with self.assertRaisesRegex(RuntimeError, "Ukuran byte"):
+            await read_complete_github_file(
+                execute, 42, {"repository": "owner/repo", "path": "unicode.md"}, object()
             )
 
     async def test_rejects_blob_change_between_chunks(self):
@@ -136,7 +184,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
             offset = args["offset"]
             return {"content": "abc" if offset == 0 else "de",
                     "offset": offset, "next_offset": 3 if offset == 0 else None,
-                    "total_chars": 5, "sha": "sha-a" if offset == 0 else "sha-b",
+                    "total_chars": 5, "sha": "a" * 40 if offset == 0 else "b" * 40, "size_bytes": 5,
                     "complete": offset != 0, "truncated": offset == 0}
         with self.assertRaisesRegex(RuntimeError, "berubah"):
             await read_complete_github_file(
@@ -156,7 +204,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_inconsistent_truncated_flag(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "abc", "offset": 0, "next_offset": None,
-                    "total_chars": 3, "sha": "sha", "complete": True, "truncated": True}
+                    "total_chars": 3, "sha": "a" * 40, "size_bytes": 3, "complete": True, "truncated": True}
         with self.assertRaisesRegex(RuntimeError, "truncated"):
             await read_complete_github_file(
                 execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
@@ -170,7 +218,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
             return {
                 "content": source[offset:end], "offset": offset,
                 "next_offset": end if end < len(source) else None,
-                "total_chars": len(source), "sha": "verified-blob-sha",
+                "total_chars": len(source), "sha": self.git_blob_sha(source), "size_bytes": len(source.encode("utf-8")),
                 "complete": end >= len(source), "truncated": end < len(source),
             }
         result = await read_complete_github_file(
@@ -210,7 +258,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_file_over_context_budget_without_claiming_complete(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "", "offset": 0, "next_offset": None,
-                    "total_chars": 1_500_001, "sha": "sha", "complete": False, "truncated": True}
+                    "total_chars": 1_500_001, "sha": "a" * 40, "size_bytes": 1_500_001, "complete": False, "truncated": True}
         with self.assertRaisesRegex(RuntimeError, "batas analisis aman"):
             await read_complete_github_file(
                 execute, 42, {"repository": "owner/repo", "path": "large.md"}, object()
