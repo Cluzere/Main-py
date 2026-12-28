@@ -3,7 +3,7 @@
 Required environment:
   BOX_CLIENT_ID
   BOX_CLIENT_SECRET
-  BOX_REDIRECT_URI (for example https://clouzer-box.wispbyte.app/callback)
+  BOX_REDIRECT_URI (https://clouzer-auth.xsystemsdomains.xyz/callback)
 Optional:
   BOX_OAUTH_PORT (defaults to PORT, then 15497)
   BOX_TOKEN_FILE (defaults to ./box_tokens.json)
