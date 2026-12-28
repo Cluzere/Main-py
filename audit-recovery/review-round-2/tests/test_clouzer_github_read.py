@@ -467,7 +467,8 @@ class GitHubContinuationRuntimeWiringTests(unittest.TestCase):
     def test_runtime_retries_model_continuation_with_accumulated_history(self):
         runtime = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = runtime.read_text(encoding="utf-8")
-        self.assertIn("from clouzer_github_continuation import run_github_continuation_with_retry", source)
+        self.assertIn("from clouzer_github_continuation import (", source)
+        self.assertIn("run_github_continuation_with_retry,", source)
         self.assertIn("plugin_follow_text, next_calls = await run_github_continuation_with_retry(", source)
         self.assertIn("extra_input=github_history", source)
         self.assertIn("additional_tools=turn_plugin_tools", source)
