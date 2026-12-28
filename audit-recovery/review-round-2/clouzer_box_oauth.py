@@ -3,7 +3,7 @@
 Required environment:
   BOX_CLIENT_ID
   BOX_CLIENT_SECRET
-  BOX_REDIRECT_URI (for example https://clouzer-box.wispbyte.app/callback)
+  BOX_REDIRECT_URI (https://clouzer-auth.xsystemsdomains.xyz/callback)
 Optional:
   BOX_OAUTH_PORT (defaults to PORT, then 15497)
   BOX_TOKEN_FILE (defaults to ./box_tokens.json)
@@ -13,6 +13,8 @@ Never log or return OAuth tokens to the browser.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -144,6 +146,61 @@ async def _callback(request: web.Request) -> web.Response:
     )
 
 
+def _valid_broker_box_state(state: str) -> bool:
+    secret = _required_env("OAUTH_SHARED_SECRET")
+    if not secret or len(secret) < 32 or not isinstance(state, str):
+        return False
+    parts = state.split(".")
+    if len(parts) != 3:
+        return False
+    issued, nonce, supplied = parts
+    if not issued.isdigit() or not nonce or len(nonce) > 100:
+        return False
+    try:
+        age = int(time.time()) - int(issued)
+    except ValueError:
+        return False
+    if age < -60 or age > 600:
+        return False
+    message = (issued + "." + nonce).encode("ascii", errors="ignore")
+    expected = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, supplied)
+
+
+async def process_box_broker_callback(code: str, state: str) -> None:
+    """Validate website-signed Box state, exchange code, and persist tokens locally."""
+    if not code or len(code) > 4096 or not _valid_broker_box_state(state):
+        raise ValueError("Box OAuth callback state is invalid or expired.")
+    client_id = _required_env("BOX_CLIENT_ID")
+    client_secret = _required_env("BOX_CLIENT_SECRET")
+    redirect_uri = _required_env("BOX_REDIRECT_URI")
+    if not client_id or not client_secret or not redirect_uri.startswith("https://"):
+        raise RuntimeError("Box OAuth credentials or HTTPS redirect URI are not configured.")
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "redirect_uri": redirect_uri,
+    }
+    timeout = aiohttp.ClientTimeout(total=25)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(BOX_TOKEN_URL, data=form) as response:
+            payload = await response.json(content_type=None)
+            if response.status != 200 or not isinstance(payload, dict) or not payload.get("access_token"):
+                log.error("Box token exchange through HTTPS broker failed (HTTP %s).", response.status)
+                raise RuntimeError("Box authorization code exchange failed.")
+    _save_tokens(_token_path(), {
+        "access_token": payload.get("access_token"),
+        "refresh_token": payload.get("refresh_token"),
+        "token_type": payload.get("token_type"),
+        "expires_in": payload.get("expires_in"),
+        "obtained_at": int(time.time()),
+        "issued_token_type": payload.get("issued_token_type"),
+    })
+    log.info("Box OAuth callback received through HTTPS broker; tokens saved locally.")
+
+
 async def _close_http_session(app: web.Application) -> None:
     await app["http"].close()
 
@@ -203,7 +260,21 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         await app["http"].close()
         raise
     log.warning("OAuth callback listener started on 0.0.0.0:%s (Box=%s, GitHub App=%s).", port, box_enabled, github_enabled)
+    if _required_env("OAUTH_PUBLIC_URL") and _required_env("OAUTH_SHARED_SECRET"):
+        from clouzer_oauth_broker import run_oauth_broker
+        app["oauth_broker_task"] = asyncio.create_task(run_oauth_broker(app), name="clouzer-oauth-https-broker")
+        app.on_cleanup.append(lambda _app: _cancel_broker_task(_app))
     return runner
+
+
+async def _cancel_broker_task(app: web.Application) -> None:
+    task = app.get("oauth_broker_task")
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 # Token refresh support. The lock prevents concurrent refresh-token rotation races.

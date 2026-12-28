@@ -1,6 +1,7 @@
-"""Bounded, durable clipboard handoff for the CLOUZER Wispbyte web listener."""
+"""Bounded clipboard handoff for the CLOUZER HTTPS website."""
 from __future__ import annotations
 
+import asyncio
 import html
 import os
 import secrets
@@ -9,13 +10,14 @@ import time
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
+import aiohttp
 from aiohttp import web
 
 CLIPBOARD_TTL_SECONDS = 300
 CLIPBOARD_MAX_ENTRIES = 32
 CLIPBOARD_MAX_TEXT_CHARS = 200_000
 CLIPBOARD_MAX_TOTAL_CHARS = 1_000_000
-DEFAULT_PUBLIC_BASE_URL = "https://clouzer-box.wispbyte.app"
+DEFAULT_PUBLIC_BASE_URL = "https://clouzer-auth.xsystemsdomains.xyz"
 
 
 class ClipboardStore:
@@ -174,8 +176,9 @@ def create_clipboard_payload(payload: str) -> str:
 
 
 def clipboard_public_base_url() -> str:
-    """Resolve the existing Wispbyte HTTPS hostname; no second hosting service is used."""
+    """Resolve the configured CLOUZER HTTPS website hostname."""
     candidates = [
+        (os.getenv("OAUTH_PUBLIC_URL") or "").strip(),
         (os.getenv("CLIPBOARD_PUBLIC_BASE_URL") or "").strip(),
         (os.getenv("GITHUB_APP_SETUP_URL") or "").strip(),
         (os.getenv("BOX_REDIRECT_URI") or "").strip(),
@@ -189,6 +192,32 @@ def clipboard_public_base_url() -> str:
             return f"https://{parsed.netloc}"
     raise RuntimeError("No public HTTPS base URL is configured for the Wispbyte clipboard page.")
 
+
+async def create_clipboard_payload_async(payload: str) -> str:
+    """Create a short-lived clipboard payload on the HTTPS X Systems website."""
+    if not isinstance(payload, str) or not payload.strip():
+        raise ValueError("Clipboard payload must be a non-empty string.")
+    if len(payload) > CLIPBOARD_MAX_TEXT_CHARS:
+        raise ValueError("Clipboard payload exceeds the 200,000-character limit.")
+    base = (os.getenv("OAUTH_PUBLIC_URL") or "").strip().rstrip("/")
+    secret = (os.getenv("OAUTH_SHARED_SECRET") or "").strip()
+    if not base.startswith("https://") or len(secret) < 32:
+        raise RuntimeError("X Systems clipboard HTTPS broker is not configured.")
+    timeout = aiohttp.ClientTimeout(total=12, connect=5)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(base + "/api/clipboard/create",
+                json={"payload": payload}, headers={"X-Clouzer-OAuth-Secret": secret}) as response:
+                data = await response.json(content_type=None)
+                if response.status != 201 or not isinstance(data, dict):
+                    raise RuntimeError("X Systems clipboard service rejected the payload.")
+                token = data.get("token")
+                if not isinstance(token, str) or not token or any(ch not in
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for ch in token):
+                    raise RuntimeError("X Systems clipboard service returned an invalid token.")
+                return token
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+        raise RuntimeError("Could not create the X Systems clipboard link.") from exc
 
 def clipboard_public_url(token: str) -> str:
     if not token or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for ch in token):

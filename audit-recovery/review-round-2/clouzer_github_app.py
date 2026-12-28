@@ -274,26 +274,31 @@ async def _github_callback(request: web.Request) -> web.Response:
     setup_action = request.query.get("setup_action", "")
     if not state or not installation_id.isdigit() or len(installation_id) > 20 or setup_action not in {"install", "update"}:
         return web.Response(text="Callback instalasi GitHub tidak lengkap.", status=400)
+
+    # Read (do not consume) the pending state first. A temporary GitHub API
+    # outage must not destroy the user's only valid installation callback.
     async with PENDING_LOCK:
         pending_store = await asyncio.to_thread(_load_pending_store)
-        persisted = pending_store.pop(state, None)
+        persisted = pending_store.get(state)
         if persisted is not None:
-            await asyncio.to_thread(_save_pending_store, pending_store)
             created_at = float(persisted.get("created_at", 0))
             pending_user_id = str(persisted.get("discord_user_id", ""))
-            pending = (pending_user_id, time.monotonic()) if time.time() - created_at <= 600 and pending_user_id.isdigit() else None
+            if time.time() - created_at <= 600 and pending_user_id.isdigit():
+                pending = (pending_user_id, time.monotonic())
+            else:
+                pending_store.pop(state, None)
+                await asyncio.to_thread(_save_pending_store, pending_store)
+                pending = None
         else:
-            # Backward compatibility for an in-flight session created before this release.
-            pending = PENDING.pop(state, None)
+            pending = PENDING.get(state)
             if pending and time.monotonic() - pending[1] > 600:
+                PENDING.pop(state, None)
                 pending = None
     if not pending:
         return web.Response(text="Sesi Connect GitHub tidak valid atau kedaluwarsa. Buka /plugin, tekan Hubungkan GitHub, lalu selesaikan halaman GitHub.", status=400)
-    PENDING.pop(state, None)
+
     user_id = pending[0]
     try:
-        # The App-authenticated installation lookup below verifies the installation.
-        # Do not mint an unused installation token during the browser callback.
         async with request.app["http"].get(
             f"{API}/app/installations/{int(installation_id)}",
             headers=_headers(_jwt()),
@@ -301,6 +306,7 @@ async def _github_callback(request: web.Request) -> web.Response:
         ) as response:
             info = await response.json(content_type=None)
             if response.status != 200 or not isinstance(info, dict):
+                log.error("GitHub App installation lookup failed (HTTP %s).", response.status)
                 return web.Response(text="Instalasi GitHub tidak dapat diverifikasi.", status=502)
         account = info.get("account") or {}
         record = {
@@ -317,6 +323,15 @@ async def _github_callback(request: web.Request) -> web.Response:
             data[user_id] = record
             await asyncio.to_thread(_save_store, data)
         _clear_user_token_cache(int(user_id))
+
+        # Consume the pending state only after the installation is verified
+        # and durably stored. Re-delivered broker events are then harmless.
+        async with PENDING_LOCK:
+            pending_store = await asyncio.to_thread(_load_pending_store)
+            if state in pending_store:
+                pending_store.pop(state, None)
+                await asyncio.to_thread(_save_pending_store, pending_store)
+            PENDING.pop(state, None)
     except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError, RuntimeError):
         log.exception("GitHub App installation callback failed.")
         return web.Response(text="Clouzer gagal memverifikasi instalasi GitHub. Coba ulangi dari Discord.", status=502)
