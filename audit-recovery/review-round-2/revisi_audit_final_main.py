@@ -7372,6 +7372,19 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_total_calls = 0
                     github_round = 0
                     github_last_error = None
+                    # Arm the fail-once test in the NORMAL CHAT path as well as
+                    # Regenerate. Use the latest user's actual prompt, not serialized
+                    # message state from the separate Regenerate handler.
+                    github_continuation_test_fail_pending = should_inject_github_continuation_test_failure(
+                        os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE"),
+                        github_user_request_text,
+                    )
+                    logging.info(
+                        "[GITHUB-READ-ORCHESTRATION] fault_injection_gate env_enabled=%s marker_present=%s armed=%s",
+                        str(os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE") or "").strip() == "1",
+                        "[CLOUZER-CONTINUATION-FAIL-ONCE-TEST]" in github_user_request_text,
+                        github_continuation_test_fail_pending,
+                    )
                     # Read intent and named files were resolved before tool recovery.
                     github_discovery_seen = False
                     github_read_seen = False

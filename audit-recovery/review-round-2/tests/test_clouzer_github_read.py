@@ -524,6 +524,13 @@ class GitHubContinuationFaultInjectionGateTests(unittest.TestCase):
         self.assertIn('os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE")', source)
         self.assertIn("should_inject_github_continuation_test_failure(", source)
         self.assertIn("fail_first_attempt=inject_test_failure", source)
+        normal_chat = source.rfind("github_continuation_test_fail_pending = should_inject_github_continuation_test_failure(")
+        normal_chat_start = source.rfind("if github_calls:", 0, normal_chat)
+        normal_chat_end = source.find("while pending_github_calls", normal_chat)
+        ordinary_turn_state = source.rfind("# This state is also rendered for ordinary turns", 0, normal_chat)
+        self.assertGreater(normal_chat_start, ordinary_turn_state)
+        self.assertIn("github_user_request_text,", source[normal_chat:normal_chat_end])
+        self.assertIn("fault_injection_gate env_enabled=%s marker_present=%s armed=%s", source[normal_chat:normal_chat_end])
         helper = Path(__file__).resolve().parents[1] / "clouzer_github_continuation.py"
         helper_source = helper.read_text(encoding="utf-8")
         self.assertIn("simulated first-attempt interruption", helper_source)
