@@ -90,7 +90,23 @@ try:
 except ImportError:
     openpyxl = None
 
-load_dotenv()
+# Resolve .env from the script directory upward. On hosted panels the process
+# working directory is not guaranteed to be /home/container, so do not rely on
+# python-dotenv's implicit find_dotenv() behavior.
+_ENV_SEARCH_DIR = _SCRIPT_MODULE_DIR
+_ENV_FILE = None
+while True:
+    _candidate_env_file = os.path.join(_ENV_SEARCH_DIR, ".env")
+    if os.path.isfile(_candidate_env_file):
+        _ENV_FILE = _candidate_env_file
+        break
+    _parent_env_dir = os.path.dirname(_ENV_SEARCH_DIR)
+    if _parent_env_dir == _ENV_SEARCH_DIR:
+        break
+    _ENV_SEARCH_DIR = _parent_env_dir
+
+if _ENV_FILE:
+    load_dotenv(dotenv_path=_ENV_FILE, override=False)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -9973,8 +9989,22 @@ async def main():
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     install_log_redaction()  # token/API key tidak boleh bocor ke konsol hosting
-    if not DISCORD_TOKEN or not XINGCHI_API_KEY:
-        raise RuntimeError("Token belum lengkap di .env!")
+    logging.warning(
+        "[CONFIG] dotenv_path=%s dotenv_exists=%s DISCORD_TOKEN_loaded=%s XINGCHI_API_KEY_loaded=%s",
+        _ENV_FILE or "NOT_FOUND",
+        bool(_ENV_FILE and os.path.isfile(_ENV_FILE)),
+        bool(DISCORD_TOKEN),
+        bool(XINGCHI_API_KEY),
+    )
+    missing_env = [
+        name for name, value in (
+            ("DISCORD_TOKEN", DISCORD_TOKEN),
+            ("XINGCHI_API_KEY", XINGCHI_API_KEY),
+        )
+        if not value or not str(value).strip()
+    ]
+    if missing_env:
+        raise RuntimeError("Environment variable belum terbaca/terisi: " + ", ".join(missing_env))
     resource_tracker = _HostResourceTracker()
     resource_tracker.start()
     for config_warning in check_runtime_config():
