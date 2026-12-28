@@ -181,6 +181,20 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
                     {"query": "Cluzere", "limit": 6}, object(),
                 )
 
+    def test_active_github_catalog_registers_one_optional_streaming_cursor(self):
+        catalog = app.github_tools()
+        matches = [tool for tool in catalog if tool.get("name") == "github_search_installed_repositories_streaming"]
+        self.assertEqual(len(matches), 1)
+        schema = matches[0]["parameters"]
+        self.assertIn("next_token", schema["properties"])
+        self.assertNotIn("next_token", schema["required"])
+
+    def test_streaming_search_is_classified_as_github_read_fast_path(self):
+        source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = source_path.read_text(encoding="utf-8")
+        self.assertIn('"github_search_installed_repositories_streaming" in github_tool_names_for_turn', source)
+        self.assertIn('github_read_turn = True', source)
+
     def test_catalog_contains_repository_discovery_and_actions_ci_tools(self):
         tools = {tool["name"]: tool for tool in ext.extended_github_tools()}
         names = set(tools)
