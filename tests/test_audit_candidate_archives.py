@@ -17,7 +17,6 @@ spec.loader.exec_module(module)
 
 def make_bot():
     bot = module.ClouzerBot.__new__(module.ClouzerBot)
-    bot.workload_manager = module.WorkloadManager()
     return bot
 
 
