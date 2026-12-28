@@ -6273,7 +6273,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
         github_requested_paths: set[str] = set()
         if github_tool_names_for_turn.intersection({
             "github_get_repository_tree", "github_list_directory", "github_read_file",
-            "github_read_file_segment",
+            "github_read_file_segment", "github_search_installed_repositories_streaming",
         }):
             for candidate_message in reversed(messages or []):
                 if not isinstance(candidate_message, dict) or candidate_message.get("role") != "user":
@@ -6288,6 +6288,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     str(candidate_content or "")
                 )
                 break
+        if "github_search_installed_repositories_streaming" in github_tool_names_for_turn:
+            github_read_turn = True
         # GitHub read turns already have deterministic progress updates from the
         # dispatcher. Avoid a separate activity-only model round trip before reading.
         tools: list[dict] = (
