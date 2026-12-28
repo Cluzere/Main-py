@@ -98,7 +98,8 @@ class GitHubContinuationRetryTests(unittest.IsolatedAsyncioTestCase):
 class GitHubContinuationIntegrationTests(unittest.TestCase):
     def test_runtime_uses_retry_helper_with_accumulated_history(self):
         source = RUNTIME.read_text(encoding="utf-8")
-        self.assertIn("from clouzer_github_continuation import run_github_continuation_with_retry", source)
+        self.assertIn("from clouzer_github_continuation import (", source)
+        self.assertIn("run_github_continuation_with_retry,", source)
         self.assertIn("plugin_follow_text, next_calls = await run_github_continuation_with_retry(", source)
         self.assertIn("extra_input=github_history", source)
         self.assertIn("additional_tools=turn_plugin_tools", source)
