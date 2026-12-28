@@ -122,6 +122,13 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn('AIResumeView(self.bot_instance)', self.source)
 
 
+    def test_promoted_segment_full_read_persists_each_chunk_for_resume(self):
+        promoted = self.source.index("if explicitly_requested_full_file:")
+        promoted_block = self.source[promoted:promoted + 12000]
+        self.assertIn("github_pending_calls", promoted_block)
+        self.assertIn("async def _github_promoted_read_progress", promoted_block)
+        self.assertIn("progress_callback=_github_promoted_read_progress", promoted_block)
+
     def test_github_read_checkpoint_preserves_source_prefix_and_allows_large_serialized_state(self):
         self.assertIn("safe_progress_content = scrub_secrets(raw_progress_content)", self.source)
         self.assertNotIn("scrub_secrets(scrub_base64_text(raw_progress_content))", self.source)
