@@ -17,7 +17,6 @@ spec.loader.exec_module(module)
 
 def make_bot():
     bot = module.ClouzerBot.__new__(module.ClouzerBot)
-    bot.workload_manager = module.WorkloadManager()
     return bot
 
 
@@ -1757,12 +1756,12 @@ class ArchiveReaderTests(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_ingress_lock_enforces_global_active_plus_pending_cap(self):
+    def test_ingress_lock_enforces_global_pending_turn_cap(self):
         async def run():
             bot = make_bot()
             bot.ingress_locks = {}
             bot.ingress_lock_refs = {
-                "other-scope": module.GWM_MAX_ACTIVE + module.GWM_MAX_PENDING
+                "other-scope": module.MAX_GLOBAL_PENDING_TURNS
             }
             async with bot.ingress_lock("new-scope") as (acquired, reason):
                 self.assertFalse(acquired)

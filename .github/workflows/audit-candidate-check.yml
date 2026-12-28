@@ -9,7 +9,6 @@ on:
       - fix/github-read-resume-button
     paths:
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
-      - "audit-recovery/review-round-2/clouzer_workload.py"
       - "audit-recovery/review-round-2/test_*.py"
       - "audit-recovery/review-round-2/clouzer_file_creation.py"
       - "audit-recovery/review-round-2/clouzer_github_app.py"
@@ -18,11 +17,15 @@ on:
       - ".github/workflows/audit-candidate-check.yml"
       - "tests/test_audit_candidate_*.py"
       - "audit-recovery/review-round-2/test_*.py"
+  pull_request:
+    branches:
+      - audit-recovery-gpt-2026-11-23
   workflow_dispatch:
 
 jobs:
   compile:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -40,13 +43,11 @@ jobs:
       - name: Verify dependency consistency
         run: python -m pip check
       - name: Compile candidate without running the bot
-        run: python -m py_compile audit-recovery/review-round-2/revisi_audit_final_main.py audit-recovery/review-round-2/clouzer_file_creation.py audit-recovery/review-round-2/clouzer_workload.py
+        run: python -m py_compile audit-recovery/review-round-2/revisi_audit_final_main.py audit-recovery/review-round-2/clouzer_file_creation.py
       - name: Install Bandit security scanner
         run: python -m pip install --disable-pip-version-check bandit
       - name: Run medium/high severity security scan
         run: bandit -q -r audit-recovery/review-round-2/revisi_audit_final_main.py audit-recovery/review-round-2/clouzer_file_creation.py -ll
-      - name: Run GWM scheduler regression tests
-        run: python -m unittest discover -s audit-recovery/review-round-2 -p "test_clouzer_workload.py" -v
       - name: Run document file creation tests
         run: python -m unittest discover -s audit-recovery/review-round-2 -p "test_file_creation.py" -v
       - name: Fetch and verify original CLOUZER ZIP fixture
@@ -59,16 +60,19 @@ jobs:
           echo "CLOUZER_AUDIT_PACKAGE=$fixture" >> "$GITHUB_ENV"
       - name: Run candidate archive regression tests
         run: python -m unittest discover -s tests -p "test_audit_candidate_*.py" -v
-      - name: Run existing audit regression tests when present
-        run: |
-          if [ -d audit-recovery/review-round-2 ] && ls audit-recovery/review-round-2/test_*.py >/dev/null 2>&1; then
-            python -m unittest discover -s audit-recovery/review-round-2 -p "test_*.py" -v
-          else
-            echo "No prior round-2 test modules found; focused candidate tests remain mandatory."
-          fi
+      - name: Run core audit regression tests
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_audit_regressions.py" -v
+      - name: Run GitHub continuation retry regressions
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_github_continuation_retry.py" -v
+      - name: Run identity prompt regressions
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_identity_prompt.py" -v
+      - name: Run Pillow security regressions
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_pillow_security.py" -v
+      - name: Run stream resume regressions
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_stream_resume.py" -v
 
       - name: Run GitHub integration regression tests
-        run: python -m unittest discover -s audit-recovery/review-round-2/tests -p "test_*.py" -v
+        run: timeout 15m python -m unittest discover -s audit-recovery/review-round-2/tests -p "test_*.py" -v
 
       - name: Install dependency vulnerability scanner
         run: python -m pip install --disable-pip-version-check pip-audit

@@ -29,7 +29,16 @@ import sys
 _SCRIPT_MODULE_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_MODULE_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_MODULE_DIR)
-from clouzer_workload import WorkloadManager, WorkloadQueueFull
+class WorkloadQueueFull(RuntimeError):
+    """Antrean percakapan lokal mencapai batas aman."""
+
+
+@asynccontextmanager
+async def _unrestricted_workload_slot(*_args, **_kwargs):
+    """Feature-specific semaphores enforce concurrency; no global scheduler."""
+    yield
+
+
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
 from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
 from clouzer_github_finalization import synthesize_github_final_response
@@ -206,9 +215,7 @@ QUEUE_WAIT_TIMEOUT_SECONDS = min(180.0, _env_float("QUEUE_WAIT_TIMEOUT_SECONDS",
 MAX_CONCURRENT_AI_CALLS = _env_int_capped("MAX_CONCURRENT_AI_CALLS", 4, minimum=1, maximum=8)
 MAX_CONCURRENT_IMAGE_CALLS = _env_int_capped("MAX_CONCURRENT_IMAGE_CALLS", 2, minimum=1, maximum=4)
 MAX_CONCURRENT_AUDIO_CALLS = _env_int_capped("MAX_CONCURRENT_AUDIO_CALLS", 2, minimum=1, maximum=4)
-GWM_MAX_ACTIVE = _env_int_capped("GWM_MAX_ACTIVE", 3, minimum=1, maximum=5)
-GWM_MAX_PENDING = _env_int_capped("GWM_MAX_PENDING", 24, minimum=4, maximum=100)
-GWM_QUEUE_TIMEOUT_SECONDS = min(180.0, _env_float("GWM_QUEUE_TIMEOUT_SECONDS", 180.0, minimum=1.0))
+MAX_GLOBAL_PENDING_TURNS = _env_int_capped("MAX_GLOBAL_PENDING_TURNS", 27, minimum=5, maximum=127)
 # File output uses a bounded deadline separate from deep-chat requests.
 FILE_GENERATION_TIMEOUT_SECONDS = min(600.0, _env_float("FILE_GENERATION_TIMEOUT_SECONDS", 240.0, minimum=90.0))
 FILE_GENERATION_SOCK_READ_SECONDS = min(120.0, _env_float("FILE_GENERATION_SOCK_READ_SECONDS", 60.0, minimum=15.0))
@@ -3542,12 +3549,7 @@ class ClouzerBot(commands.Bot):
         self.ai_semaphore = asyncio.Semaphore(MAX_CONCURRENT_AI_CALLS)
         self.image_semaphore = asyncio.Semaphore(MAX_CONCURRENT_IMAGE_CALLS)
         self.audio_semaphore = asyncio.Semaphore(MAX_CONCURRENT_AUDIO_CALLS)
-        self.workload_manager = WorkloadManager(
-            max_active=GWM_MAX_ACTIVE,
-            max_pending=GWM_MAX_PENDING,
-            queue_timeout=GWM_QUEUE_TIMEOUT_SECONDS,
-            heavy_max_active=1,
-        )
+        self.document_build_semaphore = asyncio.Semaphore(1)
         self.view_states = ViewStateStore(
             VIEW_STATE_FILE,
             max_entries=VIEW_STATE_MAX_ENTRIES,
@@ -3704,7 +3706,7 @@ class ClouzerBot(commands.Bot):
     async def guild_lock(self, key: str, status_message=None):
         current_refs = self.guild_lock_refs.get(key, 0)
         global_refs = sum(self.guild_lock_refs.values())
-        if global_refs >= GWM_MAX_ACTIVE + GWM_MAX_PENDING:
+        if global_refs >= MAX_GLOBAL_PENDING_TURNS:
             if status_message is not None:
                 try:
                     await status_message.edit(
@@ -3798,7 +3800,7 @@ class ClouzerBot(commands.Bot):
         # Count active + waiting message turns across every scope. This bounds
         # the Discord ingress task population independently of per-scope locks.
         global_refs = sum(self.ingress_lock_refs.values())
-        if global_refs >= GWM_MAX_ACTIVE + GWM_MAX_PENDING:
+        if global_refs >= MAX_GLOBAL_PENDING_TURNS:
             yield False, "global_full"
             return
 
@@ -4019,9 +4021,10 @@ class ClouzerBot(commands.Bot):
 
         return merged
 
-    def _sanitize_memory_for_disk(self) -> dict:
+    def _sanitize_memory_for_disk(self, memory_data: dict | None = None) -> dict:
+        source = memory_data if isinstance(memory_data, dict) else self.memory_data
         sanitized_guilds: dict = {}
-        for scope_key, state in self.memory_data.get("guilds", {}).items():
+        for scope_key, state in source.get("guilds", {}).items():
             copied_state = self._normalize_scope_state(state)
             clean_msgs = []
             for m in copied_state.get("messages", []):
@@ -4048,7 +4051,7 @@ class ClouzerBot(commands.Bot):
             copied_state["messages"] = clean_msgs[-MAX_RECENT_MESSAGES:]
             sanitized_guilds[str(scope_key)] = copied_state
         sanitized_profiles = {}
-        for uid, raw in self.memory_data.get("user_profiles", {}).items():
+        for uid, raw in source.get("user_profiles", {}).items():
             if not str(uid).isdigit() or not isinstance(raw, dict):
                 continue
             analysis = scrub_secrets(str(raw.get("analysis") or "")).strip()[:1200]
@@ -4152,37 +4155,46 @@ class ClouzerBot(commands.Bot):
             )
         return {"guilds": {}, "user_profiles": {}}
 
+    def _write_memory_snapshot(self, snapshot: dict) -> None:
+        """Sanitize, serialize and atomically persist an immutable memory snapshot."""
+        tmp_file = f"{MEMORY_FILE}.tmp"
+        try:
+            disk_payload = self._sanitize_memory_for_disk(snapshot)
+            serialized = json.dumps(disk_payload, ensure_ascii=False, indent=2)
+            if len(serialized.encode("utf-8")) > MAX_MEMORY_FILE_BYTES:
+                raise ValueError("memory.json melewati batas ukuran aman; file lama dipertahankan")
+            fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.chmod(tmp_file, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(serialized)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_file, MEMORY_FILE)
+            try:
+                os.chmod(MEMORY_FILE, 0o600)
+            except OSError:
+                logging.warning("Tidak dapat mengatur permission memory.json ke 0600")
+        except Exception:
+            try:
+                if os.path.exists(tmp_file):
+                    os.remove(tmp_file)
+            except Exception:
+                pass
+            raise
+
     async def save_memory(self):
         async with self.memory_lock:
-            tmp_file = f"{MEMORY_FILE}.tmp"
             try:
-                disk_payload = self._sanitize_memory_for_disk()
-                serialized = json.dumps(disk_payload, ensure_ascii=False, indent=2)
-                if len(serialized.encode("utf-8")) > MAX_MEMORY_FILE_BYTES:
-                    raise ValueError("memory.json melewati batas ukuran aman; file lama dipertahankan")
-                fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                try:
-                    os.chmod(tmp_file, 0o600)
-                except OSError:
-                    pass
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(serialized)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_file, MEMORY_FILE)
-                try:
-                    os.chmod(MEMORY_FILE, 0o600)
-                except OSError:
-                    logging.warning("Tidak dapat mengatur permission memory.json ke 0600")
+                # Snapshot on the event loop: no coroutine can mutate it mid-copy.
+                snapshot = copy.deepcopy(self.memory_data)
+                await asyncio.to_thread(self._write_memory_snapshot, snapshot)
                 self.last_memory_save_error = None
             except Exception as exc:
                 self.last_memory_save_error = f"{type(exc).__name__}: {exc}"
                 logging.exception("Gagal menyimpan memory ke %s", MEMORY_FILE)
-                try:
-                    if os.path.exists(tmp_file):
-                        os.remove(tmp_file)
-                except Exception:
-                    pass
                 raise RuntimeError(
                     "Perubahan memori tidak tersimpan ke disk; operasi dibatalkan agar status tidak dilaporkan berhasil."
                 ) from exc
@@ -4396,7 +4408,7 @@ class ClouzerBot(commands.Bot):
         source_images: list[str] | None = None,
         aspect_ratio: str | None = None,
     ) -> tuple[bytes, str, str, str]:
-        async with self.workload_manager.slot("image", heavy=True):
+        async with _unrestricted_workload_slot("image", heavy=True):
             async with self.image_semaphore:
                 return await self._generate_or_edit_image_impl(prompt, source_images, aspect_ratio)
 
@@ -5343,9 +5355,7 @@ class ClouzerBot(commands.Bot):
 
     async def transcribe_audio_bytes(self, audio_bytes: bytes, filename: str) -> str:
         # Audio transcription is invoked from encode_attachment(), which already
-        # holds the outer GWM attachment slot. Keep the audio-specific semaphore
-        # here without acquiring a nested heavy GWM slot (which could deadlock
-        # when GWM_MAX_ACTIVE=1).
+        # Keep audio-specific concurrency independent from attachment parsing.
         async with self.audio_semaphore:
             return await self._transcribe_audio_bytes_impl(audio_bytes, filename)
 
@@ -5692,20 +5702,20 @@ class ClouzerBot(commands.Bot):
         if reason:
             return self._blocked_attachment_result(filename, reason)
 
-        # GWM admission happens before attachment parsing.
+        # Attachment parsing is bounded by its dedicated semaphore.
         ext = os.path.splitext(filename.lower())[1]
         attachment_heavy = (
             ext in (OFFICE_DOC_EXTS | set(AUDIO_EXTS) | set(IMAGE_EXTS) | {".zip", ".7z"})
             or int(getattr(attachment, "size", 0) or 0) >= 2 * 1024 * 1024
         )
-        async with self.workload_manager.slot("attachment", heavy=attachment_heavy):
+        async with _unrestricted_workload_slot("attachment", heavy=attachment_heavy):
             await self.attachment_semaphore.acquire()
             try:
                 text, local_imgs, http_urls, ftype = await self._encode_attachment_impl(attachment)
             finally:
                 self.attachment_semaphore.release()
 
-            # Keep post-parse secret scanning inside GWM as it can also consume CPU.
+            # Keep post-parse secret scanning off the gateway loop.
             if text and ftype not in ("text", "blocked"):
                 ext = os.path.splitext(filename.lower())[1]
                 scan = await asyncio.to_thread(scan_secrets, text, code_mode=ext in CODE_EXTS)
@@ -6128,39 +6138,6 @@ class ClouzerBot(commands.Bot):
             await self.http_session.close()
         await super().close()
 
-    @asynccontextmanager
-    async def _gwm_slot_with_status(self, target_msg, *, heavy: bool):
-        """Keep users informed while waiting for a global AI workload slot."""
-        admitted = asyncio.Event()
-        started = asyncio.get_running_loop().time()
-
-        async def heartbeat():
-            while not admitted.is_set():
-                try:
-                    await asyncio.wait_for(admitted.wait(), timeout=12.0)
-                except asyncio.TimeoutError:
-                    if not admitted.is_set():
-                        elapsed = max(0, int(asyncio.get_running_loop().time() - started))
-                        await edit_turn_status_message(
-                            target_msg,
-                            stage="gwm_queue_heartbeat",
-                            content=f"⏳ *Menunggu slot proses AI tersedia...* ({elapsed} dtk)",
-                        )
-
-        heartbeat_task = (
-            asyncio.create_task(heartbeat())
-            if target_msg is not None else None
-        )
-        try:
-            async with self.workload_manager.slot("ai", heavy=heavy):
-                admitted.set()
-                yield
-        finally:
-            admitted.set()
-            if heartbeat_task is not None:
-                heartbeat_task.cancel()
-                await asyncio.gather(heartbeat_task, return_exceptions=True)
-
     async def run_responses_ai(
         self,
         messages: list[dict],
@@ -6176,44 +6153,16 @@ class ClouzerBot(commands.Bot):
         tool_choice: str | dict | None = None,
         plugin_tools_only: bool = False,
     ) -> tuple[str, list[dict]]:
-        """GWM admission precedes quota consumption and provider concurrency."""
+        """Provider concurrency is bounded by the dedicated AI semaphore."""
         _diag_loop = asyncio.get_running_loop()
         _diag_start = _diag_loop.time()
-        prompt_chars = 0
-        has_image_payload = False
-        has_file_payload = False
-        file_markers = ("--- manifest lampiran ---", "--- konten ", "--- transkrip audio", "[file pdf", "[konten lampiran", "konten lampiran:")
-        for message in messages or []:
-            content = message.get("content", "") if isinstance(message, dict) else ""
-            if isinstance(content, str):
-                prompt_chars += len(content)
-                lowered_content = content.lower()
-                has_image_payload = has_image_payload or "data:image/" in lowered_content
-                has_file_payload = has_file_payload or any(marker in lowered_content for marker in file_markers)
-            elif isinstance(content, list):
-                for part in content:
-                    if isinstance(part, dict):
-                        prompt_chars += len(str(part.get("text", "")))
-                        has_image_payload = has_image_payload or str(part.get("type", "")).lower() in {
-                            "input_image", "image_url"
-                        }
-        if extra_input:
-            prompt_chars += sum(len(str(item)) for item in extra_input)
-        lightweight_file_request = bool(
-            file_generation and is_lightweight_file_format(file_format)
-        )
-        heavy_ai = bool(
-            (file_generation and not lightweight_file_request)
-            or (not lightweight_file_request and prompt_chars >= 12000)
-            or has_image_payload or has_file_payload or extra_input or additional_tools
-        )
-        _diag_gwm_start = _diag_loop.time()
-        async with self._gwm_slot_with_status(target_msg, heavy=heavy_ai):
-            _diag_gwm_admitted = _diag_loop.time()
+        _diag_admission_start = _diag_loop.time()
+        async with _unrestricted_workload_slot():
+            _diag_admission_done = _diag_loop.time()
             _diag_semaphore_start = _diag_loop.time()
             async with self.ai_semaphore:
                 _diag_semaphore_done = _diag_loop.time()
-                # Consume quota only after both GWM and provider concurrency slots
+                # Consume quota only after the provider concurrency slot
                 # are available, immediately before the first provider attempt.
                 allowed, wait = await asyncio.to_thread(self.global_budget.acquire, "responses")
                 _diag_budget_done = _diag_loop.time()
@@ -6224,7 +6173,7 @@ class ClouzerBot(commands.Bot):
                 diag = {
                     "started": _diag_start,
                     "request_id": getattr(target_msg, "id", None),
-                    "gwm_queue_seconds": _diag_gwm_admitted - _diag_gwm_start,
+                    "admission_queue_seconds": _diag_admission_done - _diag_admission_start,
                     "budget_seconds": _diag_budget_done - _diag_semaphore_done,
                     "semaphore_seconds": _diag_semaphore_done - _diag_semaphore_start,
                 }
@@ -6301,8 +6250,8 @@ class ClouzerBot(commands.Bot):
                         )
                         raise
         logging.warning(
-            "[TTFT-DIAG] request_id=%s mode=%s gwm_queue=%.3fs budget=%.3fs semaphore=%.3fs request_to_first_event=%s request_to_first_text=%s max_event_gap=%s total=%.3fs",
-            diag.get("request_id"), mode, diag["gwm_queue_seconds"], diag["budget_seconds"],
+            "[TTFT-DIAG] request_id=%s mode=%s admission_queue=%.3fs budget=%.3fs semaphore=%.3fs request_to_first_event=%s request_to_first_text=%s max_event_gap=%s total=%.3fs",
+            diag.get("request_id"), mode, diag["admission_queue_seconds"], diag["budget_seconds"],
             diag["semaphore_seconds"],
             f'{diag["first_event_seconds"]:.3f}s' if "first_event_seconds" in diag else "n/a",
             f'{diag["first_text_seconds"]:.3f}s' if "first_text_seconds" in diag else "n/a",
@@ -8188,10 +8137,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             )
                             _file_build_started = asyncio.get_running_loop().time()
                             # Keep CPU-heavy rendering and deep validation off Discord's gateway loop.
-                            async with self.workload_manager.slot(
-                                "attachment",
-                                heavy=not is_lightweight_file_format(requested_file_format),
-                            ):
+                            async with self.document_build_semaphore:
                                 generated_bytes, generated_name, generated_mime = await asyncio.to_thread(
                                     create_document_file,
                                     requested_file_format,
@@ -8238,7 +8184,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         "refined geometric details, professional editorial art direction. Absolutely no text, "
                                         "letters, numbers, typography, labels, logos, watermark, UI, charts or diagrams."
                                     )
-                                    async with self.workload_manager.slot("image", heavy=True):
+                                    async with _unrestricted_workload_slot("image", heavy=True):
                                         budget_ok, budget_wait = await asyncio.to_thread(self.global_budget.acquire, "images")
                                         if not budget_ok:
                                             raise RuntimeError(
@@ -8257,7 +8203,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 expected_visuals = len(slide_briefs)
                                 if len(image_assets) != expected_visuals:
                                     raise RuntimeError("Jumlah visual yang dihasilkan tidak sesuai jumlah slide target.")
-                                async with self.workload_manager.slot("attachment", heavy=True):
+                                async with self.document_build_semaphore:
                                     generated_bytes = await asyncio.to_thread(embed_pptx_visuals, visual_source, image_assets)
                                 if pptx_visual_followup:
                                     generated_name = re.sub(r"(?i)\.pptx$", "", generated_name) + "_visual.pptx"
@@ -8345,7 +8291,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 requested_file_format, clean_content, reply_text, model_refused=retry_refused,
                             )
                             # Keep the retry path off Discord's gateway loop as well.
-                            async with self.workload_manager.slot(
+                            async with _unrestricted_workload_slot(
                                 "attachment",
                                 heavy=not is_lightweight_file_format(requested_file_format),
                             ):
@@ -9413,7 +9359,7 @@ async def cek_tool_cmd(interaction: discord.Interaction):
 
     async def run_probe(payload: dict) -> tuple[int, dict | None, str]:
         try:
-            async with bot.workload_manager.slot("ai", heavy=True):
+            async with _unrestricted_workload_slot("ai", heavy=True):
                 allowed_now, wait_now = await asyncio.to_thread(bot.global_budget.acquire, "responses")
                 if not allowed_now:
                     return 429, None, (
@@ -9787,9 +9733,6 @@ class _HostResourceTracker:
         self._window_peak_process_cpu = 0.0
         self._window_peak_cgroup_cpu = 0.0
         self._window_throttle_events = 0
-        self._gwm_pressure_high_samples = 0
-        self._gwm_pressure_low_samples = 0
-        self._gwm_pressure_active = False
 
     @staticmethod
     def _read_text(path):
@@ -9881,45 +9824,6 @@ class _HostResourceTracker:
         self._last_proc, self._last_sys, self._last_cgroup = proc, system, cg
         self._last_report_sample = now
 
-        # Feed sustained host pressure into GWM. Compare cgroup CPU usage with
-        # the actual cpu.max quota, not a fixed 80% that is impossible on small quotas.
-        quota_limit_pct = None
-        quota_parts = str(cg.get("cpu_quota") or "").split()
-        if len(quota_parts) == 2 and quota_parts[0] != "max":
-            try:
-                quota_value, period_value = int(quota_parts[0]), int(quota_parts[1])
-                if quota_value > 0 and period_value > 0:
-                    quota_limit_pct = (quota_value / period_value) * 100.0
-            except (TypeError, ValueError):
-                quota_limit_pct = None
-        cpu_pressure = (
-            cpu_cgroup is not None and quota_limit_pct is not None
-            and cpu_cgroup >= quota_limit_pct * 0.85
-        )
-        process_pressure = cpu_process is not None and cpu_process >= 90.0
-        memory_pressure = (
-            cg.get("memory_bytes") is not None and cg.get("memory_limit") is not None
-            and cg["memory_limit"] > 0
-            and cg["memory_bytes"] / cg["memory_limit"] >= 0.90
-        )
-        if cpu_pressure or process_pressure or memory_pressure:
-            self._gwm_pressure_high_samples += 1
-            self._gwm_pressure_low_samples = 0
-        else:
-            self._gwm_pressure_low_samples += 1
-            self._gwm_pressure_high_samples = 0
-        if not self._gwm_pressure_active and self._gwm_pressure_high_samples >= 2:
-            self._gwm_pressure_active = True
-            try:
-                bot.workload_manager.set_host_pressure(True)
-            except Exception:
-                logging.debug("[GWM] unable to apply host pressure signal", exc_info=True)
-        elif self._gwm_pressure_active and self._gwm_pressure_low_samples >= 3:
-            self._gwm_pressure_active = False
-            try:
-                bot.workload_manager.set_host_pressure(False)
-            except Exception:
-                logging.debug("[GWM] unable to clear host pressure signal", exc_info=True)
         if cpu_process is not None:
             self._window_peak_process_cpu = max(self._window_peak_process_cpu, cpu_process)
         if cpu_cgroup is not None:
