@@ -709,6 +709,27 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["repositories"][0]["full_name"], "owner/repo")
 
 
+    def test_canonical_base64_decoder_accepts_transport_whitespace(self):
+        import base64
+        raw = "café decoder whitespace".encode("utf-8")
+        encoded = base64.b64encode(raw).decode("ascii")
+        wrapped = " \t" + encoded[:4] + "\n" + encoded[4:8] + "\r\n" + encoded[8:] + " "
+        decoded, text = ext._decode_canonical_base64_blob(wrapped)
+        self.assertEqual(decoded, raw)
+        self.assertEqual(text, raw.decode("utf-8"))
+
+    def test_canonical_base64_decoder_rejects_illegal_characters(self):
+        import base64
+        encoded = base64.b64encode(b"valid payload").decode("ascii")
+        with self.assertRaises(Exception):
+            ext._decode_canonical_base64_blob(encoded[:5] + "!" + encoded[5:])
+
+    def test_canonical_base64_decoder_rejects_invalid_utf8(self):
+        import base64
+        encoded = base64.b64encode(b"\xff\xfe").decode("ascii")
+        with self.assertRaises(UnicodeDecodeError):
+            ext._decode_canonical_base64_blob(encoded)
+
     async def test_combined_integrity_audit_runs_self_tests_and_canonical_blob_verification(self):
         import base64
         import hashlib
