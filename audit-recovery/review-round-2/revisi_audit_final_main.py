@@ -1962,6 +1962,22 @@ async def reply_ephemeral(interaction: "discord.Interaction", text: str) -> None
 
 
 
+def build_resume_clipboard_text(partial_text: object, final_text: object) -> str:
+    """Combine the pre-resume partial answer with the resumed continuation."""
+    previous = str(partial_text or "").strip()
+    continuation = str(final_text or "").strip()
+    if not previous:
+        return continuation
+    if not continuation:
+        return previous
+    # A finalized checkpoint can already contain the earlier partial response.
+    if continuation.startswith(previous):
+        return continuation
+    if previous.endswith(continuation):
+        return previous
+    return previous + "\n\n" + continuation
+
+
 def normalize_pending_resume_turn(raw: object) -> dict | None:
     if not isinstance(raw, dict):
         return None
@@ -2226,7 +2242,12 @@ class AIResumeView(discord.ui.View):
                 )
                 response_view = AIResponseView(self.bot_instance)
                 clipboard_source = scrub_secrets(
-                    scrub_base64_text(checkpoint["final_text"] or "")
+                    scrub_base64_text(
+                        build_resume_clipboard_text(
+                            checkpoint.get("partial_text"),
+                            checkpoint.get("final_text"),
+                        )
+                    )
                 ).strip()
                 if clipboard_source:
                     try:

@@ -60,6 +60,25 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn('view=AIResumeView(self) if resume_checkpoint_saved else None', self.source)
         self.assertIn('resume_checkpoint_saved = guild_state["pending_resume_turn"] is not None', self.source)
 
+
+    def test_resume_copy_includes_previous_partial_and_continuation_without_duplication(self):
+        function_node = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "build_resume_clipboard_text"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[function_node], type_ignores=[]), "<resume-helper>", "exec"), namespace)
+        combine = namespace["build_resume_clipboard_text"]
+        self.assertEqual(combine("Jawaban awal", "Lanjutan"), "Jawaban awal\n\nLanjutan")
+        self.assertEqual(combine("Jawaban awal", "Jawaban awal\n\nLanjutan"), "Jawaban awal\n\nLanjutan")
+        self.assertEqual(combine("", "Hasil resume"), "Hasil resume")
+        self.assertEqual(combine("Jawaban awal", ""), "Jawaban awal")
+
+    def test_resume_clipboard_uses_combined_checkpoint_text(self):
+        self.assertIn("build_resume_clipboard_text(", self.source)
+        self.assertIn('checkpoint.get("partial_text")', self.source)
+        self.assertIn('checkpoint.get("final_text")', self.source)
+
     def test_existing_generation_resume_path_remains(self):
         self.assertIn('allow_tools=False, allow_image_tool=False', self.source)
         self.assertIn('AIResumeView(self.bot_instance)', self.source)
