@@ -3549,6 +3549,7 @@ class ClouzerBot(commands.Bot):
         self.ai_semaphore = asyncio.Semaphore(MAX_CONCURRENT_AI_CALLS)
         self.image_semaphore = asyncio.Semaphore(MAX_CONCURRENT_IMAGE_CALLS)
         self.audio_semaphore = asyncio.Semaphore(MAX_CONCURRENT_AUDIO_CALLS)
+        self.document_build_semaphore = asyncio.Semaphore(1)
         self.view_states = ViewStateStore(
             VIEW_STATE_FILE,
             max_entries=VIEW_STATE_MAX_ENTRIES,
@@ -8171,10 +8172,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             )
                             _file_build_started = asyncio.get_running_loop().time()
                             # Keep CPU-heavy rendering and deep validation off Discord's gateway loop.
-                            async with _unrestricted_workload_slot(
-                                "attachment",
-                                heavy=not is_lightweight_file_format(requested_file_format),
-                            ):
+                            async with self.document_build_semaphore:
                                 generated_bytes, generated_name, generated_mime = await asyncio.to_thread(
                                     create_document_file,
                                     requested_file_format,
@@ -8240,7 +8238,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 expected_visuals = len(slide_briefs)
                                 if len(image_assets) != expected_visuals:
                                     raise RuntimeError("Jumlah visual yang dihasilkan tidak sesuai jumlah slide target.")
-                                async with _unrestricted_workload_slot("attachment", heavy=True):
+                                async with self.document_build_semaphore:
                                     generated_bytes = await asyncio.to_thread(embed_pptx_visuals, visual_source, image_assets)
                                 if pptx_visual_followup:
                                     generated_name = re.sub(r"(?i)\.pptx$", "", generated_name) + "_visual.pptx"
