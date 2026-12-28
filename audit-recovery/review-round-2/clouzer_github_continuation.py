@@ -34,3 +34,13 @@ async def run_github_continuation_with_retry(
                 await sleep(retry_delay)
 
     raise RuntimeError("unreachable continuation retry state")
+
+
+# Runtime fault injection is intentionally opt-in and requires a request marker.
+# This prevents a temporary environment flag from affecting unrelated GitHub turns.
+GITHUB_CONTINUATION_TEST_MARKER = "[CLOUZER-CONTINUATION-FAIL-ONCE-TEST]"
+
+
+def should_inject_github_continuation_test_failure(environment_value, request_text):
+    """Return true only for an explicitly marked request with the test flag enabled."""
+    return str(environment_value or "").strip() == "1" and GITHUB_CONTINUATION_TEST_MARKER in str(request_text or "")
