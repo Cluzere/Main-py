@@ -74,7 +74,12 @@ class FakeSession:
 
 class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
     def test_catalog_contains_repository_discovery_and_actions_ci_tools(self):
-        names = {tool["name"] for tool in ext.extended_github_tools()}
+        tools = {tool["name"]: tool for tool in ext.extended_github_tools()}
+        names = set(tools)
+        self.assertEqual(tools["github_fetch"]["parameters"]["properties"]["max_bytes"]["minimum"], 1024)
+        self.assertEqual(tools["github_fetch"]["parameters"]["properties"]["max_bytes"]["maximum"], 4 * 1024 * 1024)
+        self.assertIn("offset", tools["github_fetch"]["parameters"]["properties"])
+        self.assertIn("max_chars", tools["github_fetch"]["parameters"]["properties"])
         self.assertIn("github_get_repository_tree", names)
         self.assertIn("github_list_directory", names)
         self.assertIn("github_dispatch_workflow", names)
@@ -122,7 +127,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
                     ),
                     FakeResponse(
                         status=200,
-                        raw=b"step 1 passed\\n",
+                        raw=("step 1 passed\\n" * 200).encode("utf-8"),
                         url="https://clouzer-test.blob.core.windows.net/logs/job.zip?sig=opaque",
                     ),
                 ]
@@ -138,10 +143,19 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             result = await ext.execute_extended_github_tool(
                 123,
                 "github_fetch",
-                {"url": "https://api.github.com/repos/owner/repo/actions/jobs/123/logs"},
+                {"url": "https://api.github.com/repos/owner/repo/actions/jobs/123/logs",
+                 "max_bytes": 256, "max_chars": 1000},
                 session,
             )
-        self.assertEqual(result["content"], "step 1 passed\\n")
+        self.assertEqual(result["operation"], "github_get_workflow_job_logs")
+        self.assertEqual(result["offset"], 0)
+        self.assertEqual(result["returned_chars"], 1000)
+        self.assertEqual(result["total_chars"], len("step 1 passed\\n" * 200))
+        self.assertFalse(result["complete"])
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["next_offset"], 1000)
+        self.assertTrue(result["source_complete"])
+        self.assertEqual(result["source_bytes"], len(("step 1 passed\\n" * 200).encode("utf-8")))
         self.assertEqual(len(session.calls), 2)
         self.assertIn("Authorization", session.calls[0][1]["headers"])
         self.assertNotIn("Authorization", session.calls[1][1]["headers"])
