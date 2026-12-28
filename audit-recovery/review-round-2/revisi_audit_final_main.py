@@ -4155,21 +4155,23 @@ class ClouzerBot(commands.Bot):
             )
         return {"guilds": {}, "user_profiles": {}}
 
-    def _write_memory_snapshot(self, snapshot: dict) -> None:
+    def _write_memory_snapshot(self, snapshot: dict) -> int:
         """Sanitize, serialize and atomically persist an immutable memory snapshot."""
         tmp_file = f"{MEMORY_FILE}.tmp"
         try:
             disk_payload = self._sanitize_memory_for_disk(snapshot)
             serialized = json.dumps(disk_payload, ensure_ascii=False, indent=2)
-            if len(serialized.encode("utf-8")) > MAX_MEMORY_FILE_BYTES:
+            # Encode once: the same UTF-8 bytes are used for the size guard and disk write.
+            encoded = serialized.encode("utf-8")
+            if len(encoded) > MAX_MEMORY_FILE_BYTES:
                 raise ValueError("memory.json melewati batas ukuran aman; file lama dipertahankan")
             fd = os.open(tmp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             try:
                 os.chmod(tmp_file, 0o600)
             except OSError:
                 pass
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(serialized)
+            with os.fdopen(fd, "wb") as f:
+                f.write(encoded)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp_file, MEMORY_FILE)
@@ -4177,6 +4179,7 @@ class ClouzerBot(commands.Bot):
                 os.chmod(MEMORY_FILE, 0o600)
             except OSError:
                 logging.warning("Tidak dapat mengatur permission memory.json ke 0600")
+            return len(encoded)
         except Exception:
             try:
                 if os.path.exists(tmp_file):
@@ -4189,8 +4192,19 @@ class ClouzerBot(commands.Bot):
         async with self.memory_lock:
             try:
                 # Snapshot on the event loop: no coroutine can mutate it mid-copy.
+                snapshot_started = time.perf_counter()
                 snapshot = copy.deepcopy(self.memory_data)
-                await asyncio.to_thread(self._write_memory_snapshot, snapshot)
+                snapshot_seconds = time.perf_counter() - snapshot_started
+                write_started = time.perf_counter()
+                written_bytes = await asyncio.to_thread(self._write_memory_snapshot, snapshot)
+                write_seconds = time.perf_counter() - write_started
+                total_seconds = snapshot_seconds + write_seconds
+                if total_seconds >= 0.1:
+                    logging.warning(
+                        "[MEMORY-SAVE-PERF] snapshot_seconds=%.3f write_seconds=%.3f total_seconds=%.3f bytes=%d scopes=%d",
+                        snapshot_seconds, write_seconds, total_seconds, written_bytes,
+                        len(snapshot.get("guilds", {})) if isinstance(snapshot, dict) and isinstance(snapshot.get("guilds"), dict) else 0,
+                    )
                 self.last_memory_save_error = None
             except Exception as exc:
                 self.last_memory_save_error = f"{type(exc).__name__}: {exc}"

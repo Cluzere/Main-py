@@ -30,7 +30,7 @@ def extract_method(class_name, method_name):
                     module = ast.Module(body=[member], type_ignores=[])
                     ast.fix_missing_locations(module)
                     namespace = {
-                        "os": os, "json": json, "logging": logging, "zipfile": zipfile,
+                        "os": os, "json": json, "logging": logging, "zipfile": zipfile, "copy": __import__("copy"), "asyncio": asyncio, "time": time,
                         "re": re, "aiohttp": aiohttp, "ZIP_MAX_NESTED_DEPTH": 2,
                         "MEMORY_FILE": "", "MAX_MEMORY_FILE_BYTES": 1024,
                         "IMAGE_EXTS": {".png", ".jpg", ".jpeg", ".webp", ".gif"},
@@ -106,6 +106,7 @@ validate_zip_archive_method.__globals__.update({
 
 load_memory_method = extract_method("ClouzerBot", "load_memory")
 save_memory_method = extract_method("ClouzerBot", "save_memory")
+write_memory_snapshot_method = extract_method("ClouzerBot", "_write_memory_snapshot")
 view_load_method = extract_method("ViewStateStore", "_load")
 view_enforce_method = extract_method("ViewStateStore", "_enforce_limits")
 redaction_filter_method = extract_method("SecretRedactionFilter", "filter")
@@ -766,11 +767,13 @@ class BoundedDiscordAttachmentFetchTests(unittest.IsolatedAsyncioTestCase):
 
 class SaveMemoryHarness:
     save_memory = save_memory_method
+    _write_memory_snapshot = write_memory_snapshot_method
     def __init__(self):
         self.memory_lock = asyncio.Lock()
+        self.memory_data = {"guilds": {}}
         self.last_memory_save_error = None
-    def _sanitize_memory_for_disk(self):
-        return {"guilds": {}}
+    def _sanitize_memory_for_disk(self, memory_data=None):
+        return memory_data if isinstance(memory_data, dict) else {"guilds": {}}
 
 
 class MemorySaveRegressionTests(unittest.IsolatedAsyncioTestCase):
@@ -788,6 +791,48 @@ class MemorySaveRegressionTests(unittest.IsolatedAsyncioTestCase):
                     await harness.save_memory()
                 self.assertIsNotNone(harness.last_memory_save_error)
                 self.assertFalse(os.path.exists(globals_["MEMORY_FILE"]))
+            finally:
+                globals_["MEMORY_FILE"] = old_path
+                globals_["MAX_MEMORY_FILE_BYTES"] = old_limit
+
+    def test_snapshot_writes_the_same_utf8_bytes_used_by_size_guard(self):
+        with tempfile.TemporaryDirectory() as temp:
+            method = SaveMemoryHarness._write_memory_snapshot
+            globals_ = method.__globals__
+            old_path = globals_["MEMORY_FILE"]
+            old_limit = globals_["MAX_MEMORY_FILE_BYTES"]
+            path = os.path.join(temp, "memory.json")
+            globals_["MEMORY_FILE"] = path
+            globals_["MAX_MEMORY_FILE_BYTES"] = 4096
+            payload = {"guilds": {"scope": {"messages": [{"role": "user", "content": "café 東京"}]}}}
+            try:
+                written = SaveMemoryHarness()._write_memory_snapshot(payload)
+                raw = open(path, "rb").read()
+                self.assertEqual(written, len(raw))
+                self.assertIn("café 東京".encode("utf-8"), raw)
+                self.assertEqual(json.loads(raw.decode("utf-8")), payload)
+                self.assertFalse(os.path.exists(path + ".tmp"))
+            finally:
+                globals_["MEMORY_FILE"] = old_path
+                globals_["MAX_MEMORY_FILE_BYTES"] = old_limit
+
+    def test_oversized_snapshot_preserves_previous_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            method = SaveMemoryHarness._write_memory_snapshot
+            globals_ = method.__globals__
+            old_path = globals_["MEMORY_FILE"]
+            old_limit = globals_["MAX_MEMORY_FILE_BYTES"]
+            path = os.path.join(temp, "memory.json")
+            previous = b'{"previous":"safe"}'
+            with open(path, "wb") as handle:
+                handle.write(previous)
+            globals_["MEMORY_FILE"] = path
+            globals_["MAX_MEMORY_FILE_BYTES"] = 4
+            try:
+                with self.assertRaisesRegex(ValueError, "file lama dipertahankan"):
+                    SaveMemoryHarness()._write_memory_snapshot({"guilds": {"scope": "x"}})
+                self.assertEqual(open(path, "rb").read(), previous)
+                self.assertFalse(os.path.exists(path + ".tmp"))
             finally:
                 globals_["MEMORY_FILE"] = old_path
                 globals_["MAX_MEMORY_FILE_BYTES"] = old_limit
