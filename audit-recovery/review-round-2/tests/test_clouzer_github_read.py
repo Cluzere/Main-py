@@ -139,7 +139,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejects_content_that_matches_metadata_but_not_canonical_git_blob(self):
         canonical = "complete-original-content"
-        altered = "complete-altered-content"
+        altered = "complete-altered-content!"
         canonical_sha = self.git_blob_sha(canonical)
 
         async def execute(user_id, tool_name, args, session):
