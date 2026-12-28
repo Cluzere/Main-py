@@ -283,10 +283,16 @@ async def _github_callback(request: web.Request) -> web.Response:
         if persisted is not None:
             created_at = float(persisted.get("created_at", 0))
             pending_user_id = str(persisted.get("discord_user_id", ""))
-            pending = (pending_user_id, time.monotonic()) if time.time() - created_at <= 600 and pending_user_id.isdigit() else None
+            if time.time() - created_at <= 600 and pending_user_id.isdigit():
+                pending = (pending_user_id, time.monotonic())
+            else:
+                pending_store.pop(state, None)
+                await asyncio.to_thread(_save_pending_store, pending_store)
+                pending = None
         else:
             pending = PENDING.get(state)
             if pending and time.monotonic() - pending[1] > 600:
+                PENDING.pop(state, None)
                 pending = None
     if not pending:
         return web.Response(text="Sesi Connect GitHub tidak valid atau kedaluwarsa. Buka /plugin, tekan Hubungkan GitHub, lalu selesaikan halaman GitHub.", status=400)
