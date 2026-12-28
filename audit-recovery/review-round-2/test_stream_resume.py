@@ -79,7 +79,7 @@ class ResumeCheckpointTests(unittest.TestCase):
         checkpoint = normalize({
             "owner_id": 123,
             "message_id": 456,
-            "messages": [{"role": "user", "content": "x" * 1_500_100}],
+            "messages": [{"role": "user", "content": "x" * 5_100_100}],
         })
         self.assertIsNone(checkpoint)
 
