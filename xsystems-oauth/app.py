@@ -18,7 +18,7 @@ from urllib.parse import urlencode
 from flask import Flask, Response, jsonify, redirect, request
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 32 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
 
 DEFAULT_DB = Path(__file__).resolve().with_name("data") / "oauth_queue.sqlite3"
 DB_PATH = Path((os.getenv("OAUTH_DB_PATH") or str(DEFAULT_DB)).strip()).expanduser()
@@ -54,6 +54,8 @@ def _db():
         )
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_oauth_events_claim ON oauth_events(claim_until, id)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS clipboard_payloads (token TEXT PRIMARY KEY, payload TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_clipboard_expiry ON clipboard_payloads(expires_at)")
     return conn
 
 
