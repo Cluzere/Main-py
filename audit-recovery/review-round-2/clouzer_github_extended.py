@@ -235,6 +235,12 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
         elif key == "workflow_id":
             # GitHub accepts either a numeric workflow ID or a workflow filename such as android.yml.
             props[key] = {"type":"string","minLength":1,"maxLength":200}
+        elif key == "next_token":
+            props[key] = {
+                "type":"string","minLength":1,"maxLength":64,
+                "pattern":r"^(?:p[1-9][0-9]*:o(?:0|[1-9][0-9]*)|[1-9][0-9]*)$",
+                "description":"Opaque continuation token returned by github_search_installed_repositories_streaming. Omit on the first call; on later calls pass the exact non-empty value returned. Stop when the response next_token is null. Keep query and limit unchanged between pages."
+            }
         elif key in {"inputs"}:
             props[key] = {"type":"object","additionalProperties":{"type":"string"}}
         elif key == "tree":
@@ -274,6 +280,13 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
         description = "Jalankan self-test adversarial lokal pada reader GitHub produksi: tamper konten, byte UTF-8, SHA antar-chunk, chunk terlewat, EOF prematur, next_offset hilang, dan offset tidak maju. Tidak mengubah repository."
     elif name == "github_search_branches":
         description = "Cari nama branch di satu repository. Wajib isi repository dan query; hasil mendukung pagination."
+    elif name == "github_search_installed_repositories_streaming":
+        description = (
+            "Cari repository yang dapat diakses melalui instalasi GitHub dengan pagination streaming. "
+            "Pada pemanggilan pertama, hilangkan next_token. Untuk melanjutkan, kirim ulang query dan limit "
+            "yang sama serta teruskan nilai next_token persis seperti yang dikembalikan tool; jangan membuat "
+            "atau mengubah token. Format cursor internal adalah p<page>:o<offset>. Hentikan saat next_token=null."
+        )
     elif name == "github_fetch":
         description = ("Read-only fetch for allowlisted GitHub HTTPS endpoints. Actions job/run log redirects are "
                         "restricted to approved log-storage hosts, read to EOF, and returned in bounded "
@@ -462,15 +475,25 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
         page = args.get("page", 1)
         limit = args.get("limit", args.get("per_page", 100))
         start_offset = 0
-        if name == "github_search_installed_repositories_streaming" and args.get("next_token"):
-            token = str(args["next_token"])
-            match = re.fullmatch(r"p([1-9][0-9]*):o(0|[1-9][0-9]*)", token)
-            if match:
-                page, start_offset = int(match.group(1)), int(match.group(2))
-            elif token.isdigit() and int(token) > 0:
-                page = int(token)
-            else:
-                raise ValueError("next_token repository tidak valid.")
+        if name == "github_search_installed_repositories_streaming":
+            raw_token = args.get("next_token")
+            # None/omitted means the first page. Empty strings and non-strings are
+            # malformed cursors and must not silently restart the search.
+            if raw_token is not None:
+                if not isinstance(raw_token, str) or not raw_token or len(raw_token) > 64:
+                    raise ValueError("next_token repository tidak valid.")
+                match = re.fullmatch(r"p([1-9][0-9]*):o(0|[1-9][0-9]*)", raw_token)
+                if match:
+                    page, start_offset = int(match.group(1)), int(match.group(2))
+                    if page > 2147483647 or start_offset >= 100:
+                        raise ValueError("next_token repository tidak valid.")
+                elif raw_token.isascii() and raw_token.isdigit() and int(raw_token) > 0:
+                    # Keep compatibility with legacy page-only cursors.
+                    page = int(raw_token)
+                    if page > 2147483647:
+                        raise ValueError("next_token repository tidak valid.")
+                else:
+                    raise ValueError("next_token repository tidak valid.")
         if isinstance(page, bool) or not isinstance(page, int) or page < 1:
             raise ValueError("page repository harus integer positif.")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
@@ -492,9 +515,23 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                         f"request_id={_github_request_id(response)})."
                     )
                 data = _parse_github_json(raw, response, name)
+                link_header = str(response.headers.get("Link", ""))
             if not isinstance(data, dict) or not isinstance(data.get("repositories"), list):
                 raise RuntimeError("GitHub mengembalikan daftar repository dengan schema tidak valid.")
             items = data["repositories"]
+            if name == "github_search_installed_repositories_streaming":
+                total_count = data.get("total_count")
+                if 'rel="next"' in link_header:
+                    page_has_more = True
+                elif link_header:
+                    page_has_more = False
+                elif isinstance(total_count, int) and not isinstance(total_count, bool) and total_count >= 0:
+                    page_has_more = page_index * 100 < total_count
+                else:
+                    # Older/mocked API responses may omit both Link and total_count.
+                    page_has_more = len(items) == 100
+            else:
+                page_has_more = len(items) == 100
             scanned += len(items)
             query = str(args.get("query") or "").casefold()
             owner_prefix = str(args.get("owner_prefix") or "").casefold()
@@ -519,12 +556,12 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                     if name == "github_search_installed_repositories_streaming":
                         if item_index + 1 < len(items):
                             next_token = f"p{page_index}:o{item_index + 1}"
-                        elif len(items) >= 100:
+                        elif page_has_more:
                             next_token = f"p{page_index + 1}:o0"
                     break
             if len(matches) >= limit:
                 break
-            if len(items) < 100:
+            if not page_has_more:
                 break
             if name == "github_search_installed_repositories_streaming":
                 next_token = f"p{page_index + 1}:o0"

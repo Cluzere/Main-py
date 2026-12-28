@@ -86,6 +86,17 @@ class FakeSession:
         self.calls.append(("DELETE", url, kwargs))
         return FakeContext(self.response)
 
+class SequencedFakeSession(FakeSession):
+    """Return a distinct response for each paginated request."""
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+    def get(self, url, **kwargs):
+        self.calls.append(("GET", url, kwargs))
+        if not self.responses:
+            raise AssertionError("unexpected extra GitHub page request")
+        return FakeContext(self.responses.pop(0))
+
 
 def git_blob_sha(raw: bytes) -> str:
     import hashlib
@@ -729,6 +740,84 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["next_token"], "p1:o2")
         self.assertEqual(third["repositories"][0]["full_name"], "owner/repo-2")
         self.assertIsNone(third["next_token"])
+
+    async def test_streaming_repository_search_crosses_page_boundary(self):
+        page_one_items = [
+            {"full_name": f"owner/repo-{i}", "name": f"repo-{i}", "owner": {"login": "owner"}}
+            for i in range(100)
+        ]
+        page_two_items = [
+            {"full_name": "owner/repo-100", "name": "repo-100", "owner": {"login": "owner"}}
+        ]
+        session = SequencedFakeSession([
+            FakeResponse(payload={"total_count": 101, "repositories": page_one_items},
+                         headers={"Link": '<https://api.github.com/installation/repositories?page=2>; rel="next"'}),
+            FakeResponse(payload={"total_count": 101, "repositories": page_two_items}),
+        ])
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            first = await ext.execute_extended_github_tool(
+                123, "github_search_installed_repositories_streaming", {"limit": 100}, session,
+            )
+            second = await ext.execute_extended_github_tool(
+                123, "github_search_installed_repositories_streaming",
+                {"limit": 100, "next_token": first["next_token"]}, session,
+            )
+        self.assertEqual(first["count"], 100)
+        self.assertEqual(first["next_token"], "p2:o0")
+        self.assertEqual(second["repositories"][0]["full_name"], "owner/repo-100")
+        self.assertIsNone(second["next_token"])
+        self.assertFalse(second["has_more"])
+        self.assertIn("page=1", session.calls[0][1])
+        self.assertIn("page=2", session.calls[1][1])
+        self.assertEqual(session.responses, [])
+
+    async def test_streaming_repository_search_exact_full_final_page_is_eof(self):
+        items = [
+            {"full_name": f"owner/repo-{i}", "name": f"repo-{i}", "owner": {"login": "owner"}}
+            for i in range(100)
+        ]
+        session = FakeSession(FakeResponse(payload={"total_count": 100, "repositories": items}))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_search_installed_repositories_streaming", {"limit": 100}, session,
+            )
+        self.assertEqual(result["count"], 100)
+        self.assertIsNone(result["next_token"])
+        self.assertFalse(result["has_more"])
+        self.assertEqual(len(session.calls), 1)
+
+    async def test_streaming_repository_search_rejects_empty_and_malformed_tokens(self):
+        invalid_tokens = ["", " ", "garbage", "p0:o0", "p1:o100", "p1:o-1", "999999999999999999999999"]
+        for token in invalid_tokens:
+            with self.subTest(token=token):
+                session = FakeSession(FakeResponse(payload={"repositories": []}))
+                with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+                    with self.assertRaisesRegex(ValueError, "next_token repository tidak valid"):
+                        await ext.execute_extended_github_tool(
+                            123, "github_search_installed_repositories_streaming",
+                            {"limit": 1, "next_token": token}, session,
+                        )
+                self.assertEqual(session.calls, [])
+
+    async def test_streaming_repository_search_accepts_null_token_as_first_page(self):
+        item = {"full_name": "owner/repo", "name": "repo", "owner": {"login": "owner"}}
+        session = FakeSession(FakeResponse(payload={"total_count": 1, "repositories": [item]}))
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_search_installed_repositories_streaming",
+                {"limit": 1, "next_token": None}, session,
+            )
+        self.assertEqual(result["repositories"][0]["full_name"], "owner/repo")
+        self.assertIsNone(result["next_token"])
+
+    def test_streaming_repository_search_schema_documents_opaque_cursor(self):
+        tool = {item["name"]: item for item in ext.extended_github_tools()}[
+            "github_search_installed_repositories_streaming"
+        ]
+        token_schema = tool["parameters"]["properties"]["next_token"]
+        self.assertEqual(token_schema["minLength"], 1)
+        self.assertEqual(token_schema["maxLength"], 64)
+        self.assertIn("persis seperti yang dikembalikan tool", tool["description"])
 
     async def test_search_branches_uses_repository_branches_endpoint(self):
         session = FakeSession(FakeResponse(payload=[
