@@ -317,13 +317,14 @@ async def read_complete_github_file(
             final = first_result or {}
             final.update({
                 "content": final_content,
-                "offset": start_offset,
+                "offset": 0,
                 "next_offset": None,
                 "complete": True,
                 "truncated": False,
                 "chunks_read": chunk_count,
                 "total_chars": total_chars,
                 "sha": expected_sha,
+                "size_bytes": expected_size_bytes,
             })
             return final
         if complete is not False:
