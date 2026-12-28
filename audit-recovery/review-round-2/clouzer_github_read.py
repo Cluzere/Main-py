@@ -212,7 +212,7 @@ async def read_complete_github_file(
         if len(final_bytes) != expected_size_bytes:
             raise RuntimeError("Checkpoint EOF tidak cocok dengan ukuran byte GitHub.")
         computed_blob_sha = hashlib.sha1(
-            b"blob " + str(len(final_bytes)).encode("ascii") + b"\\0" + final_bytes,
+            b"blob " + str(len(final_bytes)).encode("ascii") + b"\0" + final_bytes,
             usedforsecurity=False,
         ).hexdigest()
         if computed_blob_sha.casefold() != str(expected_sha).casefold():
