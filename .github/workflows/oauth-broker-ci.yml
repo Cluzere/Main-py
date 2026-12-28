@@ -1,0 +1,23 @@
+name: X Systems OAuth Broker CI
+on:
+  push:
+    branches: [oauth-https-broker-xsystems]
+  pull_request:
+    branches: [audit-recovery-gpt-2026-11-23]
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install website test dependency
+        run: python -m pip install --upgrade pip Flask
+      - name: Compile changed Python modules
+        run: |
+          python -m compileall -q xsystems-oauth/app.py xsystems-oauth/test_app.py
+          python -m compileall -q audit-recovery/review-round-2/clouzer_box_oauth.py audit-recovery/review-round-2/clouzer_github_app.py audit-recovery/review-round-2/clouzer_oauth_broker.py audit-recovery/review-round-2/clouzer_clipboard.py audit-recovery/review-round-2/revisi_audit_final_main.py
+      - name: Test website callback queue and clipboard
+        working-directory: xsystems-oauth
+        run: python -m unittest -v test_app.py
