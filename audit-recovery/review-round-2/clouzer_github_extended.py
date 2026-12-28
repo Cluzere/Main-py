@@ -7,6 +7,7 @@ Discord dispatcher can require one-shot user approval.
 from __future__ import annotations
 
 import json
+import base64
 import re
 import io
 import zipfile
@@ -628,9 +629,9 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                     decoded = raw.decode("utf-8")
                     return {"url":str(response.url),"content_type":content_type,"content":decoded,"encoding":"utf-8"}
                 except UnicodeDecodeError:
-                    import base64
+                    import base64 as _base64
                     return {"url":str(response.url),"content_type":content_type,
-                            "content":base64.b64encode(raw).decode("ascii"),"encoding":"base64"}
+                            "content":_base64.b64encode(raw).decode("ascii"),"encoding":"base64"}
         raise RuntimeError("Unduhan attachment GitHub tidak selesai.")
     if name in {"github_list_pull_request_review_threads","github_resolve_review_thread",
                 "github_unresolve_review_thread","github_enable_auto_merge"}:
