@@ -285,13 +285,6 @@ async def read_complete_github_file(
                 raise RuntimeError("GitHub menandai file selesai tetapi masih mengirim next_offset.")
             if offset + len(content) != total_chars:
                 raise RuntimeError("Panjang konten akhir tidak cocok dengan total_chars; file belum terverifikasi lengkap.")
-            if progress_callback is not None:
-                await progress_callback({
-                    "repository": repository, "path": path, "chunk": chunk_count,
-                    "read_chars": read_chars, "total_chars": total_chars, "complete": True,
-                    "chunk_content": content, "offset": offset, "next_offset": None,
-                    "sha": sha, "size_bytes": size_bytes, "chunks_read": chunk_count,
-                })
             final_content = "".join(chunks)
             final_bytes = final_content.encode("utf-8")
             if len(final_bytes) != expected_size_bytes:
@@ -306,6 +299,13 @@ async def read_complete_github_file(
                     "Git blob SHA-1 hasil perhitungan ulang tidak cocok dengan SHA GitHub; "
                     "konten yang diterima tidak identik dengan blob kanonis."
                 )
+            if progress_callback is not None:
+                await progress_callback({
+                    "repository": repository, "path": path, "chunk": chunk_count,
+                    "read_chars": read_chars, "total_chars": total_chars, "complete": True,
+                    "chunk_content": content, "offset": offset, "next_offset": None,
+                    "sha": sha, "size_bytes": size_bytes, "chunks_read": chunk_count,
+                })
             final = first_result or {}
             final.update({
                 "content": final_content,
