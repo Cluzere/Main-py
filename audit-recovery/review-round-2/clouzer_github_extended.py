@@ -659,7 +659,10 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
                             "Respons GitHub lebih besar dari batas aman 4 MiB; gunakan endpoint "
                             "lebih spesifik atau paginasi agar hasil tidak terpotong."
                         )
-                raw = await _read_complete_response_body(response, effective_limit, name)
+                if name == "github_fetch":
+                    raw = await _read_complete_response_body(response, effective_limit, name)
+                else:
+                    raw = await response.content.read(effective_limit + 1)
                 if len(raw) > effective_limit:
                     raise RuntimeError(
                         f"Konten GitHub melebihi batas aman {effective_limit:,} byte; "
