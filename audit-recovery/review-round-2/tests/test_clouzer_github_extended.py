@@ -817,7 +817,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         token_schema = tool["parameters"]["properties"]["next_token"]
         self.assertEqual(token_schema["minLength"], 1)
         self.assertEqual(token_schema["maxLength"], 64)
-        self.assertIn("exact non-empty value", tool["description"])
+        self.assertIn("persis seperti yang dikembalikan tool", tool["description"])
 
     async def test_search_branches_uses_repository_branches_endpoint(self):
         session = FakeSession(FakeResponse(payload=[
