@@ -18,7 +18,7 @@ MAX_READ_CHARS = 1_500_000
 def serialize_github_tool_output(
     tool_name: str, output_text: str, max_chars: int = 30_000
 ) -> str:
-    """Keep tool output valid JSON and preserve streaming control metadata."""
+    """Keep tool output valid JSON without advancing past hidden repositories."""
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 512:
         raise ValueError("Batas output GitHub tidak valid.")
     try:
@@ -56,10 +56,14 @@ def serialize_github_tool_output(
         "repositories": [],
     }
     compact = {"success": True, "data": compact_data}
+
+    # First preserve useful metadata, but never return a partial repository page
+    # with the original cursor: that cursor points beyond the entire fetched page.
+    rich_repositories = []
     for repository in repositories:
         if not isinstance(repository, dict):
             continue
-        item = {
+        rich_repositories.append({
             "full_name": str(repository.get("full_name") or "")[:220],
             "name": str(repository.get("name") or "")[:160],
             "private": repository.get("private"),
@@ -67,22 +71,39 @@ def serialize_github_tool_output(
             "description": str(repository.get("description") or "")[:500],
             "owner": str(repository.get("owner") or "")[:120],
             "archived": repository.get("archived"),
-        }
-        compact_data["repositories"].append(item)
-        compact_data["returned_count"] += 1
-        if len(json.dumps(compact, ensure_ascii=False, separators=(",", ":"))) > max_chars:
-            compact_data["repositories"].pop()
-            compact_data["returned_count"] -= 1
-            break
-    compact_data["repositories_truncated"] = compact_data["returned_count"] < len(repositories)
+        })
+    compact_data["repositories"] = rich_repositories
+    compact_data["returned_count"] = len(rich_repositories)
+    compact_data["repositories_truncated"] = len(rich_repositories) < len(repositories)
+    result = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    if len(result) <= max_chars:
+        return result
+
+    # Descriptions and redundant owner/name fields are expendable; repository
+    # identity is not. Keep every valid full_name so the preserved cursor cannot
+    # skip results that were hidden only by output compaction.
+    minimal_repositories = []
+    for repository in repositories:
+        if not isinstance(repository, dict):
+            continue
+        full_name = str(repository.get("full_name") or "")[:220]
+        if not full_name:
+            continue
+        item = {"full_name": full_name}
+        if isinstance(repository.get("private"), bool):
+            item["private"] = repository["private"]
+        if isinstance(repository.get("archived"), bool):
+            item["archived"] = repository["archived"]
+        minimal_repositories.append(item)
+    compact_data["repositories"] = minimal_repositories
+    compact_data["returned_count"] = len(minimal_repositories)
+    compact_data["repositories_truncated"] = len(minimal_repositories) < len(repositories)
     result = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
     if len(result) > max_chars:
-        minimal = {"success": True, "data": {
-            "next_token": source.get("next_token"), "has_more": source.get("has_more") is True,
-            "count": source.get("count", len(repositories)), "scanned": source.get("scanned", 0),
-            "repositories": [], "returned_count": 0, "repositories_truncated": bool(repositories),
-        }}
-        result = json.dumps(minimal, ensure_ascii=False, separators=(",", ":"))
+        return json.dumps(
+            {"success": False, "reason": "Daftar repository tidak muat dalam batas output; kecilkan limit pencarian.", "truncated": True},
+            ensure_ascii=False,
+        )
     return result
 
 
