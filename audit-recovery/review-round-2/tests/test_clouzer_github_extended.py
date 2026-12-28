@@ -1069,5 +1069,21 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         sleep.assert_awaited_once()
 
 
+    async def test_github_fetch_reads_large_text_body_to_eof_not_one_partial_read(self):
+        content = ("complete GitHub fetch body\\n" * 1200).encode("utf-8")
+        response = PartialBodyResponse(content)
+        response.url = "https://raw.githubusercontent.com/owner/repo/main/README.md"
+        session = FakeSession(response)
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            result = await ext.execute_extended_github_tool(
+                123, "github_fetch",
+                {"url": response.url, "max_bytes": 1024}, session,
+            )
+        self.assertEqual(result["content"], content.decode("utf-8"))
+        self.assertEqual(response.content.read_calls, 0)
+        self.assertEqual(response.content.iter_calls, 1)
+        self.assertGreater(response.content.yielded, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
