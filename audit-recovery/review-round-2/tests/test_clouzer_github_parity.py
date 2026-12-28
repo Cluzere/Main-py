@@ -60,6 +60,10 @@ class GitHubParityExecutionTests(unittest.IsolatedAsyncioTestCase):
         class Content:
             async def read(self, limit):
                 return b"diff --git a/README.md b/README.md\\n+ok"
+            async def iter_chunked(self, chunk_size):
+                raw = b"diff --git a/README.md b/README.md\\n+ok"
+                for offset in range(0, len(raw), chunk_size):
+                    yield raw[offset:offset + chunk_size]
         class Response:
             status = 200
             headers = {"X-GitHub-Request-Id":"DIFF123"}
