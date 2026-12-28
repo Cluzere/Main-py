@@ -21,7 +21,7 @@ from urllib.parse import quote, urlencode, urlsplit, urljoin
 import aiohttp
 
 from clouzer_github_app import (
-    API, MAX_RESPONSE_BYTES, _headers, _github_request_id, _parse_github_json,
+    API, MAX_RESPONSE_BYTES, MAX_FILE_BYTES, _headers, _github_request_id, _parse_github_json,
     _installation_token_with_permissions,
 )
 
