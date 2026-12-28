@@ -60,13 +60,16 @@ jobs:
           echo "CLOUZER_AUDIT_PACKAGE=$fixture" >> "$GITHUB_ENV"
       - name: Run candidate archive regression tests
         run: python -m unittest discover -s tests -p "test_audit_candidate_*.py" -v
-      - name: Run existing audit regression tests when present
-        run: |
-          if [ -d audit-recovery/review-round-2 ] && ls audit-recovery/review-round-2/test_*.py >/dev/null 2>&1; then
-            timeout 20m python -m unittest discover -s audit-recovery/review-round-2 -p "test_*.py" -v
-          else
-            echo "No prior round-2 test modules found; focused candidate tests remain mandatory."
-          fi
+      - name: Run core audit regression tests
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_audit_regressions.py" -v
+      - name: Run GitHub continuation retry regressions
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_github_continuation_retry.py" -v
+      - name: Run identity prompt regressions
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_identity_prompt.py" -v
+      - name: Run Pillow security regressions
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_pillow_security.py" -v
+      - name: Run stream resume regressions
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_stream_resume.py" -v
 
       - name: Run GitHub integration regression tests
         run: timeout 15m python -m unittest discover -s audit-recovery/review-round-2/tests -p "test_*.py" -v
