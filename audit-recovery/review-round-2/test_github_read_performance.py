@@ -9,7 +9,7 @@ from clouzer_github_read import (
 
 def git_blob_sha(text):
     raw = text.encode("utf-8")
-    header = b"blob " + str(len(raw)).encode("ascii") + b"\\0"
+    header = b"blob " + str(len(raw)).encode("ascii") + b"\0"
     return hashlib.sha1(header + raw, usedforsecurity=False).hexdigest()
 
 
@@ -86,12 +86,10 @@ class GitHubReadPerformanceRegressionTests(unittest.IsolatedAsyncioTestCase):
         async def execute_tool(user_id, tool_name, args, session):
             offset = args["offset"]
             end = min(len(source), offset + 1000)
-            if offset:
-                end += 1
             part = source[offset:end]
             return {
                 "content": part, "offset": offset,
-                "next_offset": end if end < len(source) else None,
+                "next_offset": end + 1 if end < len(source) else None,
                 "total_chars": len(source), "size_bytes": len(source),
                 "sha": git_blob_sha(source), "complete": end == len(source),
                 "truncated": end < len(source),
