@@ -219,6 +219,35 @@ def acknowledge_event():
         db.execute("DELETE FROM oauth_events WHERE id=?", (int(event_id),))
     return ("", 204, {"Cache-Control": "no-store"})
 
+@app.post("/api/clipboard/create")
+def create_clipboard():
+    if not _valid_api_request():
+        return jsonify({"error": "unauthorized"}), 401
+    body = request.get_json(silent=True) or {}
+    payload = body.get("payload")
+    if not isinstance(payload, str) or not payload.strip() or len(payload) > 200_000:
+        return jsonify({"error": "invalid_payload"}), 400
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    with _db() as db:
+        db.execute("DELETE FROM clipboard_payloads WHERE expires_at <= ?", (now,))
+        db.execute("INSERT INTO clipboard_payloads(token,payload,created_at,expires_at) VALUES(?,?,?,?)",
+                   (token, payload, now, now + 300))
+    return jsonify({"token": token, "expires_in": 300}), 201, {"Cache-Control": "no-store"}
+
+
+@app.get("/clipboard/<token>")
+def clipboard_page(token):
+    with _db() as db:
+        row = db.execute("SELECT payload FROM clipboard_payloads WHERE token=? AND expires_at>?",
+                         (token, int(time.time()))).fetchone()
+    if not row:
+        return Response("Clipboard session expired.", status=410, content_type="text/plain")
+    return Response(row["payload"], content_type="text/plain; charset=utf-8",
+                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+                             "X-Content-Type-Options": "nosniff"})
+
+
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.getenv("PORT", "26011")))
