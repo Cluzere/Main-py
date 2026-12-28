@@ -44,6 +44,7 @@ from clouzer_github_read import (
     github_read_request_metadata,
     github_requested_file_matches,
     select_github_read_recovery_tools,
+    serialize_github_tool_output,
 )
 from clouzer_file_creation import (
     detect_requested_file_format,
@@ -2114,8 +2115,9 @@ class AIResumeView(discord.ui.View):
                             if not recovery_tools:
                                 raise RuntimeError("Katalog tool pembacaan GitHub tidak tersedia untuk operasi yang masih tertunda.")
                         allowed_read_names = {
-                            "github_list_repositories", "github_get_repository_tree",
-                            "github_list_directory", "github_read_file", "github_read_file_segment",
+                            "github_list_repositories", "github_search_installed_repositories_streaming",
+                            "github_get_repository_tree", "github_list_directory",
+                            "github_read_file", "github_read_file_segment",
                         }
                         for pending_index, pending_call in enumerate(pending_calls, 1):
                             if not isinstance(pending_call, dict):
@@ -2166,7 +2168,15 @@ class AIResumeView(discord.ui.View):
                                 {
                                     "type": "function_call_output",
                                     "call_id": call_id,
-                                    "output": json.dumps({"success": True, "data": tool_result}, ensure_ascii=False)[:500000 if tool_name == "github_read_file" else 30000],
+                                    "output": (
+                                        json.dumps({"success": True, "data": tool_result}, ensure_ascii=False)[:500000]
+                                        if tool_name == "github_read_file"
+                                        else serialize_github_tool_output(
+                                            tool_name,
+                                            json.dumps({"success": True, "data": tool_result}, ensure_ascii=False),
+                                            30000,
+                                        )
+                                    ),
                                 },
                             ])
                             checkpoint["extra_input"] = history
@@ -7466,9 +7476,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     )
                                     if remaining_read_budget < 1000:
                                         raise GitHubReadContextBudgetExceeded(1000, remaining_read_budget)
-                                    requested_file_chunk = github_args.get("max_chars", 250_000)
+                                    requested_file_chunk = github_args.get("max_chars", 300_000)
                                     if isinstance(requested_file_chunk, bool) or not isinstance(requested_file_chunk, int):
-                                        requested_file_chunk = 250_000
+                                        requested_file_chunk = 300_000
                                     github_args["max_chars"] = min(requested_file_chunk, remaining_read_budget)
                                     result = await read_complete_github_file(
                                         execute_github_tool,
@@ -7582,8 +7592,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         failed_tool_name or "GitHub tool"
                                     ) + ": " + type(plugin_exc).__name__ + ": " + github_error_text[:300]
                                     if failed_tool_name in {
-                                        "github_list_repositories", "github_get_repository_tree",
-                                        "github_list_directory", "github_read_file", "github_read_file_segment",
+                                        "github_list_repositories", "github_search_installed_repositories_streaming",
+                                        "github_get_repository_tree", "github_list_directory",
+                                        "github_read_file", "github_read_file_segment",
                                     } and call_id:
                                         github_failed_calls.append(copy.deepcopy(github_call))
                                 if failed_tool_name in {"github_read_file", "github_read_file_segment"} and failed_path:
@@ -7602,7 +7613,11 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     {
                                         "type": "function_call_output",
                                         "call_id": call_id,
-                                        "output": result_text[:MAX_GITHUB_READ_CONTEXT_CHARS + 50_000] if github_call.get("name") == "github_read_file" else result_text[:30000],
+                                        "output": (
+                                            result_text[:MAX_GITHUB_READ_CONTEXT_CHARS + 50_000]
+                                            if github_call.get("name") == "github_read_file"
+                                            else serialize_github_tool_output(github_call.get("name", ""), result_text, 30000)
+                                        ),
                                     },
                                 ])
                         github_history.extend(round_outputs)
