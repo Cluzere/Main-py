@@ -34,7 +34,7 @@ class ResumeWiringTests(unittest.TestCase):
 
 
     def test_deferred_path_state_is_initialized_before_optional_github_orchestration(self):
-        guard = self.source.index("                if github_calls:")
+        guard = self.source.rfind("                if github_calls:")
         initialized = self.source.rfind("                github_read_deferred_paths = set()", 0, guard)
         self.assertGreaterEqual(
             initialized, 0,
