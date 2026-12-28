@@ -105,7 +105,7 @@ def git_blob_sha(raw: bytes) -> str:
 
 
 class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
-    def test_streaming_search_output_keeps_cursor_and_valid_json_after_compaction(self):
+    def test_streaming_search_output_keeps_all_repositories_and_cursor_after_compaction(self):
         payload = {"success": True, "data": {
             "repositories": [
                 {"full_name": f"owner/repo-{i}", "name": f"repo-{i}", "private": False,
@@ -114,16 +114,22 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             ],
             "count": 80, "scanned": 100, "next_token": "p2:o37", "has_more": True, "page": 1,
         }}
+        raw = json.dumps(payload, ensure_ascii=False)
+        self.assertGreater(len(raw), 30000)
         serialized = ghread.serialize_github_tool_output(
-            "github_search_installed_repositories_streaming", json.dumps(payload, ensure_ascii=False), 30000
+            "github_search_installed_repositories_streaming", raw, 30000
         )
         decoded = json.loads(serialized)
+        data = decoded["data"]
         self.assertLessEqual(len(serialized), 30000)
-        self.assertEqual(decoded["data"]["next_token"], "p2:o37")
-        self.assertTrue(decoded["data"]["has_more"])
-        self.assertEqual(decoded["data"]["count"], 80)
-        self.assertTrue(decoded["data"]["repositories_truncated"])
-        self.assertLess(decoded["data"]["returned_count"], 80)
+        self.assertEqual(data["next_token"], "p2:o37")
+        self.assertTrue(data["has_more"])
+        self.assertEqual(data["count"], 80)
+        self.assertFalse(data["repositories_truncated"])
+        self.assertEqual(data["returned_count"], 80)
+        self.assertEqual([item["full_name"] for item in data["repositories"]],
+                         [f"owner/repo-{i}" for i in range(80)])
+        self.assertTrue(all("description" not in item for item in data["repositories"]))
 
     def test_streaming_search_output_without_overflow_is_preserved(self):
         payload = {"success": True, "data": {"repositories": [], "count": 0,
