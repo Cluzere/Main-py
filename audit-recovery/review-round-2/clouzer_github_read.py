@@ -261,3 +261,92 @@ def select_github_read_recovery_tools(tools: list[dict[str, Any]]) -> list[dict[
         tool for tool in tools
         if isinstance(tool, dict) and tool.get("name") in GITHUB_READ_RECOVERY_TOOLS
     ]
+
+
+async def run_github_integrity_self_tests() -> dict[str, Any]:
+    """Execute deterministic adversarial checks against the production chunk reader."""
+    cases: list[dict[str, Any]] = []
+
+    async def run_case(name: str, responses: list[dict[str, Any]], should_reject: bool) -> None:
+        position = 0
+
+        async def fake_execute(user_id: int, tool_name: str, args: dict[str, Any], session: Any) -> dict[str, Any]:
+            nonlocal position
+            if position >= len(responses):
+                raise AssertionError("Reader requested an unexpected extra chunk.")
+            item = dict(responses[position])
+            position += 1
+            return item
+
+        rejected = False
+        error = None
+        try:
+            await read_complete_github_file(
+                fake_execute, 1, {"repository": "self-test/repo", "path": "fixture.txt", "max_chars": 1000},
+                object(),
+            )
+        except Exception as exc:
+            rejected = True
+            error = f"{type(exc).__name__}: {str(exc)[:180]}"
+        passed = rejected is should_reject
+        cases.append({
+            "name": name,
+            "passed": passed,
+            "expected_rejection": should_reject,
+            "rejected": rejected,
+            "error": error,
+        })
+
+    def response(content: str, offset: int, total: int, sha: str, size: int,
+                 complete: bool, next_offset: int | None) -> dict[str, Any]:
+        return {
+            "content": content, "offset": offset, "total_chars": total, "sha": sha,
+            "size_bytes": size, "complete": complete, "truncated": not complete,
+            "next_offset": next_offset,
+        }
+
+    valid = "café-integrity"
+    valid_raw = valid.encode("utf-8")
+    valid_sha = hashlib.sha1(b"blob " + str(len(valid_raw)).encode("ascii") + b"\0" + valid_raw).hexdigest()
+    await run_case("valid_utf8_blob", [response(valid, 0, len(valid), valid_sha, len(valid_raw), True, None)], False)
+
+    canonical = "original-data"
+    altered = "tampered-data"
+    canonical_raw = canonical.encode("utf-8")
+    canonical_sha = hashlib.sha1(b"blob " + str(len(canonical_raw)).encode("ascii") + b"\0" + canonical_raw).hexdigest()
+    await run_case("same_length_content_tamper", [response(altered, 0, len(canonical), canonical_sha, len(canonical_raw), True, None)], True)
+
+    unicode_text = "café"
+    unicode_raw = unicode_text.encode("utf-8")
+    unicode_sha = hashlib.sha1(b"blob " + str(len(unicode_raw)).encode("ascii") + b"\0" + unicode_raw).hexdigest()
+    await run_case("utf8_byte_length_mismatch", [response(unicode_text, 0, len(unicode_text), unicode_sha, len(unicode_raw) - 1, True, None)], True)
+
+    multi = "A" * 1001
+    multi_raw = multi.encode("utf-8")
+    multi_sha = hashlib.sha1(b"blob " + str(len(multi_raw)).encode("ascii") + b"\0" + multi_raw).hexdigest()
+    await run_case("sha_changed_between_chunks", [
+        response(multi[:1000], 0, len(multi), multi_sha, len(multi_raw), False, 1000),
+        response(multi[1000:], 1000, len(multi), "f" * 40, len(multi_raw), True, None),
+    ], True)
+
+    gap = "abcdef"
+    gap_raw = gap.encode("utf-8")
+    gap_sha = hashlib.sha1(b"blob " + str(len(gap_raw)).encode("ascii") + b"\0" + gap_raw).hexdigest()
+    await run_case("skipped_chunk_offset", [response("abc", 0, len(gap), gap_sha, len(gap_raw), False, 4)], True)
+
+    premature = "abcdef"
+    premature_raw = premature.encode("utf-8")
+    premature_sha = hashlib.sha1(b"blob " + str(len(premature_raw)).encode("ascii") + b"\0" + premature_raw).hexdigest()
+    await run_case("premature_eof", [response("abc", 0, len(premature), premature_sha, len(premature_raw), True, None)], True)
+
+    await run_case("missing_next_offset", [response("abc", 0, 6, "a" * 40, 6, False, None)], True)
+    await run_case("non_advancing_offset", [response("abc", 0, 6, "a" * 40, 6, False, 0)], True)
+
+    return {
+        "executed": len(cases),
+        "passed": sum(1 for item in cases if item["passed"]),
+        "failed": sum(1 for item in cases if not item["passed"]),
+        "all_passed": all(item["passed"] for item in cases),
+        "cases": cases,
+        "execution": "production_read_complete_github_file_with_deterministic_fake_GitHub_responses",
+    }
