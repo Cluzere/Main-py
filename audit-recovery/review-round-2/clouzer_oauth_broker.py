@@ -51,7 +51,7 @@ async def _process_event(event: dict, oauth_app) -> bool:
         # installation lookup, and local installation-store write path.
         response = await _github_callback(SimpleNamespace(query=query, app=oauth_app))
         if getattr(response, "status", 500) >= 500:
-            raise RuntimeError("GitHub callback processing failed transiently.")
+            raise aiohttp.ClientError("GitHub callback processing failed transiently.")
         if getattr(response, "status", 400) >= 400:
             log.warning("Rejected invalid or expired GitHub OAuth callback event.")
         return True
