@@ -71,7 +71,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
                 "offset": offset,
                 "next_offset": end if end < len(source) else None,
                 "total_chars": len(source),
-                "sha": "stable-sha",
+                "sha": self.git_blob_sha(source), "size_bytes": len(source.encode("utf-8")),
                 "complete": end >= len(source),
                 "truncated": end < len(source),
             }
@@ -97,7 +97,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
                 "offset": offset,
                 "next_offset": end if end < len(source) else None,
                 "total_chars": len(source),
-                "sha": "stable-sha",
+                "sha": self.git_blob_sha(source), "size_bytes": len(source.encode("utf-8")),
                 "complete": end >= len(source),
                 "truncated": end < len(source),
             }
@@ -194,7 +194,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_missing_next_offset(self):
         async def execute(user_id, tool_name, args, session):
             return {"content": "abc", "offset": 0, "next_offset": None,
-                    "total_chars": 5, "sha": "sha", "complete": False, "truncated": True}
+                    "total_chars": 5, "sha": "a" * 40, "size_bytes": 5, "complete": False, "truncated": True}
         with self.assertRaisesRegex(RuntimeError, "next_offset"):
             await read_complete_github_file(
                 execute, 42, {"repository": "owner/repo", "path": "x.md"}, object()
@@ -239,7 +239,7 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
             return {
                 "content": source[offset:end], "offset": offset,
                 "next_offset": end if end < len(source) else None,
-                "total_chars": len(source), "sha": "verified-blob-sha",
+                "total_chars": len(source), "sha": self.git_blob_sha(source), "size_bytes": len(source.encode("utf-8")),
                 "complete": end >= len(source), "truncated": end < len(source),
             }
 
