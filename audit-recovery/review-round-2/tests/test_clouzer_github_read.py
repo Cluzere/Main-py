@@ -381,6 +381,23 @@ if __name__ == "__main__":
 
 
 class GitHubContinuationRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_opt_in_failure_injection_fails_once_then_calls_continuation_once(self):
+        attempts = 0
+        async def continuation():
+            nonlocal attempts
+            attempts += 1
+            return "ok"
+        sleeps = []
+        async def fake_sleep(delay):
+            sleeps.append(delay)
+        result = await run_github_continuation_with_retry(
+            continuation, sleep=fake_sleep, retry_delay=0.8, max_attempts=2,
+            fail_first_attempt=True,
+        )
+        self.assertEqual(result, "ok")
+        self.assertEqual(attempts, 1)
+        self.assertEqual(sleeps, [0.8])
+
     async def test_transient_failure_retries_same_history_without_replaying_tools(self):
         history = [
             {"type": "function_call", "name": "github_read_file", "call_id": "read-1"},
@@ -467,7 +484,8 @@ class GitHubContinuationRuntimeWiringTests(unittest.TestCase):
     def test_runtime_retries_model_continuation_with_accumulated_history(self):
         runtime = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
         source = runtime.read_text(encoding="utf-8")
-        self.assertIn("from clouzer_github_continuation import run_github_continuation_with_retry", source)
+        self.assertIn("from clouzer_github_continuation import (", source)
+        self.assertIn("run_github_continuation_with_retry,", source)
         self.assertIn("plugin_follow_text, next_calls = await run_github_continuation_with_retry(", source)
         self.assertIn("extra_input=github_history", source)
         self.assertIn("additional_tools=turn_plugin_tools", source)
@@ -479,3 +497,34 @@ class GitHubContinuationRuntimeWiringTests(unittest.TestCase):
         tool_loop = source.index("for github_index, github_call in enumerate(pending_github_calls")
         self.assertLess(tool_loop, helper_call)
         self.assertIn("github_history.extend(round_outputs)", source)
+
+
+class GitHubContinuationFaultInjectionGateTests(unittest.TestCase):
+    def test_requires_both_environment_flag_and_explicit_prompt_marker(self):
+        from clouzer_github_continuation import (
+            GITHUB_CONTINUATION_TEST_MARKER,
+            should_inject_github_continuation_test_failure,
+        )
+        self.assertTrue(should_inject_github_continuation_test_failure(
+            "1", "please run " + GITHUB_CONTINUATION_TEST_MARKER
+        ))
+        self.assertFalse(should_inject_github_continuation_test_failure(
+            "0", "please run " + GITHUB_CONTINUATION_TEST_MARKER
+        ))
+        self.assertFalse(should_inject_github_continuation_test_failure(
+            "1", "ordinary GitHub read request"
+        ))
+        self.assertFalse(should_inject_github_continuation_test_failure(
+            None, "please run " + GITHUB_CONTINUATION_TEST_MARKER
+        ))
+
+    def test_runtime_wires_one_shot_injection_inside_retry_operation(self):
+        runtime = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
+        source = runtime.read_text(encoding="utf-8")
+        self.assertIn('os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE")', source)
+        self.assertIn("should_inject_github_continuation_test_failure(", source)
+        self.assertIn("fail_first_attempt=inject_test_failure", source)
+        helper = Path(__file__).resolve().parents[1] / "clouzer_github_continuation.py"
+        helper_source = helper.read_text(encoding="utf-8")
+        self.assertIn("simulated first-attempt interruption", helper_source)
+        self.assertIn("plugin_follow_text, next_calls = await run_github_continuation_with_retry(", source)

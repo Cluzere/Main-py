@@ -33,7 +33,10 @@ from clouzer_workload import WorkloadManager, WorkloadQueueFull
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
 from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
 from clouzer_github_finalization import synthesize_github_final_response
-from clouzer_github_continuation import run_github_continuation_with_retry
+from clouzer_github_continuation import (
+    run_github_continuation_with_retry,
+    should_inject_github_continuation_test_failure,
+)
 from clouzer_github_read import (
     read_complete_github_file,
     GitHubReadContextBudgetExceeded,
@@ -2605,6 +2608,13 @@ class AIResponseView(discord.ui.View):
                     github_round = 0
                     github_total_calls = 0
                     github_read_context_chars = 0
+                    # Explicit, one-shot runtime fault injection for verifying the
+                    # continuation retry path. It requires BOTH a temporary env flag
+                    # and a unique marker in the user's request.
+                    github_continuation_test_fail_pending = should_inject_github_continuation_test_failure(
+                        os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE"),
+                        str(original_messages),
+                    )
                     while pending_github_calls and github_round < 16 and github_total_calls < 64:
                         github_round += 1
                         round_outputs = []
@@ -7615,6 +7625,13 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     content="◉ **GitHub** · koneksi kelanjutan terputus; mencoba ulang tanpa mengulang file yang sudah berhasil dibaca.",
                                 )
 
+                            inject_test_failure = github_continuation_test_fail_pending
+                            github_continuation_test_fail_pending = False
+                            if inject_test_failure:
+                                logging.warning(
+                                    "[GITHUB-READ-ORCHESTRATION] user_id=%s injected_test_failure=continuation_once",
+                                    user.id,
+                                )
                             plugin_follow_text, next_calls = await run_github_continuation_with_retry(
                                 lambda: self.run_responses_ai(
                                     payload_messages,
@@ -7632,6 +7649,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 on_retry=_on_github_continuation_retry,
                                 retry_delay=0.8,
                                 max_attempts=2,
+                                fail_first_attempt=inject_test_failure,
                             )
                             if plugin_follow_text:
                                 reply_text = plugin_follow_text
