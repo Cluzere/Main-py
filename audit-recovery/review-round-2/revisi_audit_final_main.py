@@ -7379,7 +7379,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE"),
                         github_user_request_text,
                     )
-                    logging.info(
+                    # WARNING is intentional: the default runtime log level may hide INFO.
+                    # Emit only booleans so the opt-in test gate can be verified safely.
+                    logging.warning(
                         "[GITHUB-READ-ORCHESTRATION] fault_injection_gate env_enabled=%s marker_present=%s armed=%s",
                         str(os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE") or "").strip() == "1",
                         "[CLOUZER-CONTINUATION-FAIL-ONCE-TEST]" in github_user_request_text,
