@@ -30,16 +30,31 @@ class FakeResponse:
         return self.content.raw
 
 
+class PartialStreamContent:
+    """A single read is partial, but iter_chunked yields the complete body to EOF."""
+    def __init__(self, raw):
+        self.raw = raw
+        self.read_calls = 0
+        self.iter_calls = 0
+        self.yielded = 0
+    async def read(self, limit):
+        self.read_calls += 1
+        return self.raw[:min(limit, 8192)]
+    async def iter_chunked(self, chunk_size):
+        self.iter_calls += 1
+        for offset in range(0, len(self.raw), min(chunk_size, 4096)):
+            self.yielded += 1
+            yield self.raw[offset:offset + min(chunk_size, 4096)]
+
+
 class PartialBodyResponse(FakeResponse):
-    """Simulate a streaming body where content.read(n) returns only an early chunk."""
     def __init__(self, raw):
         super().__init__(raw=raw)
-        self.full_raw = raw
-        self.content = FakeContent(raw[:8192])
+        self.content = PartialStreamContent(raw)
         self.read_called = False
     async def read(self):
         self.read_called = True
-        return self.full_raw
+        return self.content.raw
 
 
 class FakeContext:
@@ -70,6 +85,11 @@ class FakeSession:
     def delete(self, url, **kwargs):
         self.calls.append(("DELETE", url, kwargs))
         return FakeContext(self.response)
+
+
+def git_blob_sha(raw: bytes) -> str:
+    import hashlib
+    return hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + bytes([0]) + raw, usedforsecurity=False).hexdigest()
 
 
 class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
@@ -409,7 +429,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             "type": "file",
             "encoding": "base64",
             "content": base64.b64encode(file_content).decode("ascii"),
-            "sha": "d" * 40,
+            "sha": git_blob_sha(file_content),
         }
         raw = json.dumps(contents_payload).encode("utf-8")
         response = PartialBodyResponse(raw)
@@ -424,7 +444,9 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
                  "path": "MASTER_MEMORY_PLUGIN.md", "ref": "main", "max_chars": 12000},
                 session,
             )
-        self.assertTrue(response.read_called)
+        self.assertEqual(response.content.iter_calls, 1)
+        self.assertGreater(response.content.yielded, 1)
+        self.assertEqual(response.content.read_calls, 0)
         self.assertEqual(result["total_chars"], len(file_content.decode("utf-8")))
         self.assertEqual(result["content"], file_content.decode("utf-8")[:12000])
         self.assertFalse(result["complete"])
@@ -435,7 +457,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         file_content = ("BLOB MASTER MEMORY CONTENT\\n" * 3000).encode("utf-8")
         file_response = FakeResponse(payload={
             "type": "file", "encoding": "none", "content": "",
-            "sha": "e" * 40,
+            "sha": git_blob_sha(file_content),
         })
         blob_payload = {
             "encoding": "base64",
@@ -456,7 +478,9 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
                  "path": "MEMORY_MASTER.md", "ref": "main", "max_chars": 12000},
                 session,
             )
-        self.assertTrue(blob_response.read_called)
+        self.assertEqual(blob_response.content.iter_calls, 1)
+        self.assertGreater(blob_response.content.yielded, 1)
+        self.assertEqual(blob_response.content.read_calls, 0)
         self.assertEqual(result["total_chars"], len(file_content.decode("utf-8")))
         self.assertEqual(result["content"], file_content.decode("utf-8")[:12000])
 
@@ -467,7 +491,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             "type": "file",
             "encoding": "base64",
             "content": base64.b64encode(content).decode("ascii"),
-            "sha": "c" * 40,
+            "sha": git_blob_sha(content),
         }
         session = FakeSession(FakeResponse(payload=payload))
         with (
@@ -491,7 +515,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(first["next_offset"])
         self.assertEqual(second["offset"], first["next_offset"])
         self.assertTrue(second["content"])
-        self.assertEqual(first["sha"], "c" * 40)
+        self.assertEqual(first["sha"], git_blob_sha(content))
 
     def test_runtime_keeps_github_tools_enabled_for_multi_step_continuation(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"
@@ -613,7 +637,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
             "type": "file",
             "encoding": "base64",
             "content": base64.b64encode(content).decode("ascii"),
-            "sha": "d" * 40,
+            "sha": git_blob_sha(content),
         }
         session = FakeSession(FakeResponse(payload=payload))
         with (
