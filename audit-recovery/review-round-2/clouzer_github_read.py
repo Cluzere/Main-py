@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from typing import Any, Awaitable, Callable
+import hashlib
+import re
 
 
 CHUNK_CHARS = 250_000
@@ -70,6 +72,7 @@ async def read_complete_github_file(
     chunks: list[str] = []
     expected_sha: str | None = None
     expected_total: int | None = None
+    expected_size_bytes: int | None = None
     first_result: dict[str, Any] | None = None
     chunk_count = 0
     read_chars = 0
@@ -92,6 +95,7 @@ async def read_complete_github_file(
         total_chars = result.get("total_chars")
         next_offset = result.get("next_offset")
         sha = result.get("sha")
+        size_bytes = result.get("size_bytes")
         complete = result.get("complete")
         if not isinstance(content, str):
             raise RuntimeError("GitHub tidak mengembalikan konten teks untuk potongan file.")
@@ -99,8 +103,10 @@ async def read_complete_github_file(
             raise RuntimeError("Offset respons GitHub tidak cocok; pembacaan dihentikan agar tidak ada bagian terlewat.")
         if isinstance(total_chars, bool) or not isinstance(total_chars, int) or total_chars < 0:
             raise RuntimeError("Ukuran total file dari GitHub tidak valid.")
-        if not isinstance(sha, str) or not sha:
-            raise RuntimeError("GitHub tidak mengembalikan blob SHA untuk verifikasi konsistensi.")
+        if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
+            raise RuntimeError("GitHub tidak mengembalikan Git blob SHA-1 valid untuk verifikasi integritas.")
+        if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes < 0:
+            raise RuntimeError("Ukuran byte file dari GitHub tidak valid untuk verifikasi integritas.")
         # Check the per-turn allowance before the larger absolute file ceiling.
         # This makes every over-budget file a controlled deferral, even if it also
         # exceeds MAX_READ_CHARS, instead of a fatal orchestration exception.
@@ -114,8 +120,9 @@ async def read_complete_github_file(
         if expected_sha is None:
             expected_sha = sha
             expected_total = total_chars
+            expected_size_bytes = size_bytes
             first_result = dict(result)
-        elif sha != expected_sha or total_chars != expected_total:
+        elif sha != expected_sha or total_chars != expected_total or size_bytes != expected_size_bytes:
             raise RuntimeError("File GitHub berubah saat sedang dibaca; hasil parsial tidak akan dianggap lengkap.")
         if len(content) == 0 and not complete:
             raise RuntimeError("GitHub mengembalikan potongan kosong sebelum akhir file.")
@@ -141,9 +148,23 @@ async def read_complete_github_file(
                 raise RuntimeError("GitHub menandai file selesai tetapi masih mengirim next_offset.")
             if offset + len(content) != total_chars:
                 raise RuntimeError("Panjang konten akhir tidak cocok dengan total_chars; file belum terverifikasi lengkap.")
+            final_content = "".join(chunks)
+            final_bytes = final_content.encode("utf-8")
+            if len(final_bytes) != expected_size_bytes:
+                raise RuntimeError(
+                    "Ukuran byte konten yang terkumpul tidak cocok dengan metadata GitHub; "
+                    "file tidak boleh ditandai complete."
+                )
+            git_blob_header = b"blob " + str(len(final_bytes)).encode("ascii") + b"\0"
+            computed_blob_sha = hashlib.sha1(git_blob_header + final_bytes).hexdigest()
+            if computed_blob_sha.casefold() != str(expected_sha).casefold():
+                raise RuntimeError(
+                    "Git blob SHA-1 hasil perhitungan ulang tidak cocok dengan SHA GitHub; "
+                    "konten yang diterima tidak identik dengan blob kanonis."
+                )
             final = first_result or {}
             final.update({
-                "content": "".join(chunks),
+                "content": final_content,
                 "offset": start_offset,
                 "next_offset": None,
                 "complete": True,
