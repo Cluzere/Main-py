@@ -15,6 +15,9 @@ class FakeContent:
         self.raw = raw
     async def read(self, limit):
         return self.raw
+    async def iter_chunked(self, chunk_size):
+        for offset in range(0, len(self.raw), chunk_size):
+            yield self.raw[offset:offset + chunk_size]
 
 
 class FakeResponse:
@@ -582,6 +585,33 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["offset"], first["next_offset"])
         self.assertEqual(len(session.calls), 1)
         self.assertEqual(first["content_sha256"], second["content_sha256"])
+
+    async def test_pr_diff_reads_all_stream_chunks_before_marking_source_complete(self):
+        raw = ("diff --git a/file.py b/file.py\\n" + "line-contents\\n" * 2500).encode("utf-8")
+        response = FakeResponse(raw=raw)
+        response.headers["Content-Length"] = str(len(raw))
+        session = FakeSession(response)
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            first = await ext.execute_extended_github_tool(
+                123, "github_get_pr_diff",
+                {"repository": "owner/repo", "number": 78, "max_chars": 5000}, session,
+            )
+        self.assertEqual(first["source_bytes"], len(raw))
+        self.assertTrue(first["source_complete"])
+        self.assertEqual(first["total_chars"], len(raw.decode("utf-8")))
+        self.assertEqual(first["diff"], raw.decode("utf-8")[:5000])
+
+    async def test_pr_diff_rejects_content_length_mismatch_instead_of_false_complete(self):
+        raw = ("diff --git a/file.py b/file.py\\n" + "complete-source\\n" * 900).encode("utf-8")
+        response = FakeResponse(raw=raw)
+        response.headers["Content-Length"] = str(len(raw) + 10)
+        session = FakeSession(response)
+        with patch.object(ext, "_installation_token_with_permissions", new=AsyncMock(return_value="token")):
+            with self.assertRaisesRegex(RuntimeError, "tidak lengkap"):
+                await ext.execute_extended_github_tool(
+                    123, "github_get_pr_diff",
+                    {"repository": "owner/repo", "number": 79, "max_chars": 5000}, session,
+                )
 
     async def test_streaming_repository_search_continues_within_a_page(self):
         items = [
