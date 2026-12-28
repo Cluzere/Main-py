@@ -3416,7 +3416,7 @@ def create_document_file(format_name: str, prompt: str, content: str) -> tuple[b
         # expensive layout work on constrained Wispbyte CPU quotas.
         stage_started = time.perf_counter()
         baseline_summary = validate_document_file(
-            fmt, prompt, data, enforce_minimum_pages=False, deep_inspection=True
+            fmt, prompt, data, enforce_minimum_pages=False, deep_inspection=False
         )
         logging.warning("[PDF-STAGE] baseline_validation_seconds=%.3f", time.perf_counter() - stage_started)
         completed_text = _append_master_final_validation_summary(text, baseline_summary)
