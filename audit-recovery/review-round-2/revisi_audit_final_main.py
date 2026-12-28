@@ -7625,18 +7625,15 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     content="◉ **GitHub** · koneksi kelanjutan terputus; mencoba ulang tanpa mengulang file yang sudah berhasil dibaca.",
                                 )
 
-                            async def _run_github_continuation():
-                                nonlocal github_continuation_test_fail_pending
-                                if github_continuation_test_fail_pending:
-                                    github_continuation_test_fail_pending = False
-                                    logging.warning(
-                                        "[GITHUB-READ-ORCHESTRATION] user_id=%s injected_test_failure=continuation_once",
-                                        user.id,
-                                    )
-                                    raise RuntimeError(
-                                        "CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE: simulated first-attempt interruption"
-                                    )
-                                return await self.run_responses_ai(
+                            inject_test_failure = github_continuation_test_fail_pending
+                            github_continuation_test_fail_pending = False
+                            if inject_test_failure:
+                                logging.warning(
+                                    "[GITHUB-READ-ORCHESTRATION] user_id=%s injected_test_failure=continuation_once",
+                                    user.id,
+                                )
+                            plugin_follow_text, next_calls = await run_github_continuation_with_retry(
+                                lambda: self.run_responses_ai(
                                     payload_messages,
                                     status_msg,
                                     mode=mode,
@@ -7648,13 +7645,11 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         {"type": "function", "name": "github_read_file"}
                                         if force_content_read else None
                                     ),
-                                )
-
-                            plugin_follow_text, next_calls = await run_github_continuation_with_retry(
-                                _run_github_continuation,
+                                ),
                                 on_retry=_on_github_continuation_retry,
                                 retry_delay=0.8,
                                 max_attempts=2,
+                                fail_first_attempt=inject_test_failure,
                             )
                             if plugin_follow_text:
                                 reply_text = plugin_follow_text
