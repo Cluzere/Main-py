@@ -524,5 +524,7 @@ class GitHubContinuationFaultInjectionGateTests(unittest.TestCase):
         self.assertIn('os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE")', source)
         self.assertIn("should_inject_github_continuation_test_failure(", source)
         self.assertIn("fail_first_attempt=inject_test_failure", source)
-        self.assertIn("simulated first-attempt interruption", source)
+        helper = Path(__file__).resolve().parents[1] / "clouzer_github_continuation.py"
+        helper_source = helper.read_text(encoding="utf-8")
+        self.assertIn("simulated first-attempt interruption", helper_source)
         self.assertIn("plugin_follow_text, next_calls = await run_github_continuation_with_retry(", source)
