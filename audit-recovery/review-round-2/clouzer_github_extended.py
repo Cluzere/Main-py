@@ -229,7 +229,7 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
         elif key == "max_chars":
             props[key] = {"type":"integer","minimum":1000,"maximum":25000}
         elif key == "max_bytes":
-            props[key] = {"type":"integer","minimum":1024,"maximum":4 * 1024 * 1024}
+            props[key] = {"type":"integer","minimum":0,"maximum":4 * 1024 * 1024,"description":"0 uses the default limit; values 1–1023 normalize to 1024 bytes."}
         elif key in {"page","per_page","number","run_id","job_id","milestone","limit"}:
             props[key] = {"type":"integer","minimum":1,"maximum":100 if key in {"per_page","limit"} else 2147483647}
         elif key == "workflow_id":
