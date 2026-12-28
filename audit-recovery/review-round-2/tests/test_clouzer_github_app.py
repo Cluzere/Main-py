@@ -493,5 +493,74 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mint.await_args.args[2]["workflows"], "write")
 
 
+    async def test_file_reader_accepts_transport_whitespace_and_verifies_canonical_blob(self):
+        import base64
+        raw_content = "GitHub Base64 café payload".encode("utf-8")
+        encoded = base64.b64encode(raw_content).decode("ascii")
+        wrapped = encoded[:5] + " \\t\\r\\n" + encoded[5:]
+        payload = {
+            "type": "file", "encoding": "base64", "content": wrapped,
+            "sha": git_blob_sha(raw_content),
+        }
+
+        class Content:
+            async def read(self, limit): return __import__("json").dumps(payload).encode("utf-8")
+        class Response:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            content = Content()
+        class Context:
+            async def __aenter__(self): return Response()
+            async def __aexit__(self, *args): return False
+        class Session:
+            def get(self, *args, **kwargs): return Context()
+
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="token")):
+            result = await app.execute_github_tool(
+                12345, "github_read_file",
+                {"repository": "owner/repo", "path": "README.md", "ref": "main", "max_chars": 1000},
+                Session(),
+            )
+        self.assertEqual(result["content"], raw_content.decode("utf-8"))
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["sha"], git_blob_sha(raw_content))
+
+    async def test_file_reader_rejects_invalid_base64_and_mismatched_blob_sha(self):
+        import base64
+        raw_content = b"canonical file content"
+        valid_payload = {
+            "type": "file", "encoding": "base64",
+            "content": base64.b64encode(raw_content).decode("ascii"),
+            "sha": git_blob_sha(raw_content),
+        }
+
+        class Content:
+            def __init__(self, payload): self.payload = payload
+            async def read(self, limit): return __import__("json").dumps(self.payload).encode("utf-8")
+        class Response:
+            status = 200
+            headers = {"Content-Type": "application/json"}
+            def __init__(self, payload): self.content = Content(payload)
+        class Context:
+            def __init__(self, response): self.response = response
+            async def __aenter__(self): return self.response
+            async def __aexit__(self, *args): return False
+        class Session:
+            def __init__(self, payload): self.payload = payload
+            def get(self, *args, **kwargs): return Context(Response(self.payload))
+
+        invalid = dict(valid_payload, content=valid_payload["content"][:4] + "!" + valid_payload["content"][4:])
+        mismatch = dict(valid_payload, sha="f" * 40)
+        for payload in (invalid, mismatch):
+            with self.subTest(payload=payload):
+                with patch.object(app, "_installation_token", new=AsyncMock(return_value="token")):
+                    with self.assertRaises(RuntimeError):
+                        await app.execute_github_tool(
+                            12345, "github_read_file",
+                            {"repository": "owner/repo", "path": "README.md", "ref": "main"},
+                            Session(payload),
+                        )
+
+
 if __name__ == "__main__":
     unittest.main()
