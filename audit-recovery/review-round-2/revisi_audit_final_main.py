@@ -2038,15 +2038,36 @@ def normalize_pending_resume_turn(raw: object) -> dict | None:
     if isinstance(raw_read_progress, dict):
         raw_progress_content = raw_read_progress.get("content")
         if isinstance(raw_progress_content, str):
-            safe_progress_content = scrub_secrets(scrub_base64_text(raw_progress_content))
-            if safe_progress_content == raw_progress_content:
+            # Preserve exact source bytes for resumability; only actual detected secrets block storage.
+            safe_progress_content = scrub_secrets(raw_progress_content)
+            if safe_progress_content != raw_progress_content:
+                logging.warning(
+                    "[RESUME] github_read_progress rejected by secret scanner path=%s chars=%s",
+                    str(raw_read_progress.get("path") or "")[:180],
+                    len(raw_progress_content),
+                )
+            else:
                 normalized_progress = normalize_github_read_resume_state(raw_read_progress)
-                if normalized_progress is not None and len(normalized_progress["content"]) <= 900_000:
+                if normalized_progress is not None and len(normalized_progress["content"]) <= 1_200_000:
                     checkpoint["github_read_progress"] = normalized_progress
+                else:
+                    logging.warning(
+                        "[RESUME] github_read_progress rejected by structural validation path=%s chars=%s",
+                        str(raw_read_progress.get("path") or "")[:180],
+                        len(raw_progress_content),
+                    )
     try:
-        if len(json.dumps(checkpoint, ensure_ascii=False)) > 1500000:
+        checkpoint_size = len(json.dumps(checkpoint, ensure_ascii=False))
+        # memory.json allows 20 MiB; reserve room for the bounded prefix and continuation history.
+        if checkpoint_size > 5_000_000:
+            logging.warning(
+                "[RESUME] checkpoint rejected by serialized size chars=%s limit=%s",
+                checkpoint_size,
+                5_000_000,
+            )
             return None
     except (TypeError, ValueError):
+        logging.exception("[RESUME] checkpoint serialization failed")
         return None
     return checkpoint
 

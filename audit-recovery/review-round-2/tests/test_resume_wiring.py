@@ -122,6 +122,14 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn('AIResumeView(self.bot_instance)', self.source)
 
 
+    def test_github_read_checkpoint_preserves_source_prefix_and_allows_large_serialized_state(self):
+        self.assertIn("safe_progress_content = scrub_secrets(raw_progress_content)", self.source)
+        self.assertNotIn("scrub_secrets(scrub_base64_text(raw_progress_content))", self.source)
+        self.assertIn('len(normalized_progress["content"]) <= 1_200_000', self.source)
+        self.assertIn("checkpoint_size > 5_000_000", self.source)
+        self.assertIn("[RESUME] checkpoint rejected by serialized size", self.source)
+        self.assertIn("[RESUME] github_read_progress rejected by secret scanner", self.source)
+
     def test_explicit_whole_file_segment_request_is_promoted_to_verified_full_read(self):
         self.assertIn("explicitly_requested_full_file = github_read_intent and any(", self.source)
         self.assertIn("result = await read_complete_github_file(", self.source)
