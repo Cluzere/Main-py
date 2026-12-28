@@ -7645,12 +7645,6 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             resume_state=None,
                                         )
                                         read_content_chars = len(result.get("content") or "")
-                                        github_read_completed_paths.add(segment_path)
-                                        logging.info(
-                                            "[GITHUB-READ-ORCHESTRATION] user_id=%s promoted_segment_to_full_read path=%s chars=%d chunks=%s sha=%s",
-                                            user.id, segment_path[:180], read_content_chars,
-                                            result.get("chunks_read"), result.get("sha"),
-                                        )
                                     else:
                                         requested_segment_chars = github_args.get("max_chars", 12000)
                                         if isinstance(requested_segment_chars, bool) or not isinstance(requested_segment_chars, int):
@@ -7667,6 +7661,13 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             "konten ini tidak ditambahkan ke konteks."
                                         )
                                     github_read_context_chars += read_content_chars
+                                    if explicitly_requested_full_file:
+                                        github_read_completed_paths.add(segment_path)
+                                        logging.info(
+                                            "[GITHUB-READ-ORCHESTRATION] user_id=%s promoted_segment_to_full_read path=%s chars=%d chunks=%s sha=%s",
+                                            user.id, segment_path[:180], read_content_chars,
+                                            result.get("chunks_read"), result.get("sha"),
+                                        )
                                     github_read_seen = True
                                     github_read_incomplete = False
                                 else:
