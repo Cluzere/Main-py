@@ -70,6 +70,7 @@ from clouzer_file_creation import (
     embed_pptx_visuals,
 )
 from clouzer_box_oauth import start_box_oauth_server, box_api_request, _token_path
+from clouzer_cloudflare_tunnel import start_quick_tunnel, stop_quick_tunnel
 from clouzer_clipboard import create_clipboard_payload_async, clipboard_public_url
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools, request_github_approval
@@ -10266,15 +10267,38 @@ async def main():
         logging.warning(config_warning)
     async with bot:
         oauth_runner = None
+        cloudflare_tunnel = None
         try:
             oauth_runner = await start_box_oauth_server()
         except Exception:
             # Box OAuth listener failure must not prevent the Discord bot from starting.
             logging.exception("Box OAuth listener could not start; Discord bot will continue.")
+        quick_test_enabled = (os.getenv("CLOUZER_CLOUDFLARED_QUICK_TEST") or "").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+        if quick_test_enabled and oauth_runner is not None:
+            try:
+                oauth_port = int(
+                    (os.getenv("BOX_OAUTH_PORT") or os.getenv("PORT") or "15497").strip()
+                )
+                cloudflare_tunnel = await start_quick_tunnel(
+                    f"http://127.0.0.1:{oauth_port}"
+                )
+                logging.warning(
+                    "[CLOUDFLARE] Smoke-test URL: %s/health",
+                    cloudflare_tunnel["url"],
+                )
+            except Exception:
+                # Tunnel diagnostics must never prevent the Discord bot from starting.
+                logging.exception(
+                    "[CLOUDFLARE] Quick Tunnel smoke test failed; Discord bot will continue."
+                )
         try:
             await bot.start(DISCORD_TOKEN)
         finally:
             resource_tracker.stop()
+            if cloudflare_tunnel is not None:
+                await stop_quick_tunnel(cloudflare_tunnel)
             if oauth_runner is not None:
                 await oauth_runner.cleanup()
 
