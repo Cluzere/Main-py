@@ -19,6 +19,7 @@ from collections import OrderedDict
 from typing import Any
 from urllib.parse import quote
 
+
 import aiohttp
 import discord
 from aiohttp import web
@@ -29,6 +30,7 @@ PENDING: dict[str, tuple[str, float]] = {}
 PENDING_LOCK = asyncio.Lock()
 STORE_LOCK = asyncio.Lock()
 _TOKEN_CACHE: dict[str, tuple[str, float]] = {}
+_PAT_CACHE: dict[str, tuple[str, float]] = {}
 _REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 MAX_FILE_BYTES = 20 * 1024 * 1024
 
@@ -136,6 +138,154 @@ def _pending_path() -> Path:
         return Path(configured).expanduser().resolve()
     return _store_path().with_name("github_app_pending.json")
 
+def _pat_store_path() -> Path:
+    return Path(_env("GITHUB_PAT_STORE_FILE") or "github_pat_connections.enc").expanduser().resolve()
+
+
+def _pat_fernet():
+    try:
+        from cryptography.fernet import Fernet
+    except ImportError as exc:
+        raise RuntimeError("Dependency cryptography belum terpasang untuk penyimpanan PAT.") from exc
+    key = _env("GITHUB_PAT_ENCRYPTION_KEY")
+    if not key:
+        raise RuntimeError("GITHUB_PAT_ENCRYPTION_KEY belum dikonfigurasi. Buat Fernet key acak dan simpan sebagai secret hosting.")
+    try:
+        return Fernet(key.encode("ascii"))
+    except Exception as exc:
+        raise RuntimeError("GITHUB_PAT_ENCRYPTION_KEY bukan Fernet key yang valid.") from exc
+
+
+def _load_pat_store() -> dict[str, dict[str, Any]]:
+    path = _pat_store_path()
+    if not path.exists():
+        return {}
+    if path.stat().st_size > 2 * 1024 * 1024:
+        raise RuntimeError("Database koneksi GitHub PAT melewati batas ukuran.")
+    try:
+        raw = _pat_fernet().decrypt(path.read_bytes())
+        data = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise RuntimeError("Database PAT tidak dapat didekripsi; koneksi ditolak.") from exc
+    if not isinstance(data, dict) or any(not str(k).isdigit() or not isinstance(v, dict) for k, v in data.items()):
+        raise RuntimeError("Database GitHub PAT rusak; akses ditolak.")
+    return data
+
+
+def _save_pat_store(data: dict[str, dict[str, Any]]) -> None:
+    path = _pat_store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    encrypted = _pat_fernet().encrypt(json.dumps(data, separators=(",", ":")).encode("utf-8"))
+    fd, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encrypted)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        try:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        except OSError:
+            pass
+
+
+async def github_pat_info(discord_user_id: int) -> dict[str, Any] | None:
+    data = await asyncio.to_thread(_load_pat_store)
+    record = data.get(str(int(discord_user_id)))
+    if not isinstance(record, dict):
+        return None
+    return {key: value for key, value in record.items() if key != "token"}
+
+
+async def _get_github_pat(discord_user_id: int) -> str | None:
+    uid = str(int(discord_user_id))
+    cached = _PAT_CACHE.get(uid)
+    if cached and cached[1] > time.monotonic() + 30:
+        return cached[0]
+    data = await asyncio.to_thread(_load_pat_store)
+    record = data.get(uid)
+    if not isinstance(record, dict) or not isinstance(record.get("token"), str):
+        return None
+    token = str(record["token"])
+    if not token:
+        return None
+    _PAT_CACHE[uid] = (token, time.monotonic() + 60)
+    return token
+
+
+async def save_github_pat(discord_user_id: int, token: str) -> dict[str, Any]:
+    """Validate a user's PAT against GitHub before encrypting it per Discord user."""
+    token = str(token or "").strip()
+    if not 20 <= len(token) <= 500 or any(ch.isspace() for ch in token):
+        raise ValueError("PAT tidak valid. Tempel fine-grained token lengkap tanpa spasi.")
+    if not token.startswith(("github_pat_", "ghp_")):
+        raise ValueError("Gunakan GitHub Fine-grained PAT (disarankan) atau classic PAT yang memang kamu buat.")
+    # Fail before making any outbound request if encryption-at-rest is not configured.
+    _pat_fernet()
+    timeout = aiohttp.ClientTimeout(total=20)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(f"{API}/user", headers=_headers(token), allow_redirects=False) as response:
+                raw = await _read_complete_response_body(response, 64 * 1024, "verifikasi PAT")
+                data = _parse_github_json(raw, response, "verifikasi PAT")
+                if response.status != 200 or not isinstance(data, dict) or not data.get("login") or not data.get("id"):
+                    raise RuntimeError(f"GitHub menolak PAT (HTTP {response.status}). Periksa token dan masa berlakunya.")
+                account = {"account_login": str(data["login"])[:100],
+                           "account_id": int(data["id"]),
+                           "connected_at": int(time.time()),
+                           "auth_method": "fine_grained_pat" if token.startswith("github_pat_") else "classic_pat"}
+    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        raise RuntimeError("Tidak dapat menghubungi GitHub untuk memverifikasi PAT.") from exc
+    uid = str(int(discord_user_id))
+    async with STORE_LOCK:
+        store = await asyncio.to_thread(_load_pat_store)
+        store[uid] = {**account, "token": token}
+        await asyncio.to_thread(_save_pat_store, store)
+        _PAT_CACHE[uid] = (token, time.monotonic() + 60)
+    _clear_user_token_cache(discord_user_id)
+    return {key: value for key, value in account.items()}
+
+
+async def disconnect_github_pat(discord_user_id: int) -> bool:
+    uid = str(int(discord_user_id))
+    async with STORE_LOCK:
+        store = await asyncio.to_thread(_load_pat_store)
+        removed = store.pop(uid, None) is not None
+        if removed:
+            await asyncio.to_thread(_save_pat_store, store)
+        _PAT_CACHE.pop(uid, None)
+    return removed
+
+
+async def _verify_github_pat(discord_user_id: int) -> dict[str, Any]:
+    token = await _get_github_pat(discord_user_id)
+    if not token:
+        return {"status": "not_connected", "connected": False}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+            async with session.get(f"{API}/user", headers=_headers(token), allow_redirects=False) as response:
+                raw = await _read_complete_response_body(response, 64 * 1024, "verifikasi koneksi PAT")
+                data = _parse_github_json(raw, response, "verifikasi koneksi PAT")
+                if response.status != 200 or not isinstance(data, dict):
+                    return {"status": "verification_failed", "connected": False,
+                            "reason": f"GitHub API HTTP {response.status}"}
+        return {"status": "connected", "connected": True,
+                "account_login": str(data.get("login") or ""),
+                "account_id": data.get("id"), "auth_method": "pat"}
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, RuntimeError) as exc:
+        return {"status": "verification_failed", "connected": False, "reason": str(exc)[:200]}
+
+
+async def github_auth_method(discord_user_id: int) -> str | None:
+    if await github_installation_info(discord_user_id):
+        return "github_app"
+    if await github_pat_info(discord_user_id):
+        return "pat"
+    return None
+
 
 def _load_pending_store() -> dict[str, dict[str, Any]]:
     path = _pending_path()
@@ -240,9 +390,11 @@ async def create_github_install_url(discord_user_id: int) -> str:
 
 async def github_is_connected(discord_user_id: int) -> bool:
     try:
-        return str(int(discord_user_id)) in _load_store()
+        if str(int(discord_user_id)) in await asyncio.to_thread(_load_store):
+            return True
+        return await github_pat_info(discord_user_id) is not None
     except Exception:
-        log.exception("Unable to read GitHub App installation state.")
+        log.exception("Unable to read GitHub connection state.")
         return False
 
 
@@ -262,10 +414,16 @@ def _clear_user_token_cache(discord_user_id: int) -> None:
 async def disconnect_github(discord_user_id: int) -> bool:
     async with STORE_LOCK:
         data = await asyncio.to_thread(_load_store)
-        removed = data.pop(str(int(discord_user_id)), None) is not None
-        await asyncio.to_thread(_save_store, data)
+        removed_app = data.pop(str(int(discord_user_id)), None) is not None
+        if removed_app:
+            await asyncio.to_thread(_save_store, data)
+        pat_store = await asyncio.to_thread(_load_pat_store)
+        removed_pat = pat_store.pop(str(int(discord_user_id)), None) is not None
+        if removed_pat:
+            await asyncio.to_thread(_save_pat_store, pat_store)
+        _PAT_CACHE.pop(str(int(discord_user_id)), None)
         _clear_user_token_cache(discord_user_id)
-        return removed
+        return removed_app or removed_pat
 
 
 async def _github_callback(request: web.Request) -> web.Response:
@@ -482,10 +640,10 @@ async def _mint_installation_token(
 
 
 async def verify_github_connection(discord_user_id: int) -> dict[str, Any]:
-    """Verify the mapped installation with a fresh installation-scoped API request."""
+    """Verify whichever per-user GitHub authentication method is configured."""
     info = await github_installation_info(discord_user_id)
     if not info:
-        return {"status": "not_connected", "connected": False}
+        return await _verify_github_pat(discord_user_id)
     try:
         async with aiohttp.ClientSession() as session:
             # Verify the complete capability profile exposed by the GitHub workspace,
@@ -554,6 +712,9 @@ async def _installation_token(
         return cached[0]
     info = await github_installation_info(discord_user_id)
     if not info:
+        pat = await _get_github_pat(discord_user_id)
+        if pat:
+            return pat
         raise RuntimeError("GitHub belum terhubung untuk akun Discord ini.")
     token = await _mint_installation_token(
         int(info["installation_id"]), session, contents_permission=contents_permission
@@ -573,6 +734,9 @@ async def _installation_token_with_permissions(
         return cached[0]
     info = await github_installation_info(discord_user_id)
     if not info:
+        pat = await _get_github_pat(discord_user_id)
+        if pat:
+            return pat
         raise RuntimeError("GitHub belum terhubung untuk akun Discord ini.")
     token = await _mint_installation_token(
         int(info["installation_id"]), session,
@@ -692,6 +856,15 @@ def github_tools() -> list[dict[str, Any]]:
     from clouzer_github_extended import extended_github_tools
     return _base_github_tools() + extended_github_tools()
 
+async def github_tools_for_user(discord_user_id: int) -> list[dict[str, Any]]:
+    """Expose App-only installation discovery only to GitHub App connections."""
+    if await github_installation_info(discord_user_id):
+        return github_tools()
+    if await github_pat_info(discord_user_id):
+        # Fine-grained PATs are repository-scoped, not installation-scoped.
+        return _base_github_tools()
+    return []
+
 
 async def execute_github_tool(
     discord_user_id: int, tool_name: str, arguments: dict[str, Any], session: aiohttp.ClientSession
@@ -719,10 +892,14 @@ async def execute_github_tool(
         return result
     if tool_name == "github_get_user_login":
         info = await github_installation_info(discord_user_id)
-        if not info or not info.get("account_login"):
+        if info and info.get("account_login"):
+            return {"login": str(info["account_login"]), "account_type": info.get("account_type"),
+                    "account_id": info.get("account_id"), "auth_method": "github_app"}
+        pat_info = await github_pat_info(discord_user_id)
+        if not pat_info or not pat_info.get("account_login"):
             raise RuntimeError("GitHub belum terhubung untuk akun Discord ini.")
-        return {"login": str(info["account_login"]), "account_type": info.get("account_type"),
-                "account_id": info.get("account_id")}
+        return {"login": str(pat_info["account_login"]), "account_id": pat_info.get("account_id"),
+                "auth_method": "pat"}
     if is_extended_github_tool(tool_name):
         if tool_name == "github_search_installed_repositories_streaming":
             if not isinstance(arguments, dict):
@@ -864,7 +1041,10 @@ async def execute_github_tool(
             trim = 0
         if isinstance(page, bool) or not isinstance(page, int) or page < 1:
             raise ValueError("Nomor halaman repository harus integer positif.")
-        url = f"{API}/installation/repositories?per_page={page_size}&page={page}"
+        if await github_installation_info(discord_user_id):
+            url = f"{API}/installation/repositories?per_page={page_size}&page={page}"
+        else:
+            url = f"{API}/user/repos?per_page={page_size}&page={page}&sort=updated&affiliation=owner,collaborator,organization_member"
     elif tool_name == "github_get_repository":
         url = base
     elif tool_name == "github_list_branches":
@@ -979,12 +1159,26 @@ async def execute_github_tool(
         data = _parse_github_json(raw, response, tool_name)
 
     if tool_name == "github_list_repositories":
-        _require_github_shape(data, dict, response, tool_name)
-        if not isinstance(data.get("repositories"), list):
+        if await github_installation_info(discord_user_id):
+            _require_github_shape(data, dict, response, tool_name)
+            repositories = data.get("repositories")
+            total_count = data.get("total_count")
+        else:
+            _require_github_shape(data, list, response, tool_name)
+            repositories = data
+            total_count = None
+        if not isinstance(repositories, list):
             raise RuntimeError(
                 "Struktur daftar repository GitHub tidak sesuai "
                 f"(field=repositories; request_id={_github_request_id(response)})."
             )
+        owner_filter = arguments.get("owner")
+        if owner_filter:
+            repositories = [item for item in repositories
+                            if isinstance(item, dict)
+                            and str((item.get("owner") or {}).get("login", "")).casefold()
+                            == str(owner_filter).casefold()]
+        data = {"repositories": repositories, "total_count": total_count}
     elif tool_name == "github_list_branches":
         _require_github_shape(data, list, response, tool_name)
     elif tool_name in {"github_get_repository", "github_read_file", "github_create_branch",

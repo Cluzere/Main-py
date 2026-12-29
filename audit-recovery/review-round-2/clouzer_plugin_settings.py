@@ -9,7 +9,7 @@ from pathlib import Path
 
 import discord
 
-from clouzer_github_app import (create_github_install_url, disconnect_github, github_installation_info,
+from clouzer_github_app import (create_github_install_url, disconnect_github, github_installation_info, github_pat_info, save_github_pat,
                                 github_is_connected, verify_github_connection)
 from clouzer_box_oauth import (
     box_is_connected,
@@ -135,6 +135,7 @@ class PluginSettingsView(discord.ui.View):
         self.connect_button = PluginConnectButton(self)
         self.disconnect_button = PluginDisconnectButton(self)
         self.refresh_button = PluginRefreshButton(self)
+        self.pat_connect_button = PluginConnectPatButton(self)
         for item in (
             self.plugin_picker,
             self.mode_select,
@@ -143,6 +144,7 @@ class PluginSettingsView(discord.ui.View):
             self.connect_button,
             self.disconnect_button,
             self.refresh_button,
+            self.pat_connect_button,
         ):
             self.add_item(item)
 
@@ -203,23 +205,28 @@ class PluginSettingsView(discord.ui.View):
         )
         if self.selected == "github":
             info = await github_installation_info(self.owner_id) if connected else None
-            account = (info or {}).get("account_login") or "Belum terhubung"
+            pat_info = await github_pat_info(self.owner_id) if connected and not info else None
+            account = (info or pat_info or {}).get("account_login") or "Belum terhubung"
             if connected:
                 if verification and verification.get("status") == "verification_failed":
-                    verification_note = "Akses GitHub gagal diverifikasi. Tekan Perbarui status lagi atau hubungkan ulang."
+                    verification_note = "Akses GitHub gagal diverifikasi. Perbarui status atau hubungkan ulang."
                 elif verification and verification.get("connected"):
-                    verification_note = "Installation token dan akses repository berhasil diverifikasi langsung ke GitHub."
+                    verification_note = "Akun dan akses API berhasil diverifikasi langsung ke GitHub."
+                elif info:
+                    verification_note = "GitHub App terpasang. Tekan Perbarui status untuk memverifikasi akses."
                 else:
-                    verification_note = "Mapping instalasi tersimpan. Tekan Perbarui status untuk memeriksa akses GitHub secara langsung."
+                    verification_note = "Fine-grained PAT tersimpan terenkripsi khusus Discord ini. Tekan Perbarui status untuk memverifikasi."
+                auth_label = "GitHub App" if info else "Personal Access Token"
                 embed.add_field(name="🔗 AKUN GITHUB",
-                                value=f"**@{account}**\n{verification_note}",
+                                value=f"**@{account}** · {auth_label}\n{verification_note}",
                                 inline=False)
                 embed.add_field(name="🛡️ AKSES REPOSITORY",
-                                value="Mengikuti repository yang dipilih saat instalasi GitHub App.",
+                                value=("Mengikuti repository yang dipilih saat instalasi GitHub App."
+                                       if info else "Mengikuti repository dan permission yang diberikan pada Fine-grained PAT."),
                                 inline=False)
             else:
                 embed.add_field(name="🔗 AKUN GITHUB",
-                                value="Belum ada akun GitHub yang terhubung ke Discord ini. Tekan **Hubungkan GitHub** untuk memulai.",
+                                value="Belum ada akun GitHub yang terhubung. Pilih GitHub App atau Fine-grained PAT.",
                                 inline=False)
             embed.add_field(name="PENGATURAN AKSES",
                             value=(f"**Mode:** {mode}\n"
@@ -273,10 +280,11 @@ class PluginSettingsView(discord.ui.View):
         ]
         self.enable_button.label = "Disable" if enabled else "Enable"
         self.enable_button.style = discord.ButtonStyle.danger if enabled else discord.ButtonStyle.success
-        self.connect_button.label = "Hubungkan Box" if self.selected == "box" else "Hubungkan GitHub"
+        self.connect_button.label = "Hubungkan Box" if self.selected == "box" else "GitHub App"
         self.connect_button.disabled = self.selected not in {"github", "box"} or (
             connected and not verification_failed
         )
+        self.pat_connect_button.disabled = self.selected != "github" or connected
         self.disconnect_button.disabled = self.selected not in {"github", "box"} or not connected
         self.enable_button.disabled = False
         self.refresh_button.disabled = False
@@ -403,6 +411,61 @@ class PluginConnectButton(discord.ui.Button):
             view=link_view,
             ephemeral=True,
         )
+
+
+class GitHubPatModal(discord.ui.Modal, title="Hubungkan GitHub dengan PAT"):
+    token = discord.ui.TextInput(
+        label="Fine-grained Personal Access Token",
+        placeholder="github_pat_…",
+        required=True,
+        min_length=20,
+        max_length=500,
+        style=discord.TextStyle.short,
+    )
+
+    def __init__(self, parent: PluginSettingsView):
+        super().__init__(timeout=300)
+        self.parent_view = parent
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if int(interaction.user.id) != self.parent_view.owner_id:
+            await interaction.response.send_message("Modal ini bukan milik akun Discord kamu.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            result = await save_github_pat(self.parent_view.owner_id, str(self.token.value))
+        except (RuntimeError, ValueError) as exc:
+            await interaction.followup.send(f"PAT belum tersimpan: {exc}", ephemeral=True)
+            return
+        self.parent_view.github_verification = {
+            "status": "connected",
+            "connected": True,
+            "account_login": result.get("account_login"),
+            "auth_method": "pat",
+        }
+        await interaction.followup.send(
+            f"✅ GitHub PAT terverifikasi sebagai **@{result.get('account_login')}** dan disimpan terenkripsi khusus akun Discord ini. Buka kembali panel /plugin lalu tekan Perbarui status.",
+            ephemeral=True,
+        )
+
+
+class PluginConnectPatButton(discord.ui.Button):
+    def __init__(self, parent: PluginSettingsView):
+        self.parent_view = parent
+        super().__init__(label="Fine-grained PAT", style=discord.ButtonStyle.secondary, row=3)
+
+    async def callback(self, interaction: discord.Interaction):
+        if self.parent_view.selected != "github":
+            await interaction.response.send_message("PAT hanya tersedia untuk GitHub.", ephemeral=True)
+            return
+        if await github_is_connected(self.parent_view.owner_id):
+            await interaction.response.send_message(
+                "Putuskan koneksi GitHub yang aktif terlebih dahulu sebelum mengganti metode autentikasi.",
+                ephemeral=True,
+            )
+            return
+        await interaction.response.send_modal(GitHubPatModal(self.parent_view))
+
 
 class PluginRefreshButton(discord.ui.Button):
     def __init__(self, parent: PluginSettingsView):

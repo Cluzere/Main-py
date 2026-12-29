@@ -19,6 +19,13 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.old_store = app._store_path
         self.old_pending = dict(app.PENDING)
         self.old_cache = dict(app._TOKEN_CACHE)
+        self.old_pat_path = app._pat_store_path
+        self.old_pat_cache = dict(app._PAT_CACHE)
+        from cryptography.fernet import Fernet
+        self.pat_key = Fernet.generate_key().decode("ascii")
+        self.pat_env = patch.dict("os.environ", {"GITHUB_PAT_ENCRYPTION_KEY": self.pat_key})
+        self.pat_env.start()
+        app._pat_store_path = lambda: Path(self.temp.name) / "pat_connections.enc"
         app._github_file_cache_clear()
         app._store_path = lambda: Path(self.temp.name) / "installations.json"
         app.PENDING.clear()
@@ -26,12 +33,56 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         app._store_path = self.old_store
+        app._pat_store_path = self.old_pat_path
+        app._PAT_CACHE.clear()
+        app._PAT_CACHE.update(self.old_pat_cache)
+        self.pat_env.stop()
         app.PENDING.clear()
         app.PENDING.update(self.old_pending)
         app._TOKEN_CACHE.clear()
         app._TOKEN_CACHE.update(self.old_cache)
         app._github_file_cache_clear()
         self.temp.cleanup()
+
+
+    async def test_pat_store_encrypts_tokens_and_isolates_discord_users(self):
+        token = "github_pat_" + "A" * 40
+        app._save_pat_store({
+            "123": {"token": token, "account_login": "first"},
+            "456": {"token": "github_pat_" + "B" * 40, "account_login": "second"},
+        })
+        raw = app._pat_store_path().read_bytes()
+        self.assertNotIn(token.encode(), raw)
+        self.assertEqual(await app._get_github_pat(123), token)
+        self.assertNotEqual(await app._get_github_pat(123), await app._get_github_pat(456))
+        self.assertEqual((await app.github_pat_info(123))["account_login"], "first")
+        self.assertNotIn("token", await app.github_pat_info(123))
+
+    async def test_pat_is_a_valid_github_connection_and_disconnect_is_per_user(self):
+        app._save_pat_store({
+            "123": {"token": "github_pat_" + "A" * 40, "account_login": "first"},
+            "456": {"token": "github_pat_" + "B" * 40, "account_login": "second"},
+        })
+        self.assertTrue(await app.github_is_connected(123))
+        self.assertTrue(await app.disconnect_github(123))
+        self.assertFalse(await app.github_is_connected(123))
+        self.assertTrue(await app.github_is_connected(456))
+
+    async def test_pat_mode_exposes_base_repository_tools_not_app_installation_tools(self):
+        with patch.object(app, "github_installation_info", new=AsyncMock(return_value=None)), \
+             patch.object(app, "github_pat_info", new=AsyncMock(return_value={"account_login": "user"})):
+            tools = await app.github_tools_for_user(123)
+        names = {item["name"] for item in tools}
+        self.assertIn("github_read_file", names)
+        self.assertIn("github_update_file", names)
+        self.assertNotIn("github_search_installed_repositories_streaming", names)
+
+    async def test_pat_token_is_used_when_no_github_app_installation_exists(self):
+        token = "github_pat_" + "C" * 40
+        with patch.object(app, "github_installation_info", new=AsyncMock(return_value=None)), \
+             patch.object(app, "_get_github_pat", new=AsyncMock(return_value=token)):
+            result = await app._installation_token(123, object(), "read")
+        self.assertEqual(result, token)
 
     async def test_install_url_binds_random_one_time_state_to_discord_user(self):
         with patch.dict("os.environ", {
@@ -363,12 +414,42 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
                 }))
 
         session = FakeSession()
-        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")), patch.object(
+            app, "github_installation_info", new=AsyncMock(return_value={"installation_id": 9001})
+        ):
             result = await app.execute_github_tool(12345, "github_list_repositories", {"page": 1}, session)
 
         self.assertEqual(session.requested[0], app.API + "/installation/repositories?per_page=100&page=1")
         self.assertEqual(result["repositories"][0]["full_name"], "Cluzere/Main-py")
 
+
+
+    async def test_pat_repository_listing_uses_user_repos_and_normalizes_response(self):
+        import json
+        class Content:
+            async def read(self, limit): return json.dumps([
+                {"full_name":"owner/one","private":False,"default_branch":"main","owner":{"login":"owner"}},
+                {"full_name":"owner/two","private":True,"default_branch":"work","owner":{"login":"owner"}},
+                {"full_name":"other/three","private":False,"default_branch":"main","owner":{"login":"other"}},
+            ]).encode()
+        class Response:
+            status=200
+            headers={"Content-Type":"application/json","X-GitHub-Request-Id":"PAT-LIST"}
+            content=Content()
+        class Context:
+            async def __aenter__(self): return Response()
+            async def __aexit__(self,*args): return False
+        class Session:
+            def __init__(self): self.url=None
+            def get(self,url,**kwargs): self.url=url; return Context()
+        session=Session()
+        with patch.object(app,"_installation_token",new=AsyncMock(return_value="pat-token")), \
+             patch.object(app,"github_installation_info",new=AsyncMock(return_value=None)):
+            result=await app.execute_github_tool(
+                12345,"github_list_repositories",{"page_size":2,"page_offset":1},session
+            )
+        self.assertIn("/user/repos?",session.url)
+        self.assertEqual([item["full_name"] for item in result["repositories"]],["owner/two","other/three"])
 
     async def test_non_json_github_response_reports_safe_diagnostics(self):
         class Response:
@@ -392,7 +473,9 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self, *args): return False
         class FakeSession:
             def get(self, *args, **kwargs): return FakeContext()
-        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")), patch.object(
+            app, "github_installation_info", new=AsyncMock(return_value={"installation_id": 9001})
+        ):
             with self.assertRaisesRegex(RuntimeError, "request_id=REQ-SCHEMA"):
                 await app.execute_github_tool(12345, "github_list_repositories", {"page": 1}, FakeSession())
 
