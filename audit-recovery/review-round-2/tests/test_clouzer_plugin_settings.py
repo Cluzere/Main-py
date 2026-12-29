@@ -72,7 +72,7 @@ class PluginSettingsDiscordTests(unittest.IsolatedAsyncioTestCase):
             await view.connect_button.callback(interaction)
         response.send_message.assert_awaited_once()
         kwargs = response.send_message.await_args.kwargs
-        self.assertIn("Hubungkan akun Box", kwargs["content"])
+        self.assertIn("Hubungkan akun Box", response.send_message.await_args.args[0])
         self.assertEqual(
             kwargs["view"].children[0].url,
             "https://clouzer-auth.xsystemsdomains.xyz/login?state=signed-user-state",
