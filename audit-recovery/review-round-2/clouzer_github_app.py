@@ -854,6 +854,15 @@ def github_tools() -> list[dict[str, Any]]:
     from clouzer_github_extended import extended_github_tools
     return _base_github_tools() + extended_github_tools()
 
+async def github_tools_for_user(discord_user_id: int) -> list[dict[str, Any]]:
+    """Expose App-only installation discovery only to GitHub App connections."""
+    if await github_installation_info(discord_user_id):
+        return github_tools()
+    if await github_pat_info(discord_user_id):
+        # Fine-grained PATs are repository-scoped, not installation-scoped.
+        return _base_github_tools()
+    return []
+
 
 async def execute_github_tool(
     discord_user_id: int, tool_name: str, arguments: dict[str, Any], session: aiohttp.ClientSession
@@ -1030,7 +1039,10 @@ async def execute_github_tool(
             trim = 0
         if isinstance(page, bool) or not isinstance(page, int) or page < 1:
             raise ValueError("Nomor halaman repository harus integer positif.")
-        url = f"{API}/installation/repositories?per_page={page_size}&page={page}"
+        if await github_installation_info(discord_user_id):
+            url = f"{API}/installation/repositories?per_page={page_size}&page={page}"
+        else:
+            url = f"{API}/user/repos?per_page={page_size}&page={page}&sort=updated&affiliation=owner,collaborator,organization_member"
     elif tool_name == "github_get_repository":
         url = base
     elif tool_name == "github_list_branches":
@@ -1145,12 +1157,27 @@ async def execute_github_tool(
         data = _parse_github_json(raw, response, tool_name)
 
     if tool_name == "github_list_repositories":
-        _require_github_shape(data, dict, response, tool_name)
-        if not isinstance(data.get("repositories"), list):
+        if await github_installation_info(discord_user_id):
+            _require_github_shape(data, dict, response, tool_name)
+            repositories = data.get("repositories")
+            total_count = data.get("total_count")
+        else:
+            _require_github_shape(data, list, response, tool_name)
+            repositories = data
+            total_count = None
+        if not isinstance(repositories, list):
             raise RuntimeError(
                 "Struktur daftar repository GitHub tidak sesuai "
                 f"(field=repositories; request_id={_github_request_id(response)})."
             )
+        owner_filter = arguments.get("owner")
+        if owner_filter:
+            repositories = [item for item in repositories
+                            if isinstance(item, dict)
+                            and str((item.get("owner") or {}).get("login", "")).casefold()
+                            == str(owner_filter).casefold()]
+        repositories = repositories[trim:]
+        data = {"repositories": repositories, "total_count": total_count}
     elif tool_name == "github_list_branches":
         _require_github_shape(data, list, response, tool_name)
     elif tool_name in {"github_get_repository", "github_read_file", "github_create_branch",
