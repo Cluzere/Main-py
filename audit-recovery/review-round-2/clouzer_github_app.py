@@ -223,6 +223,8 @@ async def save_github_pat(discord_user_id: int, token: str) -> dict[str, Any]:
         raise ValueError("PAT tidak valid. Tempel fine-grained token lengkap tanpa spasi.")
     if not token.startswith(("github_pat_", "ghp_")):
         raise ValueError("Gunakan GitHub Fine-grained PAT (disarankan) atau classic PAT yang memang kamu buat.")
+    # Fail before making any outbound request if encryption-at-rest is not configured.
+    _pat_fernet()
     timeout = aiohttp.ClientTimeout(total=20)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
