@@ -93,14 +93,18 @@ async def run_oauth_broker(oauth_app) -> None:
                         continue
                     event_id = str(event["id"])
                     try:
-                        await _process_event(event, oauth_app)
+                        processed = await _process_event(event, oauth_app)
+                        if not processed:
+                            log.error("OAuth event %s was not processed; it will remain queued.", event_id)
+                            continue
                     except (aiohttp.ClientError, asyncio.TimeoutError, OSError):
                         log.exception("Transient OAuth event processing failure; event %s will retry.", event_id)
                         continue
                     except Exception:
-                        # Invalid/expired callbacks are poison messages; acknowledge
-                        # them after logging so they cannot block the queue forever.
-                        log.exception("OAuth event %s was rejected or could not be processed.", event_id)
+                        # The callback page only confirms queueing. Do not delete an
+                        # event when token exchange or persistence has failed.
+                        log.exception("OAuth event %s processing failed; event retained for retry.", event_id)
+                        continue
                     try:
                         async with session.post(ack_url, json={"id": event_id}) as ack:
                             if ack.status not in {200, 204, 404}:

@@ -68,6 +68,26 @@ def box_is_connected(user_id: int) -> bool:
     payload = _load_tokens(_token_path(user_id))
     return bool(payload and payload.get("access_token") and payload.get("refresh_token"))
 
+def _box_redirect_uri() -> str:
+    """Use the public broker callback URI for both authorization and token exchange.
+
+    Older bot deployments may still point BOX_REDIRECT_URI at the retired
+    Wispbyte callback. Box issued this code for the X Systems broker, so the
+    token exchange must use that exact public callback URI.
+    """
+    public_base = _required_env("OAUTH_PUBLIC_URL").rstrip("/")
+    if public_base.startswith("https://"):
+        canonical = public_base + "/callback"
+        configured = _required_env("BOX_REDIRECT_URI")
+        if configured and configured.rstrip("/") != canonical:
+            log.warning(
+                "BOX_REDIRECT_URI differs from the active OAuth broker callback; "
+                "using OAUTH_PUBLIC_URL/callback for token exchange."
+            )
+        return canonical
+    return _required_env("BOX_REDIRECT_URI")
+
+
 
 def disconnect_box(user_id: int) -> None:
     path = _token_path(user_id)
@@ -231,8 +251,8 @@ async def process_box_broker_callback(code: str, state: str) -> None:
         raise ValueError("Box OAuth callback state is invalid or expired.")
     client_id = _required_env("BOX_CLIENT_ID")
     client_secret = _required_env("BOX_CLIENT_SECRET")
-    redirect_uri = _required_env("BOX_REDIRECT_URI")
-    if not client_id or not client_secret or not redirect_uri.startswith("https://"):
+    redirect_uri = _box_redirect_uri()
+    if not client_id or not client_secret or not redirect_uri.startswith("https://") or not redirect_uri.endswith("/callback"):
         raise RuntimeError("Box OAuth credentials or HTTPS redirect URI are not configured.")
     form = {
         "grant_type": "authorization_code",
