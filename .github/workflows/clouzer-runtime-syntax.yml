@@ -5,6 +5,7 @@ on:
     paths:
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/clouzer_clipboard.py"
+      - "audit-recovery/review-round-2/clouzer_cloudflare_tunnel.py"
       - ".github/workflows/clouzer-runtime-syntax.yml"
   push:
     branches:
@@ -13,6 +14,7 @@ on:
     paths:
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/clouzer_clipboard.py"
+      - "audit-recovery/review-round-2/clouzer_cloudflare_tunnel.py"
       - ".github/workflows/clouzer-runtime-syntax.yml"
 
 jobs:
@@ -24,4 +26,4 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile runtime
-        run: python -m py_compile audit-recovery/review-round-2/revisi_audit_final_main.py audit-recovery/review-round-2/clouzer_clipboard.py
+        run: python -m py_compile audit-recovery/review-round-2/revisi_audit_final_main.py audit-recovery/review-round-2/clouzer_clipboard.py audit-recovery/review-round-2/clouzer_cloudflare_tunnel.py
