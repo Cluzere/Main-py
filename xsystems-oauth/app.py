@@ -9,6 +9,8 @@ import hashlib
 import html
 import hmac
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 import secrets
 import sqlite3
@@ -42,6 +44,17 @@ _load_private_config()
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
+
+# Persistent, bounded broker diagnostics. Never log query strings, request bodies,
+# OAuth codes, state values, authorization headers, or token payloads.
+LOG_PATH = DB_PATH.parent / "oauth_broker.log"
+LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+if not any(getattr(handler, "baseFilename", None) == str(LOG_PATH.resolve()) for handler in app.logger.handlers):
+    _log_handler = RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+    _log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    app.logger.addHandler(_log_handler)
+app.logger.setLevel(logging.INFO)
+
 
 DEFAULT_DB = Path(__file__).resolve().with_name("data") / "oauth_queue.sqlite3"
 DB_PATH = Path((os.getenv("OAUTH_DB_PATH") or str(DEFAULT_DB)).strip()).expanduser()
@@ -132,6 +145,21 @@ def _valid_box_state(state: str) -> bool:
     message = (issued + "." + user_id + "." + nonce).encode("ascii", errors="ignore")
     expected = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, supplied)
+
+
+@app.before_request
+def _diagnostic_request_start():
+    request.environ["clouzer_started_at"] = time.monotonic()
+
+
+@app.after_request
+def _diagnostic_request_finish(response):
+    started = request.environ.get("clouzer_started_at")
+    duration_ms = round((time.monotonic() - started) * 1000, 1) if started else -1
+    # Path only: query parameters can contain OAuth state/code and are forbidden in logs.
+    app.logger.info("http method=%s path=%s status=%s duration_ms=%s",
+                    request.method, request.path[:120], response.status_code, duration_ms)
+    return response
 
 
 @app.get("/")
@@ -261,6 +289,39 @@ def acknowledge_event():
     with _db() as db:
         db.execute("DELETE FROM oauth_events WHERE id=?", (int(event_id),))
     return ("", 204, {"Cache-Control": "no-store"})
+
+@app.get("/api/diagnostics/logs")
+def diagnostics_logs():
+    if not _valid_api_request():
+        return jsonify({"error": "unauthorized"}), 401
+    try:
+        limit = min(200, max(1, int(request.args.get("limit", "120"))))
+    except ValueError:
+        return jsonify({"error": "invalid_limit"}), 400
+    lines = []
+    try:
+        if LOG_PATH.is_file():
+            with LOG_PATH.open("r", encoding="utf-8", errors="replace") as handle:
+                lines = handle.readlines()[-limit:]
+    except OSError:
+        app.logger.exception("Could not read broker diagnostic log.")
+        return jsonify({"error": "log_unavailable"}), 503
+    try:
+        with _db() as db:
+            queue_count = int(db.execute("SELECT COUNT(*) FROM oauth_events").fetchone()[0])
+            clipboard_count = int(db.execute("SELECT COUNT(*) FROM clipboard_payloads").fetchone()[0])
+    except Exception:
+        app.logger.exception("Could not read broker diagnostic counters.")
+        queue_count, clipboard_count = -1, -1
+    return jsonify({
+        "service": "clouzer-oauth-https-broker",
+        "generated_at": int(time.time()),
+        "log_lines": [line.rstrip("\\r\\n")[:1200] for line in lines],
+        "queue_depth": queue_count,
+        "active_clipboard_records": clipboard_count,
+        "log_rotation": {"max_bytes": 1_000_000, "backups": 3},
+    }), 200, {"Cache-Control": "no-store"}
+
 
 @app.post("/api/clipboard/create")
 def create_clipboard():
