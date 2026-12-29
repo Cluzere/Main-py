@@ -67,6 +67,20 @@ class OAuthWebsiteTests(unittest.TestCase):
         signature = hmac.new(os.environ['OAUTH_SHARED_SECRET'].encode(), message, hashlib.sha256).hexdigest()
         return issued + '.' + user_id + '.' + nonce + '.' + signature
 
+    def test_diagnostics_endpoint_requires_shared_secret(self):
+        response = self.client.get("/api/diagnostics/logs")
+        self.assertEqual(response.status_code, 401)
+
+    def test_diagnostics_endpoint_returns_bounded_safe_payload(self):
+        response = self.client.get(
+            "/api/diagnostics/logs?limit=5",
+            headers={"X-Clouzer-OAuth-Secret": os.environ["OAUTH_SHARED_SECRET"]},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("log_lines", response.json)
+        self.assertLessEqual(len(response.json["log_lines"]), 5)
+        self.assertIn("queue_depth", response.json)
+
     def test_box_login_redirect(self):
         response = self.client.get('/login?state=' + self._box_state())
         self.assertEqual(response.status_code, 302)
