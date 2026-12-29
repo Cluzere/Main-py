@@ -9059,9 +9059,90 @@ async def box_diagnostic_cmd(interaction: discord.Interaction):
     recent_logs = list(_BOX_OAUTH_DIAGNOSTIC_LOGS)[-60:]
     report.extend(recent_logs if recent_logs else ["No Box/OAuth log entries captured since this process started."])
 
+    # Probe each network layer separately before requesting authenticated broker logs.
+    broker_probe = {"stage": "configuration", "lines": []}
+    if public_url.startswith("https://") and public_parts.hostname:
+        _probe_host = public_parts.hostname
+        _probe_port = public_parts.port or 443
+        _probe_loop = asyncio.get_running_loop()
+        _probe_started = time.monotonic()
+        try:
+            _probe_infos = await asyncio.wait_for(
+                _probe_loop.getaddrinfo(_probe_host, _probe_port, type=socket.SOCK_STREAM),
+                timeout=4.0,
+            )
+            _probe_elapsed = round((time.monotonic() - _probe_started) * 1000)
+            _probe_families = sorted({("IPv6" if item[0] == socket.AF_INET6 else "IPv4") for item in _probe_infos})
+            broker_probe["lines"].append(f"DNS: PASS ({_probe_elapsed} ms; {', '.join(_probe_families) or 'address resolved'})")
+        except Exception as _probe_exc:
+            broker_probe = {"stage": "dns", "lines": [f"DNS: FAIL ({type(_probe_exc).__name__})"]}
+        if broker_probe["stage"] != "dns":
+            _probe_sock = None
+            _probe_writer = None
+            try:
+                _probe_info = _probe_infos[0]
+                _probe_sock = socket.socket(_probe_info[0], _probe_info[1], _probe_info[2])
+                _probe_sock.setblocking(False)
+                _probe_started = time.monotonic()
+                await asyncio.wait_for(
+                    _probe_loop.sock_connect(_probe_sock, _probe_info[4]),
+                    timeout=4.0,
+                )
+                _probe_elapsed = round((time.monotonic() - _probe_started) * 1000)
+                _probe_reader, _probe_writer = await asyncio.open_connection(sock=_probe_sock)
+                _probe_sock = None
+                broker_probe["lines"].append(f"TCP: PASS ({_probe_elapsed} ms; port {_probe_port})")
+            except Exception as _probe_exc:
+                broker_probe = {"stage": "tcp", "lines": broker_probe["lines"] + [f"TCP: FAIL ({type(_probe_exc).__name__})"]}
+            finally:
+                if _probe_sock is not None:
+                    _probe_sock.close()
+            if _probe_writer is not None:
+                try:
+                    _probe_started = time.monotonic()
+                    await asyncio.wait_for(
+                        _probe_writer.start_tls(
+                            __import__("ssl").create_default_context(),
+                            server_hostname=_probe_host,
+                            ssl_handshake_timeout=4.0,
+                        ),
+                        timeout=5.0,
+                    )
+                    _probe_elapsed = round((time.monotonic() - _probe_started) * 1000)
+                    broker_probe["lines"].append(f"TLS: PASS ({_probe_elapsed} ms; certificate/hostname verified)")
+                except Exception as _probe_exc:
+                    broker_probe = {"stage": "tls", "lines": broker_probe["lines"] + [f"TLS: FAIL ({type(_probe_exc).__name__})"]}
+                finally:
+                    _probe_writer.close()
+                    try:
+                        await _probe_writer.wait_closed()
+                    except Exception:
+                        pass
+        if broker_probe["stage"] not in {"dns", "tcp", "tls"}:
+            try:
+                _probe_started = time.monotonic()
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8, connect=4, sock_connect=4, sock_read=4)) as _probe_session:
+                    async with _probe_session.get(public_url + "/health", headers={"Accept": "application/json"}) as _probe_response:
+                        _probe_body = await _probe_response.json(content_type=None)
+                        _probe_elapsed = round((time.monotonic() - _probe_started) * 1000)
+                        _probe_ok = _probe_response.status == 200 and isinstance(_probe_body, dict) and _probe_body.get("status") == "ok"
+                        broker_probe["lines"].append(f"HTTP /health: {'PASS' if _probe_ok else 'FAIL'} (status {_probe_response.status}; {_probe_elapsed} ms)")
+                        broker_probe["stage"] = "http" if _probe_ok else "http_failed"
+            except Exception as _probe_exc:
+                broker_probe = {"stage": "http_failed", "lines": broker_probe["lines"] + [f"HTTP /health: FAIL ({type(_probe_exc).__name__})"]}
+    else:
+        broker_probe = {"stage": "configuration", "lines": ["Probe skipped: OAUTH_PUBLIC_URL is not a valid HTTPS URL."]}
+    report.extend(["", "[BROKER CONNECTIVITY — BOT HOST]"])
+    report.extend(broker_probe["lines"])
+    report.append(f"Last successful network layer: {'HTTP /health' if broker_probe['stage'] == 'http' else ('TLS' if broker_probe['stage'] == 'http_failed' else 'before ' + broker_probe['stage'])}")
+    report.extend([
+        f"Effective Box callback URI: {canonical_redirect or 'unavailable'}",
+        f"Configured BOX_REDIRECT_URI matches effective callback: {redirect_matches}",
+    ])
+
     # Fetch server-side broker logs through the existing authenticated channel.
     broker_secret = (os.getenv("OAUTH_SHARED_SECRET") or "").strip()
-    if public_url.startswith("https://") and len(broker_secret) >= 32:
+    if public_url.startswith("https://") and len(broker_secret) >= 32 and broker_probe["stage"] == "http":
         try:
             timeout = aiohttp.ClientTimeout(total=12, connect=5, sock_read=7)
             async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -9076,13 +9157,13 @@ async def box_diagnostic_cmd(interaction: discord.Interaction):
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
             report.extend(["", "[OAUTH BROKER — SERVER-SIDE DIAGNOSTICS]", f"Could not fetch broker logs: {type(exc).__name__}."])
     else:
-        report.extend(["", "[OAUTH BROKER — SERVER-SIDE DIAGNOSTICS]", "Skipped: public HTTPS URL or shared-secret configuration unavailable."])
+        _skip_reason = "Connectivity probe did not reach HTTP /health." if broker_probe["stage"] != "http" else "Public HTTPS URL or shared-secret configuration unavailable."
+        report.extend(["", "[OAUTH BROKER — SERVER-SIDE DIAGNOSTICS]", "Skipped: " + _skip_reason])
     report.extend([
         "",
         "[PRIVACY]",
-        "Token values, client secret, shared secret, Discord token, and .env contents are not included.",
+        "Token values, OAuth codes, client/shared secrets, Discord token, cookies, and .env contents are excluded.",
     ])
-    report.extend(["", "[PRIVACY]", "Token values, OAuth codes, client/shared secrets, Discord token, cookies, and .env contents are excluded."])
     full_text = "\n".join(report)
     chunks, current = [], ""
     for line in full_text.splitlines():
