@@ -112,6 +112,82 @@ async def _read_tunnel_output(process: asyncio.subprocess.Process, ready: asynci
             ready.set()
 
 
+def validate_public_https_url(url: str) -> str:
+    parsed = urlsplit(str(url or "").strip())
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    ):
+        raise ValueError("Named Cloudflare Tunnel URL must be an HTTPS origin.")
+    return f"https://{parsed.netloc}"
+
+
+async def _read_named_tunnel_output(
+    process: asyncio.subprocess.Process, ready: asyncio.Event
+) -> None:
+    stream = process.stdout
+    if stream is None:
+        return
+    while True:
+        line = await stream.readline()
+        if not line:
+            return
+        message = line.decode("utf-8", errors="replace").strip()
+        if message:
+            log.info("[CLOUDFLARED] %s", message[:700])
+        lowered = message.lower()
+        if "registered tunnel connection" in lowered or "connection registered" in lowered:
+            ready.set()
+
+
+async def start_named_tunnel(local_url: str, public_url: str, token: str) -> dict:
+    """Run a persistent named Cloudflare Tunnel with a stable public hostname."""
+    target = validate_local_http_url(local_url)
+    origin = validate_public_https_url(public_url)
+    secret = str(token or "").strip()
+    if len(secret) < 20:
+        raise ValueError("CLOUDFLARE_TUNNEL_TOKEN is missing or invalid.")
+    binary = await asyncio.to_thread(_ensure_cloudflared)
+    process = await asyncio.create_subprocess_exec(
+        str(binary), "tunnel", "--no-autoupdate", "run", "--token", secret,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    ready = asyncio.Event()
+    reader_task = asyncio.create_task(
+        _read_named_tunnel_output(process, ready),
+        name="clouzer-cloudflared-named-output",
+    )
+    try:
+        deadline = asyncio.get_running_loop().time() + 60
+        while not ready.is_set():
+            if process.returncode is not None:
+                raise RuntimeError(
+                    f"cloudflared named tunnel exited before connecting (code {process.returncode})."
+                )
+            if asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError("Named Cloudflare Tunnel did not register a connection within 60 seconds.")
+            await asyncio.sleep(0.25)
+        log.warning("Cloudflare named Tunnel connected at %s.", origin)
+        return {"process": process, "reader_task": reader_task, "url": origin}
+    except BaseException:
+        if process.returncode is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), timeout=8)
+            except asyncio.TimeoutError:
+                process.kill()
+                await process.wait()
+        reader_task.cancel()
+        await asyncio.gather(reader_task, return_exceptions=True)
+        raise
+
+
 async def start_quick_tunnel(local_url: str) -> dict:
     """Start an ephemeral Quick Tunnel and return its process handle and URL."""
     target = validate_local_http_url(local_url)

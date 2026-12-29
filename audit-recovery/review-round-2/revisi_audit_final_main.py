@@ -70,7 +70,7 @@ from clouzer_file_creation import (
     embed_pptx_visuals,
 )
 from clouzer_box_oauth import start_box_oauth_server, box_api_request, _token_path
-from clouzer_cloudflare_tunnel import start_quick_tunnel, stop_quick_tunnel
+from clouzer_cloudflare_tunnel import start_named_tunnel, start_quick_tunnel, stop_quick_tunnel
 from clouzer_clipboard import create_clipboard_payload_async, clipboard_public_url
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools_for_user, request_github_approval
@@ -10273,25 +10273,44 @@ async def main():
         except Exception:
             # Box OAuth listener failure must not prevent the Discord bot from starting.
             logging.exception("Box OAuth listener could not start; Discord bot will continue.")
-        quick_test_enabled = (os.getenv("CLOUZER_CLOUDFLARED_QUICK_TEST") or "").strip().lower() in {
+        tunnel_enabled = (os.getenv("CLOUZER_CLOUDFLARED_ENABLED") or "1").strip().lower() in {
             "1", "true", "yes", "on"
         }
-        if quick_test_enabled and oauth_runner is not None:
+        if tunnel_enabled and oauth_runner is not None:
             try:
                 oauth_port = int(
                     (os.getenv("BOX_OAUTH_PORT") or os.getenv("PORT") or "15497").strip()
                 )
-                cloudflare_tunnel = await start_quick_tunnel(
-                    f"http://127.0.0.1:{oauth_port}"
-                )
+                local_oauth_url = f"http://127.0.0.1:{oauth_port}"
+                named_token = (os.getenv("CLOUDFLARE_TUNNEL_TOKEN") or "").strip()
+                named_url = (os.getenv("CLOUZER_PUBLIC_OAUTH_URL") or "").strip()
+                if bool(named_token) != bool(named_url):
+                    raise RuntimeError(
+                        "CLOUDFLARE_TUNNEL_TOKEN and CLOUZER_PUBLIC_OAUTH_URL must be configured together."
+                    )
+                if named_token and named_url:
+                    cloudflare_tunnel = await start_named_tunnel(
+                        local_oauth_url, named_url, named_token
+                    )
+                else:
+                    cloudflare_tunnel = await start_quick_tunnel(local_oauth_url)
+                public_oauth_url = str(cloudflare_tunnel.get("url") or "").rstrip("/")
+                if not public_oauth_url.startswith("https://"):
+                    raise RuntimeError("Cloudflare Tunnel did not return a valid HTTPS URL.")
+                # All new OAuth links use the tunnel origin and hit this bot's
+                # local listener directly. The old HTTPS polling broker stays off
+                # unless explicitly re-enabled for rollback.
+                os.environ["OAUTH_PUBLIC_URL"] = public_oauth_url
+                os.environ["GITHUB_APP_SETUP_URL"] = public_oauth_url + "/github/callback"
                 logging.warning(
-                    "[CLOUDFLARE] Smoke-test URL: %s/health",
-                    cloudflare_tunnel["url"],
+                    "[CLOUDFLARE] Direct OAuth Tunnel active: %s (listener=127.0.0.1:%s).",
+                    public_oauth_url, oauth_port,
                 )
             except Exception:
-                # Tunnel diagnostics must never prevent the Discord bot from starting.
+                # Do not silently fall back to the old polling bridge: that would
+                # make the advertised direct-tunnel architecture misleading.
                 logging.exception(
-                    "[CLOUDFLARE] Quick Tunnel smoke test failed; Discord bot will continue."
+                    "[CLOUDFLARE] Direct OAuth Tunnel failed; Box/GitHub OAuth will remain unavailable."
                 )
         try:
             await bot.start(DISCORD_TOKEN)
