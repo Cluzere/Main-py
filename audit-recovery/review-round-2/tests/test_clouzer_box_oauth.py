@@ -77,7 +77,7 @@ class BoxOAuthServerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             key: os.environ.get(key)
             for key in (
                 "BOX_CLIENT_ID", "BOX_CLIENT_SECRET", "BOX_REDIRECT_URI",
-                "BOX_OAUTH_PORT", "OAUTH_PUBLIC_URL", "OAUTH_SHARED_SECRET",
+                "BOX_OAUTH_PORT", "OAUTH_PUBLIC_URL", "OAUTH_SHARED_SECRET", "CLOUZER_OAUTH_BROKER_ENABLED",
             )
         }
         os.environ.update({
@@ -87,6 +87,7 @@ class BoxOAuthServerLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "BOX_OAUTH_PORT": "15497",
             "OAUTH_PUBLIC_URL": "https://clouzer-auth.example.test",
             "OAUTH_SHARED_SECRET": "test-secret-" + ("x" * 48),
+            "CLOUZER_OAUTH_BROKER_ENABLED": "1",
         })
 
         async def wait_for_cancel(_app):
