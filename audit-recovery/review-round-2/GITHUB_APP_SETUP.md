@@ -1,12 +1,12 @@
 # Clouzer GitHub App setup
 
-This is the active GitHub integration. It uses one Clouzer-owned GitHub App; users do not create OAuth Apps, paste personal access tokens, or handle API keys.
+This is the recommended GitHub integration. It uses one Clouzer-owned GitHub App with per-user installations. A separate Fine-grained PAT alternative is documented in [GITHUB_PAT_SETUP.md](./GITHUB_PAT_SETUP.md); PAT mode is limited to standard repository tools.
 
 ## GitHub App registration
 
 - **App name:** Clouzer Ai
 - **Homepage URL:** https://github.com/Cluzere/Main-py
-- **Setup URL:** https://clouzer-box.wispbyte.app/github/callback
+- **Setup URL:** Must be the stable public HTTPS callback currently registered in the GitHub App settings and exactly match `GITHUB_APP_SETUP_URL` on X Systems. Do not keep or reuse a retired Wispbyte callback.
 - **Webhook:** inactive; no webhook events are required for repository operations.
 - **User authorization during installation:** not required.
 - **Repository permissions required by the expanded GitHub workspace:**
@@ -22,17 +22,17 @@ This is the active GitHub integration. It uses one Clouzer-owned GitHub App; use
 - **Subscribe to events:** none.
 - **Installation scope:** Any account, so each Discord user can install it on their own account or organization and select only the repositories Clouzer may access.
 
-The Setup URL above is the public HTTPS route. The Wispbyte listener continues to use port 15497 behind the existing HTTPS host mapping; do not append :15497 to the public callback URL.
+The Setup URL is a public HTTPS route to the bot's `/github/callback` handler. The bot listener may use an internal port, but that port must not be appended to the public callback URL. Before changing the registered URL, verify the X Systems HTTPS route actually forwards this path to the bot; a web-side health page alone does not prove callback reachability.
 
 **Important for existing installations:** enable **Redirect on update** in the GitHub App settings under **Post installation**. GitHub only redirects after an installation update when this option is enabled. When a user connects an App that is already installed, the installation page must complete an update (for example, save the repository selection) so GitHub invokes the Setup URL and returns the one-time `state`. Without this setting, the Discord-to-GitHub account mapping cannot be created by this setup-URL flow.
 
-## Wispbyte environment
+## X Systems bot environment
 
-Add `cryptography` to the host's `/home/container/requirements.txt` before enabling Connect. Set the following values in Wispbyte Environment (never in Git):
+Add `cryptography` to the host's `/home/container/requirements.txt` before enabling Connect. Set the following values in the **bot service** environment on X Systems (never in Git):
 
 - `GITHUB_APP_ID`: numeric App ID (not Client ID).
 - `GITHUB_APP_SLUG`: exact slug from the GitHub App page URL.
-- `GITHUB_APP_SETUP_URL`: `https://clouzer-box.wispbyte.app/github/callback`.
+- `GITHUB_APP_SETUP_URL`: exact stable public HTTPS URL ending in `/github/callback`, matching the GitHub App's registered Setup URL.
 - `GITHUB_APP_PRIVATE_KEY_BASE64`: base64-encoded contents of the downloaded PEM private key. This avoids newline handling issues. Keep it secret.
 - `GITHUB_APP_INSTALLATIONS_FILE`: `/home/container/github_app_installations.json` so mappings survive process restarts and do not depend on the working directory.
 - `GITHUB_APP_PENDING_FILE` (optional): `/home/container/github_app_pending.json`. If omitted, the pending-state file is created beside the installations file. This persists the one-time Discord-to-GitHub callback state across a bot restart during the installation flow.
@@ -40,6 +40,8 @@ Add `cryptography` to the host's `/home/container/requirements.txt` before enabl
 Alternatively, use `GITHUB_APP_PRIVATE_KEY` with the PEM contents and preserved newlines instead of the base64 variable. Set only one private-key variable.
 
 Never commit the private key or paste it into Discord/chat. Installation access tokens are minted on demand, cached in memory briefly, and never written to disk. The local JSON file stores only Discord-user-to-installation mappings.
+
+For the alternative encrypted Fine-grained PAT connection, configure `GITHUB_PAT_ENCRYPTION_KEY` and `GITHUB_PAT_STORE_FILE` as described in [GITHUB_PAT_SETUP.md](./GITHUB_PAT_SETUP.md). The PAT key must remain stable across restarts. PAT login does not use this callback.
 
 ## User flow and safety boundary
 
@@ -62,6 +64,6 @@ Every mutation requires one-time DM approval bound to the Discord user and exact
 
 ## Operational checks
 
-Before asking users to Connect, confirm all four required GitHub App settings are present, `cryptography` imports in the running Python environment, the callback route is reachable over HTTPS, and the installation mapping path is writable. The OAuth listener is started by the existing bot process; code and environment changes do not take effect in an already-running process until a controlled restart.
+Before asking users to Connect, confirm all four required GitHub App settings are present, `cryptography` imports in the running Python environment, the callback route is reachable over HTTPS, and the installation mapping path is writable. The OAuth listener is started by the existing bot process; code and environment changes do not take effect in an already-running X Systems process until a controlled restart.
 
-Do not change the existing Wispbyte startup command as part of this setup.
+Do not change the existing X Systems startup command as part of this setup.
