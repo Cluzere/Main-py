@@ -6198,24 +6198,26 @@ class ClouzerBot(commands.Bot):
                 calls: list[dict] = []
                 for model_index, model_id in enumerate(XINGCHI_MODELS):
                     fallback_requested = False
+                    succeeded = False
                     for attempt in range(2):
                         attempt_diag = dict(diag)
-                    attempt_diag["attempt"] = attempt + 1
-                    attempt_started = _diag_loop.time()
-                    try:
-                        text, calls = await self._run_responses_ai_impl(
-                            messages, target_msg, mode,
-                            allow_tools=allow_tools, allow_image_tool=allow_image_tool, extra_input=extra_input,
-                            additional_tools=additional_tools,
-                            tool_choice=tool_choice,
-                            plugin_tools_only=plugin_tools_only,
-                            model_id=model_id,
-                            _diag_timing=attempt_diag,
-                            file_generation=file_generation,
-                            file_format=file_format,
-                        )
-                        diag.update(attempt_diag)
-                        break
+                        attempt_diag["attempt"] = attempt + 1
+                        attempt_started = _diag_loop.time()
+                        try:
+                            text, calls = await self._run_responses_ai_impl(
+                                messages, target_msg, mode,
+                                allow_tools=allow_tools, allow_image_tool=allow_image_tool, extra_input=extra_input,
+                                additional_tools=additional_tools,
+                                tool_choice=tool_choice,
+                                plugin_tools_only=plugin_tools_only,
+                                model_id=model_id,
+                                _diag_timing=attempt_diag,
+                                file_generation=file_generation,
+                                file_format=file_format,
+                            )
+                            diag.update(attempt_diag)
+                            succeeded = True
+                            break
                         except Exception as exc:
                             error_text = str(exc)
                             if (
@@ -6238,59 +6240,60 @@ class ClouzerBot(commands.Bot):
                                 )
                                 break
                             safe_gateway_failure = (
-                            isinstance(exc, RuntimeError)
-                            and (
-                                re.match(r"^Responses HTTP (?:502|503|504):", error_text) is not None
-                                or (
-                                    re.match(r"^Responses HTTP 500:", error_text) is not None
-                                    and "unable to forward upstream stream" in error_text.lower()
+                                isinstance(exc, RuntimeError)
+                                and (
+                                    re.match(r"^Responses HTTP (?:502|503|504):", error_text) is not None
+                                    or (
+                                        re.match(r"^Responses HTTP 500:", error_text) is not None
+                                        and "unable to forward upstream stream" in error_text.lower()
+                                    )
                                 )
+                                and "first_event_seconds" not in attempt_diag
                             )
-                            and "first_event_seconds" not in attempt_diag
-                        )
-                        attempt_elapsed = _diag_loop.time() - attempt_started
-                        safe_pre_stream_timeout = (
-                            isinstance(exc, TimeoutError)
-                            and "first_event_seconds" not in attempt_diag
-                            and attempt_elapsed <= 30.0
-                        )
-                        # A transport disconnect after harmless SSE metadata but before
-                        # any text/tool call is still safe to retry: no plugin executor has
-                        # received a function_call yet, so this cannot duplicate writes.
-                        safe_pre_output_disconnect = (
-                            isinstance(exc, (aiohttp.ClientError, asyncio.TimeoutError))
-                            and "first_text_seconds" not in attempt_diag
-                            and int(attempt_diag.get("function_call_count_seen", 0)) == 0
-                            and attempt_elapsed <= 45.0
-                        )
-                        if attempt == 0 and (safe_gateway_failure or safe_pre_stream_timeout or safe_pre_output_disconnect):
-                            retry_allowed, _retry_wait = await asyncio.to_thread(
-                                self.global_budget.acquire, "responses"
+                            attempt_elapsed = _diag_loop.time() - attempt_started
+                            safe_pre_stream_timeout = (
+                                isinstance(exc, TimeoutError)
+                                and "first_event_seconds" not in attempt_diag
+                                and attempt_elapsed <= 30.0
                             )
-                            if not retry_allowed:
-                                raise RuntimeError(
-                                    "Anggaran API global harian tercapai; retry Responses dibatalkan "
-                                    "agar batas penggunaan tetap dipatuhi."
-                                ) from exc
-                            retry_reason = ("pre_output_disconnect" if safe_pre_output_disconnect else ("pre_stream_timeout" if safe_pre_stream_timeout else "upstream_gateway_failure"))
+                            safe_pre_output_disconnect = (
+                                isinstance(exc, (aiohttp.ClientError, asyncio.TimeoutError))
+                                and "first_text_seconds" not in attempt_diag
+                                and int(attempt_diag.get("function_call_count_seen", 0)) == 0
+                                and attempt_elapsed <= 45.0
+                            )
+                            if attempt == 0 and (safe_gateway_failure or safe_pre_stream_timeout or safe_pre_output_disconnect):
+                                retry_allowed, _retry_wait = await asyncio.to_thread(
+                                    self.global_budget.acquire, "responses"
+                                )
+                                if not retry_allowed:
+                                    raise RuntimeError(
+                                        "Anggaran API global harian tercapai; retry Responses dibatalkan "
+                                        "agar batas penggunaan tetap dipatuhi."
+                                    ) from exc
+                                retry_reason = (
+                                    "pre_output_disconnect" if safe_pre_output_disconnect
+                                    else ("pre_stream_timeout" if safe_pre_stream_timeout else "upstream_gateway_failure")
+                                )
+                                logging.warning(
+                                    "[RESPONSES-RETRY] request_id=%s status=%s attempt=1 elapsed=%.3fs",
+                                    diag.get("request_id"), retry_reason, attempt_elapsed,
+                                )
+                                await asyncio.sleep(0.5)
+                                continue
+                            diag.update(attempt_diag)
                             logging.warning(
-                                "[RESPONSES-RETRY] request_id=%s status=%s attempt=1 elapsed=%.3fs",
-                                diag.get("request_id"), retry_reason, attempt_elapsed,
+                                "[RESPONSES-FAIL-DIAG] request_id=%s attempt=%s model=%s error_type=%s elapsed=%.3fs first_event=%s first_text=%s max_event_gap=%s",
+                                diag.get("request_id"), attempt + 1, model_id, type(exc).__name__, attempt_elapsed,
+                                f'{attempt_diag["first_event_seconds"]:.3f}s' if "first_event_seconds" in attempt_diag else "n/a",
+                                f'{attempt_diag["first_text_seconds"]:.3f}s' if "first_text_seconds" in attempt_diag else "n/a",
+                                f'{attempt_diag["max_event_gap_seconds"]:.3f}s' if "max_event_gap_seconds" in attempt_diag else "n/a",
                             )
-                            await asyncio.sleep(0.5)
-                            continue
-                        diag.update(attempt_diag)
-                        logging.warning(
-                            "[RESPONSES-FAIL-DIAG] request_id=%s attempt=%s error_type=%s elapsed=%.3fs first_event=%s first_text=%s max_event_gap=%s",
-                            diag.get("request_id"), attempt + 1, type(exc).__name__, attempt_elapsed,
-                            f'{attempt_diag["first_event_seconds"]:.3f}s' if "first_event_seconds" in attempt_diag else "n/a",
-                            f'{attempt_diag["first_text_seconds"]:.3f}s' if "first_text_seconds" in attempt_diag else "n/a",
-                            f'{attempt_diag["max_event_gap_seconds"]:.3f}s' if "max_event_gap_seconds" in attempt_diag else "n/a",
-                        )
                             raise
                     if fallback_requested:
                         continue
-                    break
+                    if succeeded:
+                        break
         logging.warning(
             "[TTFT-DIAG] request_id=%s mode=%s admission_queue=%.3fs budget=%.3fs semaphore=%.3fs request_to_first_event=%s request_to_first_text=%s max_event_gap=%s total=%.3fs",
             diag.get("request_id"), mode, diag["admission_queue_seconds"], diag["budget_seconds"],
