@@ -41,7 +41,7 @@ jobs:
             liblcms2-dev libwebp-dev libopenjp2-7-dev \
             libharfbuzz-dev libfribidi-dev libxcb1-dev
       - name: Install candidate runtime dependencies
-        run: python -m pip install --upgrade pip && python -m pip install discord.py aiohttp 'Pillow @ git+https://github.com/python-pillow/Pillow.git@f1d7ae17507a9131ee5f7599dd045a6ef4d40e08' python-dotenv 'PyMuPDF<2' python-docx python-pptx openpyxl 'py7zr>=1.0,<2' defusedxml cryptography
+        run: python -m pip install --upgrade pip && python -m pip install discord.py aiohttp 'Pillow @ git+https://github.com/python-pillow/Pillow.git@f1d7ae17507a9131ee5f7599dd045a6ef4d40e08' python-dotenv 'PyMuPDF==2.3' python-docx python-pptx openpyxl 'py7zr>=1.0,<2' defusedxml cryptography
       - name: Verify dependency consistency
         run: python -m pip check
       - name: Compile candidate without running the bot
