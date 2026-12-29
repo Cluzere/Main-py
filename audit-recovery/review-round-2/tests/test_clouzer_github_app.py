@@ -414,12 +414,42 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
                 }))
 
         session = FakeSession()
-        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")), patch.object(
+            app, "github_installation_info", new=AsyncMock(return_value={"installation_id": 9001})
+        ):
             result = await app.execute_github_tool(12345, "github_list_repositories", {"page": 1}, session)
 
         self.assertEqual(session.requested[0], app.API + "/installation/repositories?per_page=100&page=1")
         self.assertEqual(result["repositories"][0]["full_name"], "Cluzere/Main-py")
 
+
+
+    async def test_pat_repository_listing_uses_user_repos_and_normalizes_response(self):
+        import json
+        class Content:
+            async def read(self, limit): return json.dumps([
+                {"full_name":"owner/one","private":False,"default_branch":"main","owner":{"login":"owner"}},
+                {"full_name":"owner/two","private":True,"default_branch":"work","owner":{"login":"owner"}},
+                {"full_name":"other/three","private":False,"default_branch":"main","owner":{"login":"other"}},
+            ]).encode()
+        class Response:
+            status=200
+            headers={"Content-Type":"application/json","X-GitHub-Request-Id":"PAT-LIST"}
+            content=Content()
+        class Context:
+            async def __aenter__(self): return Response()
+            async def __aexit__(self,*args): return False
+        class Session:
+            def __init__(self): self.url=None
+            def get(self,url,**kwargs): self.url=url; return Context()
+        session=Session()
+        with patch.object(app,"_installation_token",new=AsyncMock(return_value="pat-token")), \
+             patch.object(app,"github_installation_info",new=AsyncMock(return_value=None)):
+            result=await app.execute_github_tool(
+                12345,"github_list_repositories",{"page_size":2,"page_offset":1},session
+            )
+        self.assertIn("/user/repos?",session.url)
+        self.assertEqual([item["full_name"] for item in result["repositories"]],["owner/two","other/three"])
 
     async def test_non_json_github_response_reports_safe_diagnostics(self):
         class Response:
@@ -443,7 +473,9 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
             async def __aexit__(self, *args): return False
         class FakeSession:
             def get(self, *args, **kwargs): return FakeContext()
-        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")):
+        with patch.object(app, "_installation_token", new=AsyncMock(return_value="installation-token")), patch.object(
+            app, "github_installation_info", new=AsyncMock(return_value={"installation_id": 9001})
+        ):
             with self.assertRaisesRegex(RuntimeError, "request_id=REQ-SCHEMA"):
                 await app.execute_github_tool(12345, "github_list_repositories", {"page": 1}, FakeSession())
 
