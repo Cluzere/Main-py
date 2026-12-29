@@ -8973,7 +8973,7 @@ async def plugin_settings_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(embed=await view.render(), view=view, ephemeral=True)
 
 
-@bot.tree.command(name="box-diagnostik", description="Kirim laporan diagnostik Box sebagai file TXT")
+@bot.tree.command(name="box-diagnostik", description="Tampilkan log diagnostik Box langsung di Discord")
 async def box_diagnostic_cmd(interaction: discord.Interaction):
     member_perms = getattr(interaction.user, "guild_permissions", None)
     is_creator = int(interaction.user.id) == int(CREATOR_DISCORD_ID or 0)
@@ -9058,21 +9058,45 @@ async def box_diagnostic_cmd(interaction: discord.Interaction):
     ]
     recent_logs = list(_BOX_OAUTH_DIAGNOSTIC_LOGS)[-60:]
     report.extend(recent_logs if recent_logs else ["No Box/OAuth log entries captured since this process started."])
+
+    # Fetch server-side broker logs through the existing authenticated channel.
+    broker_secret = (os.getenv("OAUTH_SHARED_SECRET") or "").strip()
+    if public_url.startswith("https://") and len(broker_secret) >= 32:
+        try:
+            timeout = aiohttp.ClientTimeout(total=12, connect=5, sock_read=7)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(public_url + "/api/diagnostics/logs", params={"limit": "100"}, headers={"X-Clouzer-OAuth-Secret": broker_secret, "Accept": "application/json"}) as response:
+                    if response.status == 200:
+                        broker_data = await response.json(content_type=None)
+                        broker_lines = broker_data.get("log_lines", [])
+                        report.extend(["", "[OAUTH BROKER — SERVER-SIDE DIAGNOSTICS]", f"Broker HTTP: {response.status}", f"Broker queue depth: {broker_data.get('queue_depth', 'unknown')}", f"Broker logs returned: {len(broker_lines)}"])
+                        report.extend(str(line)[:1200] for line in broker_lines[-100:])
+                    else:
+                        report.extend(["", "[OAUTH BROKER — SERVER-SIDE DIAGNOSTICS]", f"Broker diagnostics endpoint returned HTTP {response.status}."])
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            report.extend(["", "[OAUTH BROKER — SERVER-SIDE DIAGNOSTICS]", f"Could not fetch broker logs: {type(exc).__name__}."])
+    else:
+        report.extend(["", "[OAUTH BROKER — SERVER-SIDE DIAGNOSTICS]", "Skipped: public HTTPS URL or shared-secret configuration unavailable."])
     report.extend([
         "",
         "[PRIVACY]",
         "Token values, client secret, shared secret, Discord token, and .env contents are not included.",
     ])
-    payload = ("\n".join(report) + "\n").encode("utf-8", errors="replace")
-    attachment = discord.File(
-        fp=io.BytesIO(payload),
-        filename=f"clouzer-box-diagnostic-{user_id}.txt",
-    )
-    await interaction.followup.send(
-        content="Laporan diagnostik Box terlampir. File ini tidak berisi nilai token/secret.",
-        file=attachment,
-        ephemeral=True,
-    )
+    report.extend(["", "[PRIVACY]", "Token values, OAuth codes, client/shared secrets, Discord token, cookies, and .env contents are excluded."])
+    full_text = "\n".join(report)
+    chunks, current = [], ""
+    for line in full_text.splitlines():
+        candidate = (current + "\n" + line) if current else line
+        while len(candidate) > 1800:
+            chunks.append(candidate[:1800])
+            candidate = candidate[1800:]
+            current = ""
+        current = candidate
+    if current:
+        chunks.append(current)
+    await interaction.followup.send(content=f"CLOUZER — BOX OAUTH DIAGNOSTIC (1/{len(chunks)})\n{chunks[0]}", ephemeral=True)
+    for index, chunk in enumerate(chunks[1:], start=2):
+        await interaction.followup.send(content=f"Log lanjutan ({index}/{len(chunks)})\n{chunk}", ephemeral=True)
 
 
 @bot.tree.command(name="box-test", description="Tes akses baca folder Box (Khusus Admin)")
