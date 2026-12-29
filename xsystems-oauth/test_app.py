@@ -32,6 +32,7 @@ class OAuthWebsiteTests(unittest.TestCase):
                 encoding='utf-8',
             )
             previous = os.environ.pop('OAUTH_SHARED_SECRET', None)
+            previous_box = os.environ.pop('BOX_CLIENT_ID', None)
             try:
                 _load_private_config(config)
                 self.assertEqual(os.environ['OAUTH_SHARED_SECRET'], secret)
@@ -39,6 +40,9 @@ class OAuthWebsiteTests(unittest.TestCase):
                 self.assertTrue(self.client.get('/health').json['broker_secret_configured'])
             finally:
                 os.environ.pop('OAUTH_SHARED_SECRET', None)
+                os.environ.pop('BOX_CLIENT_ID', None)
+                if previous_box is not None:
+                    os.environ['BOX_CLIENT_ID'] = previous_box
                 if previous is not None:
                     os.environ['OAUTH_SHARED_SECRET'] = previous
 
