@@ -72,6 +72,9 @@ class OAuthWebsiteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertIn('account.box.com/api/oauth2/authorize', response.headers['Location'])
         self.assertIn('redirect_uri=', response.headers['Location'])
+        from urllib.parse import parse_qs, urlparse
+        authorize_params = parse_qs(urlparse(response.headers['Location']).query)
+        self.assertEqual(authorize_params.get('access_type'), ['offline'])
 
     def test_box_callback_poll_and_ack(self):
         state = self._box_state('123456789')
