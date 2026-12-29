@@ -10297,15 +10297,22 @@ async def main():
                 public_oauth_url = str(cloudflare_tunnel.get("url") or "").rstrip("/")
                 if not public_oauth_url.startswith("https://"):
                     raise RuntimeError("Cloudflare Tunnel did not return a valid HTTPS URL.")
-                # All new OAuth links use the tunnel origin and hit this bot's
-                # local listener directly. The old HTTPS polling broker stays off
-                # unless explicitly re-enabled for rollback.
-                os.environ["OAUTH_PUBLIC_URL"] = public_oauth_url
-                os.environ["GITHUB_APP_SETUP_URL"] = public_oauth_url + "/github/callback"
-                logging.warning(
-                    "[CLOUDFLARE] Direct OAuth Tunnel active: %s (listener=127.0.0.1:%s).",
-                    public_oauth_url, oauth_port,
-                )
+                if cloudflare_tunnel.get("public_ready", True):
+                    # Publish OAuth URLs only after public DNS and /health are verified.
+                    os.environ["OAUTH_PUBLIC_URL"] = public_oauth_url
+                    os.environ["GITHUB_APP_SETUP_URL"] = public_oauth_url + "/github/callback"
+                    logging.warning(
+                        "[CLOUDFLARE] Direct OAuth Tunnel active: %s (listener=127.0.0.1:%s).",
+                        public_oauth_url, oauth_port,
+                    )
+                else:
+                    # Keep the temporary Quick Tunnel alive for external diagnosis,
+                    # but never advertise OAuth as ready when public reachability failed.
+                    logging.error(
+                        "[CLOUDFLARE] TEST CANDIDATE ONLY: %s/health. "
+                        "Public readiness is unverified; Box/GitHub OAuth remain disabled.",
+                        public_oauth_url,
+                    )
             except Exception:
                 # Do not silently fall back to the old polling bridge: that would
                 # make the advertised direct-tunnel architecture misleading.
