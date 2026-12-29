@@ -53,6 +53,13 @@ class BoxPerUserOAuthTests(unittest.TestCase):
     def test_expired_or_unsigned_state_is_rejected(self):
         self.assertIsNone(box._box_user_from_state("1.123456789.nonce.signature"))
 
+    def test_token_exchange_uses_active_public_broker_callback(self):
+        os.environ["BOX_REDIRECT_URI"] = "https://clouzer-box.wispbyte.app/callback"
+        self.assertEqual(
+            box._box_redirect_uri(),
+            "https://clouzer-auth.xsystemsdomains.xyz/callback",
+        )
+
     def test_connection_requires_refresh_token(self):
         box._save_tokens(box._token_path(3003), {"access_token": "access-only"})
         self.assertFalse(box.box_is_connected(3003))
