@@ -6,10 +6,12 @@ must not be treated as stable OAuth redirect URLs.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import platform
 import re
+import socket
 import subprocess
 import urllib.request
 from pathlib import Path
@@ -112,6 +114,42 @@ async def _read_tunnel_output(process: asyncio.subprocess.Process, ready: asynci
             ready.set()
 
 
+def _probe_public_health_once(url: str, timeout: float = 5.0) -> tuple[bool, str]:
+    """Verify public DNS and the actual OAuth listener health endpoint."""
+    parsed = urlsplit(url)
+    hostname = parsed.hostname or ""
+    try:
+        socket.getaddrinfo(hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        return False, f"DNS lookup failed ({type(exc).__name__})"
+    request = urllib.request.Request(url.rstrip("/") + "/health", headers={"Accept": "application/json", "User-Agent": "Clouzer-OAuth-Tunnel-Health/1.0"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            if response.status != 200:
+                return False, f"HTTP /health returned {response.status}"
+            payload = json.loads(response.read(16 * 1024).decode("utf-8"))
+            if not isinstance(payload, dict) or payload.get("service") != "clouzer-box-oauth" or payload.get("status") != "ok":
+                return False, "HTTP /health returned an unexpected payload"
+            return True, "DNS and HTTP /health verified"
+    except Exception as exc:
+        return False, f"HTTP /health probe failed ({type(exc).__name__})"
+
+
+async def verify_public_health(url: str, *, timeout: float = 45.0, interval: float = 2.5) -> None:
+    """Wait for public DNS and HTTPS ingress to reach this bot's OAuth listener."""
+    origin = validate_public_https_url(url)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(1.0, timeout)
+    last_reason = "probe not started"
+    while loop.time() < deadline:
+        ok, reason = await asyncio.to_thread(_probe_public_health_once, origin)
+        if ok:
+            log.warning("Cloudflare public readiness verified at %s (/health).", origin)
+            return
+        last_reason = reason
+        await asyncio.sleep(min(interval, max(0.0, deadline - loop.time())))
+    raise TimeoutError(f"Cloudflare hostname was created but public readiness failed after {timeout:.0f}s: {last_reason}.")
+
 def validate_public_https_url(url: str) -> str:
     parsed = urlsplit(str(url or "").strip())
     if (
@@ -173,7 +211,8 @@ async def start_named_tunnel(local_url: str, public_url: str, token: str) -> dic
             if asyncio.get_running_loop().time() >= deadline:
                 raise TimeoutError("Named Cloudflare Tunnel did not register a connection within 60 seconds.")
             await asyncio.sleep(0.25)
-        log.warning("Cloudflare named Tunnel connected at %s.", origin)
+        await verify_public_health(origin)
+        log.warning("Cloudflare named Tunnel connected and publicly healthy at %s.", origin)
         return {"process": process, "reader_task": reader_task, "url": origin}
     except BaseException:
         if process.returncode is None:
@@ -220,8 +259,9 @@ async def start_quick_tunnel(local_url: str) -> dict:
                 raise TimeoutError("cloudflared did not publish a Quick Tunnel URL within 60 seconds.")
             await asyncio.sleep(0.25)
         url = str(state.get("url") or "")
+        await verify_public_health(url)
         log.warning(
-            "Cloudflare Quick Tunnel smoke test is active at %s; this hostname is temporary.",
+            "Cloudflare Quick Tunnel is publicly healthy at %s; this hostname is temporary.",
             url,
         )
         return {"process": process, "reader_task": reader_task, "url": url}
