@@ -428,6 +428,9 @@ class GitHubPatModal(discord.ui.Modal, title="Hubungkan GitHub dengan PAT"):
         self.parent_view = parent
 
     async def on_submit(self, interaction: discord.Interaction):
+        if int(interaction.user.id) != self.parent_view.owner_id:
+            await interaction.response.send_message("Modal ini bukan milik akun Discord kamu.", ephemeral=True)
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             result = await save_github_pat(self.parent_view.owner_id, str(self.token.value))
