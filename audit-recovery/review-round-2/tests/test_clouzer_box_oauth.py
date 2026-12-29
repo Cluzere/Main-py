@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import tempfile
@@ -68,6 +69,44 @@ class BoxPerUserOAuthTests(unittest.TestCase):
             "refresh_token": "refresh",
         })
         self.assertTrue(box.box_is_connected(3004))
+
+
+class BoxOAuthServerLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_broker_cleanup_is_registered_before_aiohttp_setup_freezes_signals(self):
+        old_values = {
+            key: os.environ.get(key)
+            for key in (
+                "BOX_CLIENT_ID", "BOX_CLIENT_SECRET", "BOX_REDIRECT_URI",
+                "BOX_OAUTH_PORT", "OAUTH_PUBLIC_URL", "OAUTH_SHARED_SECRET",
+            )
+        }
+        os.environ.update({
+            "BOX_CLIENT_ID": "test-client",
+            "BOX_CLIENT_SECRET": "test-secret",
+            "BOX_REDIRECT_URI": "https://clouzer-auth.example.test/callback",
+            "BOX_OAUTH_PORT": "15497",
+            "OAUTH_PUBLIC_URL": "https://clouzer-auth.example.test",
+            "OAUTH_SHARED_SECRET": "test-secret-" + ("x" * 48),
+        })
+
+        async def wait_for_cancel(_app):
+            await asyncio.Event().wait()
+
+        try:
+            with patch("clouzer_oauth_broker.run_oauth_broker", side_effect=wait_for_cancel):
+                with patch.object(box.web.TCPSite, "start", new_callable=__import__("unittest").mock.AsyncMock):
+                    runner = await box.start_box_oauth_server()
+                    self.assertIsNotNone(runner)
+                    task = runner.app["oauth_broker_task"]
+                    self.assertFalse(task.done())
+                    await runner.cleanup()
+                    self.assertTrue(task.cancelled())
+        finally:
+            for key, value in old_values.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
 
 
 if __name__ == "__main__":
