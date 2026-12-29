@@ -66,27 +66,38 @@ async def run_oauth_broker(oauth_app) -> None:
         log.warning("OAuth HTTPS broker disabled: %s", exc)
         return
 
-    timeout = aiohttp.ClientTimeout(total=20, connect=8)
+    # Hosted bot and public broker may share a provider/network path with
+    # variable cold-start latency. Give connection establishment a realistic
+    # window, then back off instead of hammering an unreachable broker.
+    timeout = aiohttp.ClientTimeout(total=40, connect=20, sock_connect=20, sock_read=15)
     headers = {"X-Clouzer-OAuth-Secret": secret, "Accept": "application/json"}
     poll_url = base + "/api/oauth/poll"
     ack_url = base + "/api/oauth/ack"
     log.warning("OAuth HTTPS broker polling enabled for %s.", base)
+    retry_delay = 5.0
+    max_retry_delay = 60.0
 
     async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
         while True:
             try:
                 async with session.get(poll_url, params={"limit": "10"}) as response:
                     if response.status == 204:
+                        retry_delay = 5.0
                         await asyncio.sleep(2)
                         continue
                     if response.status != 200:
-                        log.error("OAuth broker poll returned HTTP %s.", response.status)
-                        await asyncio.sleep(5)
+                        log.warning(
+                            "OAuth broker poll returned HTTP %s; retrying in %.0fs.",
+                            response.status, retry_delay,
+                        )
+                        await asyncio.sleep(retry_delay)
+                        retry_delay = min(max_retry_delay, retry_delay * 2)
                         continue
                     data = await response.json(content_type=None)
                     events = data.get("events", []) if isinstance(data, dict) else []
                     if not isinstance(events, list):
                         raise ValueError("OAuth broker returned an invalid event list.")
+                    retry_delay = 5.0
 
                 for event in events:
                     if not isinstance(event, dict) or not str(event.get("id", "")).isdigit():
@@ -115,6 +126,10 @@ async def run_oauth_broker(oauth_app) -> None:
                     await asyncio.sleep(2)
             except asyncio.CancelledError:
                 raise
-            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-                log.exception("OAuth HTTPS broker polling failed.")
-                await asyncio.sleep(5)
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+                log.warning(
+                    "OAuth HTTPS broker polling failed (%s); retrying in %.0fs.",
+                    type(exc).__name__, retry_delay, exc_info=True,
+                )
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(max_retry_delay, retry_delay * 2)
