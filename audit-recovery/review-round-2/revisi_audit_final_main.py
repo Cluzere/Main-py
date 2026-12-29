@@ -6262,6 +6262,24 @@ class ClouzerBot(commands.Bot):
                                 and int(attempt_diag.get("function_call_count_seen", 0)) == 0
                                 and attempt_elapsed <= 45.0
                             )
+                            if (
+                                model_index < len(XINGCHI_MODELS) - 1
+                                and attempt == 1
+                                and (safe_gateway_failure or safe_pre_stream_timeout or safe_pre_output_disconnect)
+                            ):
+                                retry_allowed, _retry_wait = await asyncio.to_thread(
+                                    self.global_budget.acquire, "responses"
+                                )
+                                if not retry_allowed:
+                                    raise RuntimeError(
+                                        "Anggaran API global harian tercapai; fallback model dibatalkan."
+                                    ) from exc
+                                fallback_requested = True
+                                logging.warning(
+                                    "[MODEL-FAILOVER] request_id=%s from=%s to=%s reason=upstream_unavailable",
+                                    diag.get("request_id"), model_id, XINGCHI_MODELS[model_index + 1],
+                                )
+                                break
                             if attempt == 0 and (safe_gateway_failure or safe_pre_stream_timeout or safe_pre_output_disconnect):
                                 retry_allowed, _retry_wait = await asyncio.to_thread(
                                     self.global_budget.acquire, "responses"
