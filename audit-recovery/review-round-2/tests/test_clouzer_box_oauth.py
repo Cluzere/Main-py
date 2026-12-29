@@ -16,6 +16,8 @@ class BoxPerUserOAuthTests(unittest.TestCase):
         self.old_token_file = os.environ.get("BOX_TOKEN_FILE")
         self.old_secret = os.environ.get("OAUTH_SHARED_SECRET")
         self.old_url = os.environ.get("OAUTH_PUBLIC_URL")
+        self.old_direct_url = os.environ.get("CLOUZER_OAUTH_DIRECT_PUBLIC_URL")
+        self.old_redirect = os.environ.get("BOX_REDIRECT_URI")
         os.environ["BOX_TOKEN_FILE"] = str(Path(self.temp.name) / "box_tokens.json")
         os.environ["OAUTH_SHARED_SECRET"] = "test-secret-" + ("x" * 48)
         os.environ["OAUTH_PUBLIC_URL"] = "https://clouzer-auth.xsystemsdomains.xyz"
@@ -25,12 +27,33 @@ class BoxPerUserOAuthTests(unittest.TestCase):
             ("BOX_TOKEN_FILE", self.old_token_file),
             ("OAUTH_SHARED_SECRET", self.old_secret),
             ("OAUTH_PUBLIC_URL", self.old_url),
+            ("CLOUZER_OAUTH_DIRECT_PUBLIC_URL", self.old_direct_url),
+            ("BOX_REDIRECT_URI", self.old_redirect),
         ):
             if old is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = old
         self.temp.cleanup()
+
+    def test_direct_callback_url_takes_precedence_over_legacy_broker(self):
+        os.environ['CLOUZER_OAUTH_DIRECT_PUBLIC_URL'] = 'https://test-tunnel.trycloudflare.com'
+        os.environ['BOX_REDIRECT_URI'] = 'https://test-tunnel.trycloudflare.com/callback'
+        url = box.create_box_login_url(123456789)
+        self.assertEqual(urlparse(url).netloc, 'test-tunnel.trycloudflare.com')
+        self.assertEqual(box._box_redirect_uri(), 'https://test-tunnel.trycloudflare.com/callback')
+
+    def test_direct_callback_requires_exact_registered_redirect_uri(self):
+        os.environ['CLOUZER_OAUTH_DIRECT_PUBLIC_URL'] = 'https://test-tunnel.trycloudflare.com'
+        os.environ['BOX_REDIRECT_URI'] = 'https://wrong.example/callback'
+        with self.assertRaises(RuntimeError):
+            box._box_redirect_uri()
+
+    def test_direct_public_url_rejects_path_and_non_https(self):
+        for value in ('http://example.com', 'https://example.com/path', 'https://user@example.com'):
+            os.environ['CLOUZER_OAUTH_DIRECT_PUBLIC_URL'] = value
+            with self.assertRaises(RuntimeError):
+                box.create_box_login_url(123456789)
 
     def test_box_tokens_are_isolated_by_discord_user(self):
         first = box._token_path(1001)
