@@ -45,6 +45,51 @@ class PluginSettingsDiscordTests(unittest.IsolatedAsyncioTestCase):
         setter.assert_awaited_once_with(123, "github", False)
         parent.refresh.assert_awaited_once()
 
+    async def test_box_panel_enables_connect_when_user_is_not_connected(self):
+        view = ui.PluginSettingsView(123, selected="box")
+        settings = {
+            "box": {
+                "connected": False, "enabled": True,
+                "policy": {"mode": "ask_first", "access_level": "read_only"},
+            }
+        }
+        with patch.object(ui, "_user_settings", new=AsyncMock(return_value=settings)):
+            embed = await view.render()
+        self.assertIn("Box", embed.title)
+        self.assertFalse(view.connect_button.disabled)
+        self.assertTrue(view.disconnect_button.disabled)
+        self.assertIn("BELUM TERHUBUNG", embed.description)
+
+    async def test_box_connect_button_generates_user_bound_broker_link(self):
+        view = ui.PluginSettingsView(123, selected="box")
+        response = SimpleNamespace(send_message=AsyncMock())
+        interaction = SimpleNamespace(response=response)
+        with patch.object(ui, "verify_box_connection", new=AsyncMock(return_value={
+            "status": "not_connected", "connected": False,
+        })), patch.object(ui, "create_box_login_url", return_value=(
+            "https://clouzer-auth.xsystemsdomains.xyz/login?state=signed-user-state"
+        )):
+            await view.connect_button.callback(interaction)
+        response.send_message.assert_awaited_once()
+        kwargs = response.send_message.await_args.kwargs
+        self.assertIn("Hubungkan akun Box", kwargs["content"])
+        self.assertEqual(
+            kwargs["view"].children[0].url,
+            "https://clouzer-auth.xsystemsdomains.xyz/login?state=signed-user-state",
+        )
+
+    async def test_box_disconnect_is_scoped_to_current_discord_user(self):
+        view = ui.PluginSettingsView(123, selected="box")
+        response = SimpleNamespace(edit_message=AsyncMock())
+        followup = SimpleNamespace(send=AsyncMock())
+        interaction = SimpleNamespace(response=response, followup=followup)
+        view.refresh = AsyncMock()
+        with patch.object(ui, "disconnect_box") as disconnect:
+            await view.disconnect_button.callback(interaction)
+        disconnect.assert_called_once_with(123)
+        view.refresh.assert_awaited_once_with(interaction)
+        followup.send.assert_awaited_once()
+
     async def test_github_panel_renders_verified_connection_and_read_write_state(self):
         view = ui.PluginSettingsView(123)
         view.github_verification = {
