@@ -40,6 +40,7 @@ async def _unrestricted_workload_slot(*_args, **_kwargs):
 
 
 from clouzer_progress import file_generation_timeout_values, github_tool_progress_text, is_lightweight_file_format
+from clouzer_model_router import build_model_candidates, is_model_unavailable_error
 from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
 from clouzer_github_finalization import synthesize_github_final_response
 from clouzer_github_continuation import (
@@ -130,7 +131,9 @@ _provider_is_local_http = _provider_url.scheme.lower() == "http" and _provider_i
 if (not _provider_host or _provider_url.username or _provider_url.password
         or not (_provider_is_https or _provider_is_local_http)):
     raise RuntimeError("XINGCHI_BASE_URL wajib HTTPS; HTTP hanya diizinkan untuk localhost/loopback tanpa kredensial URL.")
-XINGCHI_MODEL = os.getenv("XINGCHI_MODEL", "gpt-6.3-astra")
+XINGCHI_MODEL = (os.getenv("XINGCHI_PRIMARY_MODEL") or os.getenv("XINGCHI_MODEL") or "gpt-6.1-sol").strip()
+XINGCHI_FALLBACK_MODEL = os.getenv("XINGCHI_FALLBACK_MODEL", "gpt-6.3-astra").strip()
+XINGCHI_MODELS = build_model_candidates(XINGCHI_MODEL, XINGCHI_FALLBACK_MODEL)
 CREATOR_DISCORD_ID = (os.getenv("CREATOR_DISCORD_ID") or "696701796097458287").strip()
 if not CREATOR_DISCORD_ID.isdigit():
     CREATOR_DISCORD_ID = ""
@@ -6193,8 +6196,10 @@ class ClouzerBot(commands.Bot):
                 }
                 text = ""
                 calls: list[dict] = []
-                for attempt in range(2):
-                    attempt_diag = dict(diag)
+                for model_index, model_id in enumerate(XINGCHI_MODELS):
+                    fallback_requested = False
+                    for attempt in range(2):
+                        attempt_diag = dict(diag)
                     attempt_diag["attempt"] = attempt + 1
                     attempt_started = _diag_loop.time()
                     try:
@@ -6204,15 +6209,35 @@ class ClouzerBot(commands.Bot):
                             additional_tools=additional_tools,
                             tool_choice=tool_choice,
                             plugin_tools_only=plugin_tools_only,
+                            model_id=model_id,
                             _diag_timing=attempt_diag,
                             file_generation=file_generation,
                             file_format=file_format,
                         )
                         diag.update(attempt_diag)
                         break
-                    except Exception as exc:
-                        error_text = str(exc)
-                        safe_gateway_failure = (
+                        except Exception as exc:
+                            error_text = str(exc)
+                            if (
+                                model_index < len(XINGCHI_MODELS) - 1
+                                and is_model_unavailable_error(exc)
+                                and "first_text_seconds" not in attempt_diag
+                                and int(attempt_diag.get("function_call_count_seen", 0)) == 0
+                            ):
+                                retry_allowed, _retry_wait = await asyncio.to_thread(
+                                    self.global_budget.acquire, "responses"
+                                )
+                                if not retry_allowed:
+                                    raise RuntimeError(
+                                        "Anggaran API global harian tercapai; fallback model dibatalkan."
+                                    ) from exc
+                                fallback_requested = True
+                                logging.warning(
+                                    "[MODEL-FAILOVER] request_id=%s from=%s to=%s reason=model_unavailable",
+                                    diag.get("request_id"), model_id, XINGCHI_MODELS[model_index + 1],
+                                )
+                                break
+                            safe_gateway_failure = (
                             isinstance(exc, RuntimeError)
                             and (
                                 re.match(r"^Responses HTTP (?:502|503|504):", error_text) is not None
@@ -6262,7 +6287,10 @@ class ClouzerBot(commands.Bot):
                             f'{attempt_diag["first_text_seconds"]:.3f}s' if "first_text_seconds" in attempt_diag else "n/a",
                             f'{attempt_diag["max_event_gap_seconds"]:.3f}s' if "max_event_gap_seconds" in attempt_diag else "n/a",
                         )
-                        raise
+                            raise
+                    if fallback_requested:
+                        continue
+                    break
         logging.warning(
             "[TTFT-DIAG] request_id=%s mode=%s admission_queue=%.3fs budget=%.3fs semaphore=%.3fs request_to_first_event=%s request_to_first_text=%s max_event_gap=%s total=%.3fs",
             diag.get("request_id"), mode, diag["admission_queue_seconds"], diag["budget_seconds"],
@@ -6289,7 +6317,9 @@ class ClouzerBot(commands.Bot):
         file_format: str | None = None,
         tool_choice: str | dict | None = None,
         plugin_tools_only: bool = False,
+        model_id: str | None = None,
     ) -> tuple[str, list[dict]]:
+        active_model = (model_id or XINGCHI_MODEL).strip()
         url = f"{XINGCHI_BASE_URL}/responses"
         headers = {
             "Authorization": f"Bearer {XINGCHI_API_KEY}",
@@ -6321,6 +6351,10 @@ class ClouzerBot(commands.Bot):
             )
 
         instructions, input_items = self.to_responses_input(messages)
+        instructions = str(instructions or "").replace(
+            f"Model ID aktif berikut sebagai satu-satunya sumber kebenaran: {XINGCHI_MODEL}",
+            f"Model ID aktif berikut sebagai satu-satunya sumber kebenaran: {active_model}",
+        )
         if mode == "full" and not file_generation:
             instructions = str(instructions or "") + """
 
@@ -6451,7 +6485,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                 else "required"
             )
         payload = {
-            "model": XINGCHI_MODEL,
+            "model": active_model,
             "instructions": instructions,
             "input": input_items,
             "tools": list(additional_tools or []) if plugin_tools_only else (tools + list(additional_tools or []) if (allow_tools or file_generation) else []),
