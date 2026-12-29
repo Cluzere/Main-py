@@ -45,6 +45,12 @@ _load_private_config()
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
 
+
+
+
+DEFAULT_DB = Path(__file__).resolve().with_name("data") / "oauth_queue.sqlite3"
+DB_PATH = Path((os.getenv("OAUTH_DB_PATH") or str(DEFAULT_DB)).strip()).expanduser()
+
 # Persistent, bounded broker diagnostics. Never log query strings, request bodies,
 # OAuth codes, state values, authorization headers, or token payloads.
 LOG_PATH = DB_PATH.parent / "oauth_broker.log"
@@ -54,10 +60,6 @@ if not any(getattr(handler, "baseFilename", None) == str(LOG_PATH.resolve()) for
     _log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     app.logger.addHandler(_log_handler)
 app.logger.setLevel(logging.INFO)
-
-
-DEFAULT_DB = Path(__file__).resolve().with_name("data") / "oauth_queue.sqlite3"
-DB_PATH = Path((os.getenv("OAUTH_DB_PATH") or str(DEFAULT_DB)).strip()).expanduser()
 BOX_AUTHORIZE_URL = "https://account.box.com/api/oauth2/authorize"
 QUEUE_LIMIT = 500
 EVENT_TTL_SECONDS = 600
