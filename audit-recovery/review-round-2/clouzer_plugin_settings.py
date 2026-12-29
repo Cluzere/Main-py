@@ -11,6 +11,12 @@ import discord
 
 from clouzer_github_app import (create_github_install_url, disconnect_github, github_installation_info,
                                 github_is_connected, verify_github_connection)
+from clouzer_box_oauth import (
+    box_is_connected,
+    create_box_login_url,
+    disconnect_box,
+    verify_box_connection,
+)
 from clouzer_plugin_permissions import (
     get_plugin_policy,
     set_plugin_mode,
@@ -84,8 +90,9 @@ async def _user_settings(user_id: int):
         snapshot[plugin_id]["policy"] = await get_plugin_policy(user_id, plugin_id)
     # GitHub status is derived from the encrypted credential store, never a UI flag.
     snapshot["github"]["connected"] = await github_is_connected(user_id)
+    snapshot["box"]["connected"] = box_is_connected(user_id)
     for plugin_id in CATALOG:
-        if plugin_id != "github":
+        if plugin_id not in {"github", "box"}:
             snapshot[plugin_id]["connected"] = None
     return snapshot
 
@@ -120,6 +127,7 @@ class PluginSettingsView(discord.ui.View):
         self.selected = selected
         self.access_level = "read_only"
         self.github_verification = None
+        self.box_verification = None
         self.plugin_picker = PluginPicker(self)
         self.mode_select = PluginModeSelect(self)
         self.access_level_select = AccessLevelSelect(self)
@@ -150,7 +158,11 @@ class PluginSettingsView(discord.ui.View):
         policy = selected["policy"]
         connection_state = selected.get("connected")
         connected = connection_state is True
-        verification = self.github_verification if self.selected == "github" else None
+        verification = (
+            self.github_verification if self.selected == "github"
+            else self.box_verification if self.selected == "box"
+            else None
+        )
         enabled = bool(selected.get("enabled", True))
         mode = MODE_LABELS.get(policy.get("mode"), "Ask First")
         access_level = policy.get("access_level", "read_only")
@@ -162,6 +174,14 @@ class PluginSettingsView(discord.ui.View):
             else:
                 connection_label = "TERCATAT · PERLU VERIFIKASI"
         elif self.selected == "github":
+            connection_label = "BELUM TERHUBUNG"
+        elif self.selected == "box" and connected:
+            connection_label = (
+                "GAGAL VERIFIKASI" if verification and not verification.get("connected")
+                else "TERHUBUNG" if verification and verification.get("connected")
+                else "TOKEN TERSIMPAN · PERLU VERIFIKASI"
+            )
+        elif self.selected == "box":
             connection_label = "BELUM TERHUBUNG"
         else:
             connection_label = "BELUM DIINTEGRASIKAN"
@@ -209,6 +229,33 @@ class PluginSettingsView(discord.ui.View):
             embed.add_field(name="CARA KERJA",
                             value="Clouzer membaca repository yang diizinkan. Perubahan disiapkan pada branch kerja dan tidak di-commit sebelum kamu menyetujuinya.",
                             inline=False)
+        elif self.selected == "box":
+            account = (verification or {}).get("account_name") or (verification or {}).get("account_login")
+            if verified:
+                embed.add_field(
+                    name="🔗 AKUN BOX",
+                    value=f"**{account or 'Akun Box terverifikasi'}**\nAkses API Box berhasil diverifikasi untuk Discord ini.",
+                    inline=False,
+                )
+            elif connected:
+                embed.add_field(
+                    name="🔗 AKUN BOX",
+                    value="Token OAuth tersimpan untuk Discord ini, tetapi verifikasi akun belum berhasil. Tekan Perbarui status.",
+                    inline=False,
+                )
+            else:
+                embed.add_field(
+                    name="🔗 AKUN BOX",
+                    value="Belum ada akun Box yang terhubung ke Discord ini. Tekan **Hubungkan Box**.",
+                    inline=False,
+                )
+            embed.add_field(
+                name="PENGATURAN AKSES",
+                value=(f"**Mode:** {mode}\n"
+                       f"**Tingkat akses:** {ACCESS_LEVEL_LABELS[access_level]}\n"
+                       "Koneksi Box terisolasi per akun Discord."),
+                inline=False,
+            )
         else:
             embed.add_field(name="PENGATURAN AKSES",
                             value=(f"**Mode:** {mode}\n"
@@ -226,8 +273,11 @@ class PluginSettingsView(discord.ui.View):
         ]
         self.enable_button.label = "Disable" if enabled else "Enable"
         self.enable_button.style = discord.ButtonStyle.danger if enabled else discord.ButtonStyle.success
-        self.connect_button.disabled = self.selected != "github" or (connected and not verification_failed)
-        self.disconnect_button.disabled = self.selected != "github" or not connected
+        self.connect_button.label = "Hubungkan Box" if self.selected == "box" else "Hubungkan GitHub"
+        self.connect_button.disabled = self.selected not in {"github", "box"} or (
+            connected and not verification_failed
+        )
+        self.disconnect_button.disabled = self.selected not in {"github", "box"} or not connected
         self.enable_button.disabled = False
         self.refresh_button.disabled = False
         embed.set_footer(text="PANEL PRIVAT • Semua penulisan wajib disetujui • Status koneksi bisa diperbarui")
@@ -296,6 +346,34 @@ class PluginConnectButton(discord.ui.Button):
         super().__init__(label="Hubungkan GitHub", style=discord.ButtonStyle.success, row=4, disabled=True)
 
     async def callback(self, interaction: discord.Interaction):
+        if self.parent_view.selected == "box":
+            current = await verify_box_connection(self.parent_view.owner_id)
+            if current.get("connected"):
+                self.parent_view.box_verification = current
+                await interaction.response.edit_message(
+                    content="", embed=await self.parent_view.render(), view=self.parent_view
+                )
+                await interaction.followup.send(
+                    "✅ Box sudah terhubung dan akun berhasil diverifikasi.", ephemeral=True
+                )
+                return
+            try:
+                url = create_box_login_url(self.parent_view.owner_id)
+            except (RuntimeError, ValueError) as exc:
+                await interaction.response.send_message(f"Box belum siap: {exc}", ephemeral=True)
+                return
+            link_view = discord.ui.View(timeout=300)
+            link_view.add_item(discord.ui.Button(
+                label="Buka Box untuk menghubungkan",
+                style=discord.ButtonStyle.link,
+                url=url,
+            ))
+            await interaction.response.send_message(
+                "🔗 **Hubungkan akun Box**\nLogin ke Box dan izinkan akses. Setelah halaman callback menyatakan selesai, kembali ke Discord lalu tekan **Perbarui status**. Token disimpan khusus untuk akun Discord ini.",
+                view=link_view,
+                ephemeral=True,
+            )
+            return
         if self.parent_view.selected != "github":
             await interaction.response.send_message(
                 "Connect untuk provider ini belum tersedia. Status tidak akan dibuat Connected sebelum integrasinya aktif.",
@@ -333,22 +411,35 @@ class PluginRefreshButton(discord.ui.Button):
 
     async def callback(self, interaction: discord.Interaction):
         await interaction.response.defer()
-        result = await verify_github_connection(self.parent_view.owner_id)
-        self.parent_view.github_verification = result
+        if self.parent_view.selected == "box":
+            result = await verify_box_connection(self.parent_view.owner_id)
+            self.parent_view.box_verification = result
+        else:
+            result = await verify_github_connection(self.parent_view.owner_id)
+            self.parent_view.github_verification = result
         await interaction.edit_original_response(
             embed=await self.parent_view.render(), view=self.parent_view
         )
         if result.get("connected"):
-            account = result.get("account_login") or "akun GitHub"
-            count = result.get("repository_count")
-            suffix = f" · {count} repository terdeteksi" if isinstance(count, int) else ""
-            await interaction.followup.send(
-                f"✅ GitHub terverifikasi sebagai **@{account}**{suffix}.", ephemeral=True
-            )
+            if self.parent_view.selected == "box":
+                account = result.get("account_name") or result.get("account_login") or "akun Box"
+                await interaction.followup.send(
+                    f"✅ Box terverifikasi sebagai **{account}**.", ephemeral=True
+                )
+            else:
+                account = result.get("account_login") or "akun GitHub"
+                count = result.get("repository_count")
+                suffix = f" · {count} repository terdeteksi" if isinstance(count, int) else ""
+                await interaction.followup.send(
+                    f"✅ GitHub terverifikasi sebagai **@{account}**{suffix}.", ephemeral=True
+                )
         elif result.get("status") == "not_connected":
-            await interaction.followup.send(
-                "Belum ada instalasi GitHub yang terhubung ke akun Discord ini.", ephemeral=True
+            message = (
+                "Belum ada akun Box yang terhubung ke Discord ini."
+                if self.parent_view.selected == "box"
+                else "Belum ada instalasi GitHub yang terhubung ke akun Discord ini."
             )
+            await interaction.followup.send(message, ephemeral=True)
         else:
             reason = result.get("reason") or "GitHub tidak dapat memverifikasi instalasi."
             request_id = result.get("request_id")
@@ -365,6 +456,19 @@ class PluginDisconnectButton(discord.ui.Button):
         super().__init__(label="Putuskan", style=discord.ButtonStyle.danger, row=4, disabled=True)
 
     async def callback(self, interaction: discord.Interaction):
+        if self.parent_view.selected == "box":
+            try:
+                disconnect_box(self.parent_view.owner_id)
+                self.parent_view.box_verification = None
+            except (RuntimeError, OSError, ValueError) as exc:
+                await interaction.response.send_message(f"Box belum berhasil diputus: {exc}", ephemeral=True)
+                return
+            await self.parent_view.refresh(interaction)
+            await interaction.followup.send(
+                "Akun Box sudah diputus dari Discord ini. Koneksi pengguna lain tidak terpengaruh.",
+                ephemeral=True,
+            )
+            return
         if self.parent_view.selected == "github":
             try:
                 await disconnect_github(self.parent_view.owner_id)

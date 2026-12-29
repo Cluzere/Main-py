@@ -8972,7 +8972,8 @@ async def box_test_cmd(interaction: discord.Interaction, folder_id: str = "44103
     endpoint = f"https://api.box.com/2.0/folders/{folder_id}/items"
     try:
         status, _, body = await box_api_request(
-            "GET", endpoint, params={"limit": 15, "fields": "id,type,name,size"}
+            "GET", endpoint, user_id=interaction.user.id,
+            params={"limit": 15, "fields": "id,type,name,size"}
         )
         payload = json.loads(body.decode("utf-8", errors="replace") or "{}")
         if status != 200:

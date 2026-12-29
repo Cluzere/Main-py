@@ -1,5 +1,8 @@
+import hashlib
+import hmac
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -57,23 +60,40 @@ class OAuthWebsiteTests(unittest.TestCase):
             finally:
                 os.environ['OAUTH_SHARED_SECRET'] = 'test-secret-' + ('x' * 48)
 
+    def _box_state(self, user_id='123456789'):
+        issued = str(int(time.time()))
+        nonce = 'test-nonce'
+        message = (issued + '.' + user_id + '.' + nonce).encode('ascii')
+        signature = hmac.new(os.environ['OAUTH_SHARED_SECRET'].encode(), message, hashlib.sha256).hexdigest()
+        return issued + '.' + user_id + '.' + nonce + '.' + signature
+
     def test_box_login_redirect(self):
-        response = self.client.get('/login')
+        response = self.client.get('/login?state=' + self._box_state())
         self.assertEqual(response.status_code, 302)
         self.assertIn('account.box.com/api/oauth2/authorize', response.headers['Location'])
         self.assertIn('redirect_uri=', response.headers['Location'])
 
     def test_box_callback_poll_and_ack(self):
-        response = self.client.get('/callback?code=box-code&state=box-state')
+        state = self._box_state('123456789')
+        response = self.client.get('/callback?code=box-code&state=' + state)
         self.assertEqual(response.status_code, 202)
         poll = self.client.get('/api/oauth/poll', headers=self.headers)
         self.assertEqual(poll.status_code, 200)
         event = poll.json['events'][0]
         self.assertEqual(event['provider'], 'box')
         self.assertEqual(event['payload']['code'], 'box-code')
+        self.assertEqual(event['payload']['state'], state)
         ack = self.client.post('/api/oauth/ack', json={'id': event['id']}, headers=self.headers)
         self.assertEqual(ack.status_code, 204)
         self.assertEqual(self.client.get('/api/oauth/poll', headers=self.headers).status_code, 204)
+
+    def test_box_login_rejects_missing_or_invalid_discord_state(self):
+        self.assertEqual(self.client.get('/login').status_code, 400)
+        self.assertEqual(self.client.get('/login?state=forged').status_code, 400)
+
+    def test_box_callback_rejects_invalid_state(self):
+        response = self.client.get('/callback?code=box-code&state=forged')
+        self.assertEqual(response.status_code, 400)
 
     def test_github_callback_queue(self):
         response = self.client.get('/github/callback?state=gh-state&installation_id=12345&setup_action=install')

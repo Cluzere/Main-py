@@ -37,9 +37,66 @@ def _required_env(name: str) -> str:
     return (os.getenv(name) or "").strip()
 
 
-def _token_path() -> Path:
-    raw = (os.getenv("BOX_TOKEN_FILE") or "box_tokens.json").strip()
-    return Path(raw).expanduser().resolve()
+def _token_path(user_id: int) -> Path:
+    """Return an isolated token file for one Discord user; never share a global Box token."""
+    uid = str(int(user_id))
+    if not uid.isdigit() or int(uid) <= 0:
+        raise ValueError("Discord user ID is invalid.")
+    raw = Path((os.getenv("BOX_TOKEN_FILE") or "box_tokens.json").strip()).expanduser().resolve()
+    directory = raw.parent / (raw.stem + "_users")
+    return directory / (uid + ".json")
+
+
+def create_box_login_url(user_id: int) -> str:
+    """Create a short-lived, user-bound state and return the HTTPS broker login URL."""
+    secret = _required_env("OAUTH_SHARED_SECRET")
+    base = _required_env("OAUTH_PUBLIC_URL").rstrip("/")
+    if len(secret) < 32 or not base.startswith("https://"):
+        raise RuntimeError("OAuth HTTPS broker belum dikonfigurasi dengan benar.")
+    issued = str(int(time.time()))
+    uid = str(int(user_id))
+    if not uid.isdigit() or int(uid) <= 0:
+        raise ValueError("Discord user ID is invalid.")
+    nonce = secrets.token_urlsafe(24)
+    message = (issued + "." + uid + "." + nonce).encode("ascii")
+    signature = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    state = issued + "." + uid + "." + nonce + "." + signature
+    return base + "/login?" + urlencode({"state": state})
+
+
+def box_is_connected(user_id: int) -> bool:
+    payload = _load_tokens(_token_path(user_id))
+    return bool(payload and payload.get("access_token") and payload.get("refresh_token"))
+
+
+def disconnect_box(user_id: int) -> None:
+    path = _token_path(user_id)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+async def verify_box_connection(user_id: int) -> dict:
+    if not box_is_connected(user_id):
+        return {"status": "not_connected", "connected": False}
+    try:
+        status, _, body = await box_api_request(
+            "GET", "https://api.box.com/2.0/users/me",
+            user_id=user_id, params={"fields": "id,name,login"},
+        )
+        payload = json.loads(body.decode("utf-8", errors="replace") or "{}")
+        if status != 200 or not isinstance(payload, dict) or not payload.get("id"):
+            return {"status": "verification_failed", "connected": False,
+                    "reason": "Box tidak dapat memverifikasi akun yang tersimpan."}
+        return {"status": "connected", "connected": True,
+                "account_name": str(payload.get("name") or "Box user")[:120],
+                "account_login": str(payload.get("login") or "")[:200]}
+    except Exception as exc:
+        log.warning("Box connection verification failed for Discord user %s (%s).",
+                    int(user_id), type(exc).__name__)
+        return {"status": "verification_failed", "connected": False,
+                "reason": "Verifikasi Box gagal. Coba perbarui status atau hubungkan ulang."}
 
 
 def _save_tokens(path: Path, payload: dict) -> None:
@@ -146,30 +203,31 @@ async def _callback(request: web.Request) -> web.Response:
     )
 
 
-def _valid_broker_box_state(state: str) -> bool:
+def _box_user_from_state(state: str) -> int | None:
     secret = _required_env("OAUTH_SHARED_SECRET")
     if not secret or len(secret) < 32 or not isinstance(state, str):
-        return False
+        return None
     parts = state.split(".")
-    if len(parts) != 3:
-        return False
-    issued, nonce, supplied = parts
-    if not issued.isdigit() or not nonce or len(nonce) > 100:
-        return False
+    if len(parts) != 4:
+        return None
+    issued, user_id, nonce, supplied = parts
+    if not issued.isdigit() or not user_id.isdigit() or int(user_id) <= 0 or not nonce or len(nonce) > 100:
+        return None
     try:
         age = int(time.time()) - int(issued)
     except ValueError:
-        return False
+        return None
     if age < -60 or age > 600:
-        return False
-    message = (issued + "." + nonce).encode("ascii", errors="ignore")
+        return None
+    message = (issued + "." + user_id + "." + nonce).encode("ascii", errors="ignore")
     expected = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, supplied)
+    return int(user_id) if hmac.compare_digest(expected, supplied) else None
 
 
 async def process_box_broker_callback(code: str, state: str) -> None:
-    """Validate website-signed Box state, exchange code, and persist tokens locally."""
-    if not code or len(code) > 4096 or not _valid_broker_box_state(state):
+    """Validate Discord-bound state, exchange the code, and persist tokens per user."""
+    user_id = _box_user_from_state(state)
+    if not code or len(code) > 4096 or user_id is None:
         raise ValueError("Box OAuth callback state is invalid or expired.")
     client_id = _required_env("BOX_CLIENT_ID")
     client_secret = _required_env("BOX_CLIENT_SECRET")
@@ -187,10 +245,13 @@ async def process_box_broker_callback(code: str, state: str) -> None:
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(BOX_TOKEN_URL, data=form) as response:
             payload = await response.json(content_type=None)
+            if response.status >= 500:
+                log.error("Box token exchange through HTTPS broker returned HTTP %s.", response.status)
+                raise aiohttp.ClientError("Box token endpoint is temporarily unavailable.")
             if response.status != 200 or not isinstance(payload, dict) or not payload.get("access_token"):
                 log.error("Box token exchange through HTTPS broker failed (HTTP %s).", response.status)
                 raise RuntimeError("Box authorization code exchange failed.")
-    _save_tokens(_token_path(), {
+    _save_tokens(_token_path(user_id), {
         "access_token": payload.get("access_token"),
         "refresh_token": payload.get("refresh_token"),
         "token_type": payload.get("token_type"),
@@ -198,7 +259,7 @@ async def process_box_broker_callback(code: str, state: str) -> None:
         "obtained_at": int(time.time()),
         "issued_token_type": payload.get("issued_token_type"),
     })
-    log.info("Box OAuth callback received through HTTPS broker; tokens saved locally.")
+    log.info("Box OAuth callback completed for Discord user %s; tokens saved per user.", user_id)
 
 
 async def _close_http_session(app: web.Application) -> None:
@@ -238,14 +299,8 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     app["http"] = aiohttp.ClientSession()
     app.on_cleanup.append(_close_http_session)
     app.router.add_get("/health", _health)
-    if box_enabled:
-        app["client_id"] = client_id
-        app["client_secret"] = client_secret
-        app["redirect_uri"] = redirect_uri
-        app["token_path"] = _token_path()
-        app["states"] = {}
-        app.router.add_get("/login", _login)
-        app.router.add_get("/callback", _callback)
+    # Browser OAuth is handled by the public HTTPS broker. The bot listener
+    # only consumes signed callback events and never exposes a global login.
     if github_enabled:
         from clouzer_github_app import register_github_app_routes
         register_github_app_routes(app)
@@ -277,8 +332,8 @@ async def _cancel_broker_task(app: web.Application) -> None:
             pass
 
 
-# Token refresh support. The lock prevents concurrent refresh-token rotation races.
-_REFRESH_LOCK = asyncio.Lock()
+# Refresh locks are isolated per Discord user to prevent cross-account token races.
+_REFRESH_LOCKS: dict[str, asyncio.Lock] = {}
 
 
 def _load_tokens(path: Path) -> dict | None:
@@ -290,14 +345,15 @@ def _load_tokens(path: Path) -> dict | None:
         return None
 
 
-async def get_valid_access_token() -> str:
-    """Return a usable Box access token, refreshing it before expiry when needed."""
-    path = _token_path()
-    async with _REFRESH_LOCK:
+async def get_valid_access_token(user_id: int) -> str:
+    """Return a usable Box access token belonging only to the supplied Discord user."""
+    uid = str(int(user_id))
+    path = _token_path(int(user_id))
+    lock = _REFRESH_LOCKS.setdefault(uid, asyncio.Lock())
+    async with lock:
         current = _load_tokens(path)
         if not current:
-            raise RuntimeError("Box belum diotorisasi. Buka /login terlebih dahulu.")
-
+            raise RuntimeError("Box belum terhubung ke akun Discord ini. Buka /plugin → Box → Hubungkan.")
         access_token = str(current.get("access_token") or "")
         refresh_token = str(current.get("refresh_token") or "")
         try:
@@ -305,13 +361,10 @@ async def get_valid_access_token() -> str:
             obtained_at = int(current.get("obtained_at") or 0)
         except (TypeError, ValueError):
             expires_in, obtained_at = 0, 0
-
-        # Refresh 90 seconds early to avoid requests racing the expiry boundary.
         if access_token and obtained_at + expires_in > int(time.time()) + 90:
             return access_token
         if not refresh_token:
-            raise RuntimeError("Refresh token Box tidak tersedia. Jalankan /login ulang.")
-
+            raise RuntimeError("Refresh token Box tidak tersedia. Hubungkan ulang akun Box ini.")
         form = {
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
@@ -320,20 +373,18 @@ async def get_valid_access_token() -> str:
         }
         if not form["client_id"] or not form["client_secret"]:
             raise RuntimeError("BOX_CLIENT_ID/BOX_CLIENT_SECRET belum dikonfigurasi.")
-
         timeout = aiohttp.ClientTimeout(total=25)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(BOX_TOKEN_URL, data=form) as response:
                     payload = await response.json(content_type=None)
                     if response.status != 200 or not isinstance(payload, dict) or not payload.get("access_token"):
-                        # Do not log provider response bodies; they can contain sensitive details.
-                        log.error("Box refresh-token exchange failed (HTTP %s).", response.status)
-                        raise RuntimeError("Refresh token Box ditolak. Jalankan /login ulang.")
+                        log.error("Box refresh-token exchange failed (HTTP %s) for Discord user %s.",
+                                  response.status, uid)
+                        raise RuntimeError("Refresh token Box ditolak. Hubungkan ulang akun Box ini.")
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
-            log.exception("Box refresh-token endpoint could not be reached.")
+            log.exception("Box refresh-token endpoint could not be reached for Discord user %s.", uid)
             raise RuntimeError("Tidak dapat memperbarui token Box; coba lagi nanti.") from exc
-
         rotated = {
             "access_token": payload.get("access_token"),
             "refresh_token": payload.get("refresh_token") or refresh_token,
@@ -343,28 +394,29 @@ async def get_valid_access_token() -> str:
             "issued_token_type": payload.get("issued_token_type"),
         }
         _save_tokens(path, rotated)
-        log.info("Box access token refreshed and token rotation persisted.")
+        log.info("Box access token refreshed for Discord user %s.", uid)
         return str(rotated["access_token"])
 
 
-async def box_api_request(method: str, endpoint: str, **kwargs):
-    """Authenticated Box API request with one refresh-and-retry on HTTP 401."""
+async def box_api_request(method: str, endpoint: str, *, user_id: int, **kwargs):
+    """Authenticated Box API request scoped to one Discord user's token."""
     if not endpoint.startswith("https://api.box.com/2.0/"):
         raise ValueError("Only Box API v2 HTTPS endpoints are allowed.")
     timeout = kwargs.pop("timeout", aiohttp.ClientTimeout(total=30))
+    headers = dict(kwargs.pop("headers", {}) or {})
     for attempt in range(2):
-        token = await get_valid_access_token()
-        headers = dict(kwargs.pop("headers", {}) or {})
-        headers["Authorization"] = "Bearer " + token
+        token = await get_valid_access_token(user_id)
+        request_headers = dict(headers)
+        request_headers["Authorization"] = "Bearer " + token
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.request(method.upper(), endpoint, headers=headers, **kwargs) as response:
+            async with session.request(method.upper(), endpoint, headers=request_headers, **kwargs) as response:
                 body = await response.read()
                 if response.status == 401 and attempt == 0:
-                    # Force refresh by expiring the saved token timestamp.
-                    async with _REFRESH_LOCK:
-                        saved = _load_tokens(_token_path()) or {}
+                    lock = _REFRESH_LOCKS.setdefault(str(int(user_id)), asyncio.Lock())
+                    async with lock:
+                        saved = _load_tokens(_token_path(user_id)) or {}
                         saved["obtained_at"] = 0
-                        _save_tokens(_token_path(), saved)
+                        _save_tokens(_token_path(user_id), saved)
                     continue
                 return response.status, response.headers, body
     raise RuntimeError("Box API authentication failed after token refresh.")

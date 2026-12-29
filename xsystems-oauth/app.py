@@ -109,13 +109,29 @@ def _valid_api_request() -> bool:
     return len(expected) >= 32 and hmac.compare_digest(supplied, expected)
 
 
-def _signed_box_state() -> str:
-    secret = _secret()
-    issued = str(int(time.time()))
-    nonce = secrets.token_urlsafe(24)
-    message = (issued + "." + nonce).encode("ascii")
-    signature = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
-    return issued + "." + nonce + "." + signature
+def _valid_box_state(state: str) -> bool:
+    """Accept only a short-lived state signed by the bot and bound to a Discord user."""
+    try:
+        secret = _secret()
+    except RuntimeError:
+        return False
+    if not isinstance(state, str) or len(state) > 512:
+        return False
+    parts = state.split(".")
+    if len(parts) != 4:
+        return False
+    issued, user_id, nonce, supplied = parts
+    if not issued.isdigit() or not user_id.isdigit() or int(user_id) <= 0 or not nonce:
+        return False
+    try:
+        age = int(time.time()) - int(issued)
+    except ValueError:
+        return False
+    if age < -60 or age > 600:
+        return False
+    message = (issued + "." + user_id + "." + nonce).encode("ascii", errors="ignore")
+    expected = hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, supplied)
 
 
 @app.get("/")
@@ -142,10 +158,11 @@ def box_login():
     redirect_uri = (os.getenv("BOX_REDIRECT_URI") or "").strip()
     if not client_id or not redirect_uri.startswith("https://") or not redirect_uri.endswith("/callback"):
         return Response("Box OAuth website configuration is incomplete.", status=503, content_type="text/plain")
-    try:
-        state = _signed_box_state()
-    except RuntimeError:
-        return Response("OAuth broker is not configured.", status=503, content_type="text/plain")
+    state = request.args.get("state", "")
+    if not _valid_box_state(state):
+        return Response("Invalid or expired connection request. Return to Discord and press Connect again.",
+                        status=400, content_type="text/plain",
+                        headers={"Cache-Control": "no-store"})
     query = urlencode({
         "response_type": "code",
         "client_id": client_id,
@@ -162,8 +179,9 @@ def box_callback():
         return Response("Box login was cancelled or rejected. Return to Discord and try again.",
                         status=400, content_type="text/plain")
     code = request.args.get("code", "")
-    if not code or not state:
-        return Response("Incomplete Box OAuth callback.", status=400, content_type="text/plain")
+    if not code or not state or not _valid_box_state(state):
+        return Response("Incomplete, invalid, or expired Box OAuth callback.", status=400,
+                        content_type="text/plain", headers={"Cache-Control": "no-store"})
     try:
         _enqueue("box", state, {"code": code, "state": state})
     except (ValueError, RuntimeError):
