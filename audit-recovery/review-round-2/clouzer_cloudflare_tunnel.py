@@ -155,7 +155,6 @@ async def start_named_tunnel(local_url: str, public_url: str, token: str) -> dic
     binary = await asyncio.to_thread(_ensure_cloudflared)
     process = await asyncio.create_subprocess_exec(
         str(binary), "tunnel", "--no-autoupdate", "run", "--token", secret,
-        "--url", target,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
     )
