@@ -73,7 +73,7 @@ from clouzer_box_oauth import start_box_oauth_server, box_api_request, _token_pa
 from clouzer_cloudflare_tunnel import start_quick_tunnel, stop_quick_tunnel
 from clouzer_clipboard import create_clipboard_payload_async, clipboard_public_url
 from clouzer_plugin_settings import PluginSettingsView
-from clouzer_github_app import execute_github_tool, github_is_connected, github_tools, request_github_approval
+from clouzer_github_app import execute_github_tool, github_is_connected, github_tools_for_user, request_github_approval
 from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call, is_plugin_enabled
 
 try:
@@ -2193,7 +2193,7 @@ class AIResumeView(discord.ui.View):
                         if pending_calls:
                             if not await github_is_connected(owner_id) or not await is_plugin_enabled(owner_id, "github"):
                                 raise RuntimeError("GitHub tidak lagi terhubung atau plugin dinonaktifkan; sambungkan kembali hanya untuk operasi baca yang masih tertunda.")
-                            recovery_tools = select_github_read_recovery_tools(github_tools())
+                            recovery_tools = select_github_read_recovery_tools(await github_tools_for_user(owner_id))
                             if not recovery_tools:
                                 raise RuntimeError("Katalog tool pembacaan GitHub tidak tersedia untuk operasi yang masih tertunda.")
                         allowed_read_names = {
@@ -2649,7 +2649,7 @@ class AIResponseView(discord.ui.View):
                 turn_plugin_tools = []
                 try:
                     if await github_is_connected(user_id) and await is_plugin_enabled(user_id, "github"):
-                        turn_plugin_tools = github_tools()
+                        turn_plugin_tools = await github_tools_for_user(user_id)
                 except Exception:
                     logging.exception("[REGENERATE-PLUGIN] failed to load GitHub tools user_id=%s", user_id)
 
@@ -7195,7 +7195,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 github_connected = await github_is_connected(user.id)
                                 github_enabled = await is_plugin_enabled(user.id, "github")
                                 if github_connected and github_enabled:
-                                    turn_plugin_tools = github_tools()
+                                    turn_plugin_tools = await github_tools_for_user(user.id)
                                     github_turn_status = "connected_tools_loaded" if turn_plugin_tools else "connected_but_tool_catalog_empty"
                                 elif not github_connected:
                                     github_turn_status = "discord_user_not_connected"
