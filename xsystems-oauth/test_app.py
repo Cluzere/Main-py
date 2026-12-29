@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from pathlib import Path
 
 _tmp = tempfile.TemporaryDirectory()
 os.environ['OAUTH_DB_PATH'] = os.path.join(_tmp.name, 'oauth.sqlite3')
@@ -8,7 +9,7 @@ os.environ['OAUTH_SHARED_SECRET'] = 'test-secret-' + ('x' * 48)
 os.environ['BOX_CLIENT_ID'] = 'test-box-client-id'
 os.environ['BOX_REDIRECT_URI'] = 'https://clouzer-auth.xsystemsdomains.xyz/callback'
 
-from app import app
+from app import app, _load_private_config
 
 
 class OAuthWebsiteTests(unittest.TestCase):
@@ -20,6 +21,37 @@ class OAuthWebsiteTests(unittest.TestCase):
         response = self.client.get('/health')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json['status'], 'ok')
+
+    def test_private_config_loads_secret_when_environment_is_absent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'oauth.env'
+            secret = 'file-secret-' + ('z' * 40)
+            config.write_text(
+                'OAUTH_SHARED_SECRET=' + secret + chr(10) +
+                'BOX_CLIENT_ID=file-client-id' + chr(10),
+                encoding='utf-8',
+            )
+            previous = os.environ.pop('OAUTH_SHARED_SECRET', None)
+            try:
+                _load_private_config(config)
+                self.assertEqual(os.environ['OAUTH_SHARED_SECRET'], secret)
+                self.assertEqual(os.environ['BOX_CLIENT_ID'], 'file-client-id')
+                self.assertTrue(self.client.get('/health').json['broker_secret_configured'])
+            finally:
+                os.environ.pop('OAUTH_SHARED_SECRET', None)
+                if previous is not None:
+                    os.environ['OAUTH_SHARED_SECRET'] = previous
+
+    def test_private_config_does_not_override_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'oauth.env'
+            config.write_text('OAUTH_SHARED_SECRET=file-value', encoding='utf-8')
+            os.environ['OAUTH_SHARED_SECRET'] = 'panel-value'
+            try:
+                _load_private_config(config)
+                self.assertEqual(os.environ['OAUTH_SHARED_SECRET'], 'panel-value')
+            finally:
+                os.environ['OAUTH_SHARED_SECRET'] = 'test-secret-' + ('x' * 48)
 
     def test_box_login_redirect(self):
         response = self.client.get('/login')
