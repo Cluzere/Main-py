@@ -299,9 +299,8 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     app["http"] = aiohttp.ClientSession()
     app.on_cleanup.append(_close_http_session)
     app.router.add_get("/health", _health)
-    if box_enabled:
-        # Browser OAuth is handled by the public HTTPS broker. The bot listener
-        # only consumes signed callback events and never exposes a global login.
+    # Browser OAuth is handled by the public HTTPS broker. The bot listener
+    # only consumes signed callback events and never exposes a global login.
     if github_enabled:
         from clouzer_github_app import register_github_app_routes
         register_github_app_routes(app)
