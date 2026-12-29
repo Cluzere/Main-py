@@ -259,12 +259,35 @@ async def start_quick_tunnel(local_url: str) -> dict:
                 raise TimeoutError("cloudflared did not publish a Quick Tunnel URL within 60 seconds.")
             await asyncio.sleep(0.25)
         url = str(state.get("url") or "")
-        await verify_public_health(url)
+        log.warning(
+            "Cloudflare Quick Tunnel candidate created: %s/health (temporary; public readiness pending).",
+            url,
+        )
+        try:
+            await verify_public_health(url)
+        except TimeoutError as exc:
+            # Keep the candidate alive so it can be tested from an external network.
+            # Do not mark OAuth active: the caller checks public_ready before publishing URLs.
+            log.error(
+                "Cloudflare Quick Tunnel candidate is not publicly verified; keeping it alive for external testing: %s",
+                exc,
+            )
+            return {
+                "process": process,
+                "reader_task": reader_task,
+                "url": url,
+                "public_ready": False,
+            }
         log.warning(
             "Cloudflare Quick Tunnel is publicly healthy at %s; this hostname is temporary.",
             url,
         )
-        return {"process": process, "reader_task": reader_task, "url": url}
+        return {
+            "process": process,
+            "reader_task": reader_task,
+            "url": url,
+            "public_ready": True,
+        }
     except BaseException:
         if process.returncode is None:
             process.terminate()
