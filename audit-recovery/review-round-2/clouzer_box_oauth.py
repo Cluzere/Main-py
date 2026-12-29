@@ -47,12 +47,26 @@ def _token_path(user_id: int) -> Path:
     return directory / (uid + ".json")
 
 
+def _direct_public_base() -> str:
+    """Return the configured stable public HTTPS origin for direct bot callbacks."""
+    base = _required_env("CLOUZER_OAUTH_DIRECT_PUBLIC_URL").rstrip("/")
+    if not base:
+        return ""
+    from urllib.parse import urlsplit
+    parsed = urlsplit(base)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
+        raise RuntimeError("CLOUZER_OAUTH_DIRECT_PUBLIC_URL harus berupa origin HTTPS tanpa path.")
+    return base
+
+
 def create_box_login_url(user_id: int) -> str:
-    """Create a short-lived, user-bound state and return the HTTPS broker login URL."""
+    """Create a short-lived, user-bound state and return the active OAuth login URL."""
     secret = _required_env("OAUTH_SHARED_SECRET")
-    base = _required_env("OAUTH_PUBLIC_URL").rstrip("/")
+    direct_base = _direct_public_base()
+    broker_base = _required_env("OAUTH_PUBLIC_URL").rstrip("/")
+    base = direct_base or broker_base
     if len(secret) < 32 or not base.startswith("https://"):
-        raise RuntimeError("OAuth HTTPS broker belum dikonfigurasi dengan benar.")
+        raise RuntimeError("OAuth HTTPS endpoint belum dikonfigurasi dengan benar.")
     issued = str(int(time.time()))
     uid = str(int(user_id))
     if not uid.isdigit() or int(uid) <= 0:
@@ -69,21 +83,20 @@ def box_is_connected(user_id: int) -> bool:
     return bool(payload and payload.get("access_token") and payload.get("refresh_token"))
 
 def _box_redirect_uri() -> str:
-    """Use the public broker callback URI for both authorization and token exchange.
-
-    Older bot deployments may still point BOX_REDIRECT_URI at the retired
-    Wispbyte callback. Box issued this code for the X Systems broker, so the
-    token exchange must use that exact public callback URI.
-    """
+    """Return the exact callback URI used by both authorization and token exchange."""
+    direct_base = _direct_public_base()
+    if direct_base:
+        canonical = direct_base + "/callback"
+        configured = _required_env("BOX_REDIRECT_URI")
+        if configured.rstrip("/") != canonical:
+            raise RuntimeError("BOX_REDIRECT_URI harus sama persis dengan CLOUZER_OAUTH_DIRECT_PUBLIC_URL/callback.")
+        return canonical
     public_base = _required_env("OAUTH_PUBLIC_URL").rstrip("/")
     if public_base.startswith("https://"):
         canonical = public_base + "/callback"
         configured = _required_env("BOX_REDIRECT_URI")
         if configured and configured.rstrip("/") != canonical:
-            log.warning(
-                "BOX_REDIRECT_URI differs from the active OAuth broker callback; "
-                "using OAUTH_PUBLIC_URL/callback for token exchange."
-            )
+            log.warning("BOX_REDIRECT_URI differs from the active OAuth broker callback; using OAUTH_PUBLIC_URL/callback.")
         return canonical
     return _required_env("BOX_REDIRECT_URI")
 
@@ -139,6 +152,50 @@ def _save_tokens(path: Path, payload: dict) -> None:
 
 async def _health(_: web.Request) -> web.Response:
     return web.json_response({"service": "clouzer-box-oauth", "status": "ok"})
+
+async def _direct_login(request: web.Request) -> web.StreamResponse:
+    """Start Box OAuth with a Discord-user-bound signed state."""
+    state = request.query.get("state", "")
+    user_id = _box_user_from_state(state)
+    if user_id is None:
+        return web.Response(text="Permintaan koneksi tidak valid atau kedaluwarsa. Mulai ulang dari Discord.",
+                            status=400, headers={"Cache-Control": "no-store"})
+    try:
+        redirect_uri = _box_redirect_uri()
+    except RuntimeError:
+        return web.Response(text="Konfigurasi callback Box tidak cocok.", status=503)
+    query = urlencode({
+        "response_type": "code",
+        "client_id": _required_env("BOX_CLIENT_ID"),
+        "redirect_uri": redirect_uri,
+        "state": state,
+        "access_type": "offline",
+    })
+    raise web.HTTPFound(BOX_AUTHORIZE_URL + "?" + query)
+
+
+async def _direct_callback(request: web.Request) -> web.Response:
+    """Exchange a validated callback and persist tokens under the Discord user ID."""
+    if request.query.get("error"):
+        return web.Response(text="Login Box dibatalkan atau ditolak. Kembali ke Discord dan coba lagi.",
+                            status=400, headers={"Cache-Control": "no-store"})
+    code = request.query.get("code", "")
+    state = request.query.get("state", "")
+    if not code or len(code) > 4096 or _box_user_from_state(state) is None:
+        return web.Response(text="Callback Box tidak valid atau kedaluwarsa.",
+                            status=400, headers={"Cache-Control": "no-store"})
+    try:
+        await process_box_broker_callback(code, state)
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, RuntimeError):
+        log.exception("Direct Box OAuth callback failed.")
+        return web.Response(text="CLOUZER gagal menyelesaikan koneksi Box. Kembali ke Discord dan coba lagi.",
+                            status=502, headers={"Cache-Control": "no-store"})
+    return web.Response(
+        text="Box berhasil terhubung ke CLOUZER. Token tersimpan untuk akun Discord yang memulai koneksi.",
+        content_type="text/plain",
+        headers={"Cache-Control": "no-store"},
+    )
+
 
 
 async def _login(request: web.Request) -> web.StreamResponse:
@@ -325,8 +382,22 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     app["http"] = aiohttp.ClientSession()
     app.on_cleanup.append(_close_http_session)
     app.router.add_get("/health", _health)
-    # Browser OAuth is handled by the public HTTPS broker. The bot listener
-    # only consumes signed callback events and never exposes a global login.
+    direct_base = _direct_public_base()
+    if direct_base:
+        if box_enabled:
+            if _box_redirect_uri() != direct_base + "/callback":
+                raise RuntimeError("Direct Box callback URL is inconsistent.")
+            app.router.add_get("/login", _direct_login)
+            app.router.add_get("/callback", _direct_callback)
+        if github_enabled:
+            expected_github = direct_base + "/github/callback"
+            configured_github = _required_env("GITHUB_APP_SETUP_URL").rstrip("/")
+            if configured_github != expected_github:
+                raise RuntimeError("GITHUB_APP_SETUP_URL harus sama persis dengan CLOUZER_OAUTH_DIRECT_PUBLIC_URL/github/callback.")
+    else:
+        # Legacy HTTPS broker remains supported until direct callback mode is
+        # configured and verified end-to-end for every provider.
+        log.info("OAuth callback mode: external HTTPS broker.")
     if github_enabled:
         from clouzer_github_app import register_github_app_routes
         register_github_app_routes(app)
@@ -341,10 +412,12 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         await app["http"].close()
         raise
     log.warning("OAuth callback listener started on 0.0.0.0:%s (Box=%s, GitHub App=%s).", port, box_enabled, github_enabled)
-    if _required_env("OAUTH_PUBLIC_URL") and _required_env("OAUTH_SHARED_SECRET"):
+    if not direct_base and _required_env("OAUTH_PUBLIC_URL") and _required_env("OAUTH_SHARED_SECRET"):
         from clouzer_oauth_broker import run_oauth_broker
         app["oauth_broker_task"] = asyncio.create_task(run_oauth_broker(app), name="clouzer-oauth-https-broker")
         app.on_cleanup.append(lambda _app: _cancel_broker_task(_app))
+    elif direct_base:
+        log.warning("OAuth direct callback mode enabled at %s; broker polling is disabled for this process.", direct_base)
     return runner
 
 
