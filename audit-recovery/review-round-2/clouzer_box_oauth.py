@@ -288,6 +288,45 @@ async def process_box_broker_callback(code: str, state: str) -> None:
     log.info("Box OAuth callback completed for Discord user %s; tokens saved per user.", user_id)
 
 
+async def _direct_box_login(request: web.Request) -> web.Response:
+    """Redirect a signed, Discord-bound login request directly to Box."""
+    state = str(request.query.get("state") or "")
+    if _box_user_from_state(state) is None:
+        return web.Response(text="State login Box tidak valid atau kedaluwarsa.", status=400)
+    client_id = _required_env("BOX_CLIENT_ID")
+    redirect_uri = _box_redirect_uri()
+    if not client_id or not redirect_uri.startswith("https://"):
+        return web.Response(text="Konfigurasi OAuth Box belum lengkap.", status=503)
+    query = urlencode({
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": redirect_uri,
+        "state": state,
+    })
+    raise web.HTTPFound(BOX_AUTHORIZE_URL + "?" + query)
+
+
+async def _direct_box_callback(request: web.Request) -> web.Response:
+    """Process the Box callback on the bot listener behind Cloudflare Tunnel."""
+    if request.query.get("error"):
+        return web.Response(text="Login Box dibatalkan atau ditolak.", status=400)
+    code = str(request.query.get("code") or "")
+    state = str(request.query.get("state") or "")
+    if not code or not state:
+        return web.Response(text="Callback Box tidak lengkap.", status=400)
+    try:
+        await process_box_broker_callback(code, state)
+    except ValueError:
+        return web.Response(text="State OAuth tidak valid atau kedaluwarsa. Mulai ulang dari Discord.", status=400)
+    except Exception:
+        log.exception("Direct Box OAuth callback processing failed.")
+        return web.Response(text="Login Box gagal diproses. Coba hubungkan ulang dari Discord.", status=502)
+    return web.Response(
+        text="Koneksi Box berhasil. Token tersimpan aman di server. Kamu boleh menutup halaman ini.",
+        content_type="text/plain",
+    )
+
+
 async def _close_http_session(app: web.Application) -> None:
     await app["http"].close()
 
@@ -324,13 +363,15 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     register_clipboard_routes(app)
     app["http"] = aiohttp.ClientSession()
     app.router.add_get("/health", _health)
-    # Browser OAuth is handled by the public HTTPS broker. The bot listener
-    # only consumes signed callback events and never exposes a global login.
+    if box_enabled:
+        app.router.add_get("/login", _direct_box_login)
+        app.router.add_get("/callback", _direct_box_callback)
+    # Browser OAuth callbacks are served directly by this listener behind Cloudflare Tunnel.
     if github_enabled:
         from clouzer_github_app import register_github_app_routes
         register_github_app_routes(app)
 
-    broker_enabled = bool(_required_env("OAUTH_PUBLIC_URL") and _required_env("OAUTH_SHARED_SECRET"))
+    broker_enabled = (os.getenv("CLOUZER_OAUTH_BROKER_ENABLED") or "").strip().lower() in {"1", "true", "yes", "on"}
     # aiohttp freezes on_cleanup during runner.setup(); register every callback first.
     # Cancel the long-running poller before closing the app's shared HTTP session.
     if broker_enabled:
