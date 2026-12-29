@@ -4,12 +4,20 @@ This folder is deployed as the standalone HTTPS website `clouzer-auth.xsystemsdo
 The website receives Box/GitHub browser callbacks and stores short-lived callback events in SQLite.
 The bot initiates outbound HTTPS polling; this website never connects to the bot container.
 
-## Website environment variables
+## Website private configuration
 
-- `OAUTH_SHARED_SECRET`: same random secret as the bot, at least 32 characters.
-- `OAUTH_DB_PATH`: persistent writable path, for example `/home/container/data/oauth_queue.sqlite3`.
-- `BOX_CLIENT_ID`: Box application client ID (public identifier; never put the client secret here).
-- `BOX_REDIRECT_URI`: `https://clouzer-auth.xsystemsdomains.xyz/callback`.
+If X Systems does not pass custom startup variables into the Python process, create a private file named `oauth.env` directly in `/home/container/`, beside `app.py` (not in `public/` and not in GitHub). The app reads this file at startup without executing it as shell code. Existing process environment variables take precedence.
+
+Contents:
+
+```dotenv
+OAUTH_SHARED_SECRET=replace_with_a_new_random_secret_at_least_32_characters
+OAUTH_DB_PATH=/home/container/data/oauth_queue.sqlite3
+BOX_CLIENT_ID=your_box_client_id
+BOX_REDIRECT_URI=https://clouzer-auth.xsystemsdomains.xyz/callback
+```
+
+Use a newly generated secret and set the exact same value in the bot environment. Do not paste the secret into GitHub, logs, Discord, or chat. Restart the X Systems website after creating or changing this file. Keep the file outside any public/static directory.
 
 ## Bot environment variables
 
