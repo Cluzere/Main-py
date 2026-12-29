@@ -9077,26 +9077,52 @@ async def box_diagnostic_cmd(interaction: discord.Interaction):
         except Exception as _probe_exc:
             broker_probe = {"stage": "dns", "lines": [f"DNS: FAIL ({type(_probe_exc).__name__})"]}
         if broker_probe["stage"] != "dns":
-            _probe_sock = None
             _probe_writer = None
-            try:
-                _probe_info = _probe_infos[0]
-                _probe_sock = socket.socket(_probe_info[0], _probe_info[1], _probe_info[2])
-                _probe_sock.setblocking(False)
-                _probe_started = time.monotonic()
-                await asyncio.wait_for(
-                    _probe_loop.sock_connect(_probe_sock, _probe_info[4]),
-                    timeout=4.0,
-                )
-                _probe_elapsed = round((time.monotonic() - _probe_started) * 1000)
-                _probe_reader, _probe_writer = await asyncio.open_connection(sock=_probe_sock)
+            _probe_failures = []
+            _probe_connected = False
+            # Try every unique resolved address. A failed first A/AAAA record
+            # must not hide a reachable alternate address.
+            _probe_unique = []
+            _probe_seen = set()
+            for _probe_info in _probe_infos:
+                _probe_key = (_probe_info[0], _probe_info[4])
+                if _probe_key not in _probe_seen:
+                    _probe_seen.add(_probe_key)
+                    _probe_unique.append(_probe_info)
+            for _probe_info in _probe_unique:
                 _probe_sock = None
-                broker_probe["lines"].append(f"TCP: PASS ({_probe_elapsed} ms; port {_probe_port})")
-            except Exception as _probe_exc:
-                broker_probe = {"stage": "tcp", "lines": broker_probe["lines"] + [f"TCP: FAIL ({type(_probe_exc).__name__})"]}
-            finally:
-                if _probe_sock is not None:
-                    _probe_sock.close()
+                try:
+                    _probe_sock = socket.socket(_probe_info[0], _probe_info[1], _probe_info[2])
+                    _probe_sock.setblocking(False)
+                    _probe_started = time.monotonic()
+                    await asyncio.wait_for(
+                        _probe_loop.sock_connect(_probe_sock, _probe_info[4]),
+                        timeout=4.0,
+                    )
+                    _probe_elapsed = round((time.monotonic() - _probe_started) * 1000)
+                    _probe_reader, _probe_writer = await asyncio.open_connection(sock=_probe_sock)
+                    _probe_sock = None
+                    _probe_family = "IPv6" if _probe_info[0] == socket.AF_INET6 else "IPv4"
+                    broker_probe["lines"].append(
+                        f"TCP: PASS ({_probe_elapsed} ms; {_probe_family}; port {_probe_port}; "
+                        f"{len(_probe_unique)} DNS address(es) tried)"
+                    )
+                    _probe_connected = True
+                    break
+                except Exception as _probe_exc:
+                    _probe_family = "IPv6" if _probe_info[0] == socket.AF_INET6 else "IPv4"
+                    _probe_failures.append(f"{_probe_family}={type(_probe_exc).__name__}")
+                finally:
+                    if _probe_sock is not None:
+                        _probe_sock.close()
+            if not _probe_connected:
+                _probe_summary = ", ".join(_probe_failures[:4]) or "no usable addresses"
+                broker_probe = {
+                    "stage": "tcp",
+                    "lines": broker_probe["lines"] + [
+                        f"TCP: FAIL ({_probe_summary}; {len(_probe_unique)} DNS address(es) tried)"
+                    ],
+                }
             if _probe_writer is not None:
                 try:
                     _probe_started = time.monotonic()
