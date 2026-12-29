@@ -53,6 +53,15 @@ class BoxPerUserOAuthTests(unittest.TestCase):
     def test_expired_or_unsigned_state_is_rejected(self):
         self.assertIsNone(box._box_user_from_state("1.123456789.nonce.signature"))
 
+    def test_connection_requires_refresh_token(self):
+        box._save_tokens(box._token_path(3003), {"access_token": "access-only"})
+        self.assertFalse(box.box_is_connected(3003))
+        box._save_tokens(box._token_path(3004), {
+            "access_token": "access",
+            "refresh_token": "refresh",
+        })
+        self.assertTrue(box.box_is_connected(3004))
+
 
 if __name__ == "__main__":
     unittest.main()
