@@ -245,6 +245,9 @@ async def process_box_broker_callback(code: str, state: str) -> None:
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(BOX_TOKEN_URL, data=form) as response:
             payload = await response.json(content_type=None)
+            if response.status >= 500:
+                log.error("Box token exchange through HTTPS broker returned HTTP %s.", response.status)
+                raise aiohttp.ClientError("Box token endpoint is temporarily unavailable.")
             if response.status != 200 or not isinstance(payload, dict) or not payload.get("access_token"):
                 log.error("Box token exchange through HTTPS broker failed (HTTP %s).", response.status)
                 raise RuntimeError("Box authorization code exchange failed.")
