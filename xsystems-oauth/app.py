@@ -168,6 +168,8 @@ def box_login():
         "client_id": client_id,
         "redirect_uri": redirect_uri,
         "state": state,
+        # Box only issues a refresh token when offline access is requested.
+        "access_type": "offline",
     })
     return redirect(BOX_AUTHORIZE_URL + "?" + query, code=302)
 
