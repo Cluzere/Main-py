@@ -2,7 +2,7 @@ discord.py
 aiohttp
 Pillow
 python-dotenv
-PyMuPDF<2
+PyMuPDF==2.3
 python-docx
 python-pptx
 openpyxl
