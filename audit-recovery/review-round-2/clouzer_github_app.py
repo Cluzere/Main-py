@@ -1176,7 +1176,6 @@ async def execute_github_tool(
                             if isinstance(item, dict)
                             and str((item.get("owner") or {}).get("login", "")).casefold()
                             == str(owner_filter).casefold()]
-        repositories = repositories[trim:]
         data = {"repositories": repositories, "total_count": total_count}
     elif tool_name == "github_list_branches":
         _require_github_shape(data, list, response, tool_name)
