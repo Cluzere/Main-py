@@ -10284,29 +10284,10 @@ async def main():
                 cloudflare_tunnel = await start_quick_tunnel(
                     f"http://127.0.0.1:{oauth_port}"
                 )
-                tunnel_url = str(cloudflare_tunnel["url"]).rstrip("/")
-                direct_oauth_enabled = (os.getenv("CLOUZER_OAUTH_DIRECT_CALLBACK") or "").strip().lower() in {
-                    "1", "true", "yes", "on"
-                }
-                if direct_oauth_enabled:
-                    # Quick Tunnel is suitable only for a temporary end-to-end test.
-                    # The provider dashboards must be updated to these exact callback URLs.
-                    os.environ["CLOUZER_OAUTH_DIRECT_PUBLIC_URL"] = tunnel_url
-                    os.environ["BOX_REDIRECT_URI"] = tunnel_url + "/callback"
-                    os.environ["GITHUB_APP_SETUP_URL"] = tunnel_url + "/github/callback"
-                    logging.warning(
-                        "[OAUTH-DIRECT] Temporary Box Redirect URI: %s/callback",
-                        tunnel_url,
-                    )
-                    logging.warning(
-                        "[OAUTH-DIRECT] Temporary GitHub App Setup URL: %s/github/callback",
-                        tunnel_url,
-                    )
-                    logging.warning(
-                        "[OAUTH-DIRECT] Update both provider dashboards to these exact URLs before testing login. "
-                        "Quick Tunnel URL changes when recreated; not production-stable."
-                    )
-                logging.warning("[CLOUDFLARE] Smoke-test health URL: %s/health", tunnel_url)
+                logging.warning(
+                    "[CLOUDFLARE] Smoke-test URL: %s/health",
+                    cloudflare_tunnel["url"],
+                )
             except Exception:
                 # Tunnel diagnostics must never prevent the Discord bot from starting.
                 logging.exception(
