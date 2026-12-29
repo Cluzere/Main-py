@@ -70,7 +70,7 @@ from clouzer_file_creation import (
     embed_pptx_visuals,
 )
 from clouzer_box_oauth import start_box_oauth_server, box_api_request, _token_path
-from clouzer_cloudflare_tunnel import start_quick_tunnel, stop_quick_tunnel
+from clouzer_cloudflare_tunnel import start_named_tunnel, start_quick_tunnel, stop_quick_tunnel
 from clouzer_clipboard import create_clipboard_payload_async, clipboard_public_url
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools_for_user, request_github_approval
@@ -10281,9 +10281,15 @@ async def main():
                 oauth_port = int(
                     (os.getenv("BOX_OAUTH_PORT") or os.getenv("PORT") or "15497").strip()
                 )
-                cloudflare_tunnel = await start_quick_tunnel(
-                    f"http://127.0.0.1:{oauth_port}"
-                )
+                local_oauth_url = f"http://127.0.0.1:{oauth_port}"
+                named_token = (os.getenv("CLOUDFLARE_TUNNEL_TOKEN") or "").strip()
+                named_url = (os.getenv("CLOUZER_PUBLIC_OAUTH_URL") or "").strip()
+                if named_token and named_url:
+                    cloudflare_tunnel = await start_named_tunnel(
+                        local_oauth_url, named_url, named_token
+                    )
+                else:
+                    cloudflare_tunnel = await start_quick_tunnel(local_oauth_url)
                 public_oauth_url = str(cloudflare_tunnel.get("url") or "").rstrip("/")
                 if not public_oauth_url.startswith("https://"):
                     raise RuntimeError("Cloudflare Tunnel did not return a valid HTTPS URL.")
