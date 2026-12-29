@@ -63,8 +63,11 @@ def create_box_login_url(user_id: int) -> str:
     """Create a short-lived, user-bound state and return the active OAuth login URL."""
     secret = _required_env("OAUTH_SHARED_SECRET")
     direct_base = _direct_public_base()
+    direct_mode = (os.getenv("CLOUZER_OAUTH_DIRECT_CALLBACK") or "").strip().lower() in {"1", "true", "yes", "on"}
     broker_base = _required_env("OAUTH_PUBLIC_URL").rstrip("/")
-    base = direct_base or broker_base
+    base = direct_base if direct_mode or direct_base else broker_base
+    if direct_mode and not direct_base:
+        raise RuntimeError("OAuth direct callback aktif tetapi URL publik HTTPS belum tersedia.")
     if len(secret) < 32 or not base.startswith("https://"):
         raise RuntimeError("OAuth HTTPS endpoint belum dikonfigurasi dengan benar.")
     issued = str(int(time.time()))
@@ -85,6 +88,9 @@ def box_is_connected(user_id: int) -> bool:
 def _box_redirect_uri() -> str:
     """Return the exact callback URI used by both authorization and token exchange."""
     direct_base = _direct_public_base()
+    direct_mode = (os.getenv("CLOUZER_OAUTH_DIRECT_CALLBACK") or "").strip().lower() in {"1", "true", "yes", "on"}
+    if direct_mode and not direct_base:
+        raise RuntimeError("OAuth direct callback aktif tetapi URL publik HTTPS belum tersedia.")
     if direct_base:
         canonical = direct_base + "/callback"
         configured = _required_env("BOX_REDIRECT_URI")
@@ -383,13 +389,14 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     app.on_cleanup.append(_close_http_session)
     app.router.add_get("/health", _health)
     direct_base = _direct_public_base()
-    if direct_base:
+    direct_mode = bool(direct_base) or (os.getenv("CLOUZER_OAUTH_DIRECT_CALLBACK") or "").strip().lower() in {"1", "true", "yes", "on"}
+    if direct_mode:
         if box_enabled:
             if _box_redirect_uri() != direct_base + "/callback":
                 raise RuntimeError("Direct Box callback URL is inconsistent.")
             app.router.add_get("/login", _direct_login)
             app.router.add_get("/callback", _direct_callback)
-        if github_enabled:
+        if github_enabled and direct_base:
             expected_github = direct_base + "/github/callback"
             configured_github = _required_env("GITHUB_APP_SETUP_URL").rstrip("/")
             if configured_github != expected_github:
@@ -412,10 +419,12 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         await app["http"].close()
         raise
     log.warning("OAuth callback listener started on 0.0.0.0:%s (Box=%s, GitHub App=%s).", port, box_enabled, github_enabled)
-    if not direct_base and _required_env("OAUTH_PUBLIC_URL") and _required_env("OAUTH_SHARED_SECRET"):
+    if not direct_mode and _required_env("OAUTH_PUBLIC_URL") and _required_env("OAUTH_SHARED_SECRET"):
         from clouzer_oauth_broker import run_oauth_broker
         app["oauth_broker_task"] = asyncio.create_task(run_oauth_broker(app), name="clouzer-oauth-https-broker")
         app.on_cleanup.append(lambda _app: _cancel_broker_task(_app))
+    elif direct_mode:
+        log.warning("OAuth direct callback mode enabled; broker polling is disabled. Waiting for a public HTTPS URL.")
     elif direct_base:
         log.warning("OAuth direct callback mode enabled at %s; broker polling is disabled for this process.", direct_base)
     return runner
