@@ -69,7 +69,7 @@ from clouzer_file_creation import (
     extract_pptx_visual_briefs,
     embed_pptx_visuals,
 )
-from clouzer_box_oauth import start_box_oauth_server, box_api_request
+from clouzer_box_oauth import start_box_oauth_server, box_api_request, _token_path
 from clouzer_clipboard import create_clipboard_payload_async, clipboard_public_url
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools, request_github_approval
@@ -8939,6 +8939,27 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
 
 bot = ClouzerBot()
 
+# Bounded in-memory OAuth log buffer for user-requested diagnostics.
+_BOX_OAUTH_DIAGNOSTIC_LOGS = deque(maxlen=100)
+
+
+class _BoxOAuthDiagnosticHandler(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            name = record.name.lower()
+            message = record.getMessage()
+            if "box" not in name and "oauth" not in name and not re.search(r"\\b(box|oauth)\\b", message, re.I):
+                return
+            # Keep only the already-redacted message; never serialize exception locals or secrets.
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(record.created))
+            _BOX_OAUTH_DIAGNOSTIC_LOGS.append(
+                f"{stamp} {record.levelname} {record.name}: {message[:1200]}"
+            )
+        except Exception:
+            return
+
+
+
 
 def get_permission_warning(guild: discord.Guild | None) -> str:
     if not bot.has_any_allowed_channel(guild):
@@ -8950,6 +8971,108 @@ def get_permission_warning(guild: discord.Guild | None) -> str:
 async def plugin_settings_cmd(interaction: discord.Interaction):
     view = PluginSettingsView(interaction.user.id)
     await interaction.response.send_message(embed=await view.render(), view=view, ephemeral=True)
+
+
+@bot.tree.command(name="box-diagnostik", description="Kirim laporan diagnostik Box sebagai file TXT")
+async def box_diagnostic_cmd(interaction: discord.Interaction):
+    member_perms = getattr(interaction.user, "guild_permissions", None)
+    is_creator = int(interaction.user.id) == int(CREATOR_DISCORD_ID or 0)
+    is_admin = bool(
+        interaction.guild is not None and member_perms
+        and (member_perms.manage_channels or member_perms.administrator)
+    )
+    if not (is_creator or is_admin):
+        await interaction.response.send_message(
+            "⛔ Perintah ini hanya untuk pembuat bot atau admin server.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    import clouzer_box_oauth as _box_oauth
+    from urllib.parse import urlsplit as _urlsplit
+
+    user_id = int(interaction.user.id)
+    token_path = _token_path(user_id)
+    token_exists = token_path.is_file()
+    token_access = False
+    token_refresh = False
+    token_json_valid = False
+    token_size = 0
+    if token_exists:
+        try:
+            token_size = token_path.stat().st_size
+            if token_size <= 64 * 1024:
+                with token_path.open("r", encoding="utf-8") as _handle:
+                    _token_data = json.load(_handle)
+                token_json_valid = isinstance(_token_data, dict)
+                if token_json_valid:
+                    token_access = bool(_token_data.get("access_token"))
+                    token_refresh = bool(_token_data.get("refresh_token"))
+        except Exception:
+            token_json_valid = False
+
+    public_url = (os.getenv("OAUTH_PUBLIC_URL") or "").strip().rstrip("/")
+    public_parts = _urlsplit(public_url)
+    redirect_url = (os.getenv("BOX_REDIRECT_URI") or "").strip()
+    redirect_parts = _urlsplit(redirect_url)
+    canonical_redirect = (public_url + "/callback") if public_parts.scheme == "https" else ""
+    redirect_matches = bool(
+        canonical_redirect and redirect_url.rstrip("/") == canonical_redirect
+    )
+    broker_seen = any(
+        "polling enabled" in line.lower()
+        for line in _BOX_OAUTH_DIAGNOSTIC_LOGS
+    )
+    report = [
+        "CLOUZER — BOX OAUTH DIAGNOSTIC",
+        f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S %Z')}",
+        f"Discord user ID: {user_id}",
+        "",
+        "[RUNTIME]",
+        f"Python: {sys.version.split()[0]}",
+        f"Script: {os.path.abspath(__file__)}",
+        f"Runtime commit env: {next((os.getenv(k, '') for k in ('GIT_COMMIT', 'SOURCE_COMMIT', 'RENDER_GIT_COMMIT', 'RAILWAY_GIT_COMMIT_SHA') if os.getenv(k)), 'not exposed by host')}",
+        "",
+        "[OAUTH CONFIG — VALUES ARE NEVER EXPORTED]",
+        f"BOX_CLIENT_ID configured: {bool(os.getenv('BOX_CLIENT_ID'))}",
+        f"BOX_CLIENT_SECRET configured: {bool(os.getenv('BOX_CLIENT_SECRET'))}",
+        f"BOX_REDIRECT_URI configured: {bool(redirect_url)}",
+        f"BOX_REDIRECT_URI host/path: {(redirect_parts.netloc + redirect_parts.path) if redirect_parts.scheme else 'invalid_or_missing'}",
+        f"OAUTH_PUBLIC_URL valid HTTPS: {public_parts.scheme == 'https' and bool(public_parts.netloc)}",
+        f"OAUTH_PUBLIC_URL host: {public_parts.netloc or 'missing'}",
+        f"OAUTH_SHARED_SECRET configured (value hidden): {bool(os.getenv('OAUTH_SHARED_SECRET'))}",
+        f"Redirect URI matches public broker callback: {redirect_matches}",
+        f"OAuth broker polling startup log observed: {broker_seen}",
+        "",
+        "[THIS DISCORD USER TOKEN STORAGE]",
+        f"Expected token file: {token_path}",
+        f"File exists: {token_exists}",
+        f"File size: {token_size} bytes",
+        f"JSON valid: {token_json_valid}",
+        f"Access token present (value hidden): {token_access}",
+        f"Refresh token present (value hidden): {token_refresh}",
+        f"box_is_connected(): {_box_oauth.box_is_connected(user_id)}",
+        "",
+        "[RECENT BOX/OAUTH LOGS — REDACTED]",
+    ]
+    recent_logs = list(_BOX_OAUTH_DIAGNOSTIC_LOGS)[-60:]
+    report.extend(recent_logs if recent_logs else ["No Box/OAuth log entries captured since this process started."])
+    report.extend([
+        "",
+        "[PRIVACY]",
+        "Token values, client secret, shared secret, Discord token, and .env contents are not included.",
+    ])
+    payload = ("\n".join(report) + "\n").encode("utf-8", errors="replace")
+    attachment = discord.File(
+        fp=io.BytesIO(payload),
+        filename=f"clouzer-box-diagnostic-{user_id}.txt",
+    )
+    await interaction.followup.send(
+        content="Laporan diagnostik Box terlampir. File ini tidak berisi nilai token/secret.",
+        file=attachment,
+        ephemeral=True,
+    )
 
 
 @bot.tree.command(name="box-test", description="Tes akses baca folder Box (Khusus Admin)")
@@ -9963,6 +10086,9 @@ async def main():
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     install_log_redaction()  # token/API key tidak boleh bocor ke konsol hosting
+    _box_diag_handler = _BoxOAuthDiagnosticHandler()
+    _box_diag_handler.addFilter(SecretRedactionFilter())
+    logging.getLogger().addHandler(_box_diag_handler)
     _runtime_script = os.path.abspath(__file__)
     _runtime_script_dir = os.path.dirname(_runtime_script)
     _runtime_cwd = os.getcwd()
