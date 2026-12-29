@@ -323,13 +323,19 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     app = web.Application(client_max_size=16 * 1024)
     register_clipboard_routes(app)
     app["http"] = aiohttp.ClientSession()
-    app.on_cleanup.append(_close_http_session)
     app.router.add_get("/health", _health)
     # Browser OAuth is handled by the public HTTPS broker. The bot listener
     # only consumes signed callback events and never exposes a global login.
     if github_enabled:
         from clouzer_github_app import register_github_app_routes
         register_github_app_routes(app)
+
+    broker_enabled = bool(_required_env("OAUTH_PUBLIC_URL") and _required_env("OAUTH_SHARED_SECRET"))
+    # aiohttp freezes on_cleanup during runner.setup(); register every callback first.
+    # Cancel the long-running poller before closing the app's shared HTTP session.
+    if broker_enabled:
+        app.on_cleanup.append(_cancel_broker_task)
+    app.on_cleanup.append(_close_http_session)
 
     runner = web.AppRunner(app, access_log=None)
     try:
@@ -338,13 +344,11 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         await site.start()
     except Exception:
         await runner.cleanup()
-        await app["http"].close()
         raise
     log.warning("OAuth callback listener started on 0.0.0.0:%s (Box=%s, GitHub App=%s).", port, box_enabled, github_enabled)
-    if _required_env("OAUTH_PUBLIC_URL") and _required_env("OAUTH_SHARED_SECRET"):
+    if broker_enabled:
         from clouzer_oauth_broker import run_oauth_broker
         app["oauth_broker_task"] = asyncio.create_task(run_oauth_broker(app), name="clouzer-oauth-https-broker")
-        app.on_cleanup.append(lambda _app: _cancel_broker_task(_app))
     return runner
 
 
