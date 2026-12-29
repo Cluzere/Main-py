@@ -1,0 +1,58 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import clouzer_box_oauth as box
+
+
+class BoxPerUserOAuthTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.old_token_file = os.environ.get("BOX_TOKEN_FILE")
+        self.old_secret = os.environ.get("OAUTH_SHARED_SECRET")
+        self.old_url = os.environ.get("OAUTH_PUBLIC_URL")
+        os.environ["BOX_TOKEN_FILE"] = str(Path(self.temp.name) / "box_tokens.json")
+        os.environ["OAUTH_SHARED_SECRET"] = "test-secret-" + ("x" * 48)
+        os.environ["OAUTH_PUBLIC_URL"] = "https://clouzer-auth.xsystemsdomains.xyz"
+
+    def tearDown(self):
+        for key, old in (
+            ("BOX_TOKEN_FILE", self.old_token_file),
+            ("OAUTH_SHARED_SECRET", self.old_secret),
+            ("OAUTH_PUBLIC_URL", self.old_url),
+        ):
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+        self.temp.cleanup()
+
+    def test_box_tokens_are_isolated_by_discord_user(self):
+        first = box._token_path(1001)
+        second = box._token_path(2002)
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first.parent, Path(os.environ["BOX_TOKEN_FILE"]).parent)
+        box._save_tokens(first, {"access_token": "user-one", "refresh_token": "refresh-one"})
+        self.assertTrue(box.box_is_connected(1001))
+        self.assertFalse(box.box_is_connected(2002))
+        box.disconnect_box(1001)
+        self.assertFalse(box.box_is_connected(1001))
+        self.assertFalse(box.box_is_connected(2002))
+
+    def test_login_state_is_signed_and_bound_to_discord_user(self):
+        url = box.create_box_login_url(123456789)
+        state = parse_qs(urlparse(url).query)["state"][0]
+        self.assertEqual(box._box_user_from_state(state), 123456789)
+        self.assertIsNone(box._box_user_from_state(state + "tampered"))
+
+    def test_expired_or_unsigned_state_is_rejected(self):
+        self.assertIsNone(box._box_user_from_state("1.123456789.nonce.signature"))
+
+
+if __name__ == "__main__":
+    unittest.main()
