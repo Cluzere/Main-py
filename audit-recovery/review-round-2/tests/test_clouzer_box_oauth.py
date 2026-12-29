@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import clouzer_box_oauth as box
@@ -94,7 +94,7 @@ class BoxOAuthServerLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         try:
             with patch("clouzer_oauth_broker.run_oauth_broker", side_effect=wait_for_cancel):
-                with patch.object(box.web.TCPSite, "start", new_callable=__import__("unittest").mock.AsyncMock):
+                with patch.object(box.web.TCPSite, "start", new_callable=AsyncMock):
                     runner = await box.start_box_oauth_server()
                     self.assertIsNotNone(runner)
                     task = runner.app["oauth_broker_task"]
