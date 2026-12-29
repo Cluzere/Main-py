@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 log = logging.getLogger("clouzer.cloudflare_tunnel")
 
-_QUICK_TUNNEL_RE = re.compile(r"https://[a-z0-9-]+\\.trycloudflare\\.com", re.IGNORECASE)
+_QUICK_TUNNEL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
 _DOWNLOAD_URL = (
     "https://github.com/cloudflare/cloudflared/releases/latest/download/"
     "cloudflared-linux-{arch}"
