@@ -251,6 +251,12 @@ async def process_box_broker_callback(code: str, state: str) -> None:
             if response.status != 200 or not isinstance(payload, dict) or not payload.get("access_token"):
                 log.error("Box token exchange through HTTPS broker failed (HTTP %s).", response.status)
                 raise RuntimeError("Box authorization code exchange failed.")
+            if not payload.get("refresh_token"):
+                log.error("Box token exchange succeeded without a refresh token for Discord user %s.", user_id)
+                raise RuntimeError(
+                    "Box tidak menerbitkan refresh token. Pastikan login meminta offline access "
+                    "dan aplikasi Box mengizinkan refresh token, lalu hubungkan ulang."
+                )
     _save_tokens(_token_path(user_id), {
         "access_token": payload.get("access_token"),
         "refresh_token": payload.get("refresh_token"),
