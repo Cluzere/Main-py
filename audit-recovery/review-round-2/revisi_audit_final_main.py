@@ -10284,6 +10284,10 @@ async def main():
                 local_oauth_url = f"http://127.0.0.1:{oauth_port}"
                 named_token = (os.getenv("CLOUDFLARE_TUNNEL_TOKEN") or "").strip()
                 named_url = (os.getenv("CLOUZER_PUBLIC_OAUTH_URL") or "").strip()
+                if bool(named_token) != bool(named_url):
+                    raise RuntimeError(
+                        "CLOUDFLARE_TUNNEL_TOKEN and CLOUZER_PUBLIC_OAUTH_URL must be configured together."
+                    )
                 if named_token and named_url:
                     cloudflare_tunnel = await start_named_tunnel(
                         local_oauth_url, named_url, named_token
