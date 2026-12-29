@@ -5,6 +5,7 @@ on:
     paths:
       - "audit-recovery/review-round-2/revisi_audit_final_main.py"
       - "audit-recovery/review-round-2/clouzer_clipboard.py"
+      - "audit-recovery/review-round-2/clouzer_cloudflare_tunnel.py"
       - ".github/workflows/clouzer-runtime-syntax.yml"
   push:
     branches:
