@@ -9263,36 +9263,77 @@ async def box_test_cmd(interaction: discord.Interaction, folder_id: str = "44103
         )
 
 
-def _can_manage_channel_settings(interaction: discord.Interaction) -> bool:
-    """Allow the owner or any member whose assigned guild roles grant Manage Channels/Admin."""
-    guild = interaction.guild
-    member = interaction.user
-    if guild is None or member is None:
+async def _can_manage_channel_settings(interaction: discord.Interaction) -> bool:
+    """Resolve the actual guild Member, then check guild-level permission grants."""
+    guild = getattr(interaction, "guild", None)
+    user = getattr(interaction, "user", None)
+    if guild is None or user is None:
         return False
-    if int(getattr(guild, "owner_id", 0) or 0) == int(getattr(member, "id", 0) or 0):
+
+    user_id = int(getattr(user, "id", 0) or 0)
+    if int(getattr(guild, "owner_id", 0) or 0) == user_id:
         return True
 
-    # Inspect every assigned role independently. A role without the permission
-    # must never cancel a grant from another role (e.g. Admin + Printilan).
+    # Interaction.user can be exposed as a User without the role list. Prefer
+    # the resolved Member carried by the guild interaction, then the guild cache.
+    member = getattr(interaction, "member", None)
+    if member is None or not hasattr(member, "guild_permissions"):
+        member = user if hasattr(user, "guild_permissions") else None
+
+    if member is None:
+        get_member = getattr(guild, "get_member", None)
+        if callable(get_member):
+            member = get_member(user_id)
+
+    # Cache misses must not silently turn an authorized Admin into a denied User.
+    # Fetch the authoritative guild Member before making the access decision.
+    if member is None:
+        fetch_member = getattr(guild, "fetch_member", None)
+        if callable(fetch_member):
+            try:
+                member = await fetch_member(user_id)
+            except Exception:
+                logging.exception(
+                    "[CHANNEL-AUTH] failed to fetch guild member guild_id=%s user_id=%s",
+                    getattr(guild, "id", None), user_id,
+                )
+
     roles = getattr(member, "roles", None) or ()
+    role_grants = []
     for role in roles:
         role_permissions = getattr(role, "permissions", None)
-        if role_permissions and (
-            getattr(role_permissions, "administrator", False)
-            or getattr(role_permissions, "manage_channels", False)
-        ):
+        administrator = bool(getattr(role_permissions, "administrator", False))
+        manage_channels = bool(getattr(role_permissions, "manage_channels", False))
+        role_grants.append((
+            str(getattr(role, "name", "?")),
+            int(getattr(role, "id", 0) or 0),
+            administrator,
+            manage_channels,
+        ))
+        if administrator or manage_channels:
             return True
 
-    # Keep discord.py's aggregate member permission as a compatibility fallback
-    # for interaction/member implementations that do not expose .roles.
     member_permissions = getattr(member, "guild_permissions", None)
-    return bool(
+    allowed = bool(
         member_permissions
         and (
             getattr(member_permissions, "administrator", False)
             or getattr(member_permissions, "manage_channels", False)
         )
     )
+    if not allowed:
+        logging.warning(
+            "[CHANNEL-AUTH] denied guild_id=%s user_id=%s user_type=%s "
+            "interaction_member_type=%s resolved_member_type=%s roles=%r "
+            "guild_admin=%s guild_manage_channels=%s",
+            getattr(guild, "id", None), user_id, type(user).__name__,
+            type(getattr(interaction, "member", None)).__name__,
+            type(member).__name__ if member is not None else None,
+            role_grants,
+            bool(getattr(member_permissions, "administrator", False)),
+            bool(getattr(member_permissions, "manage_channels", False)),
+        )
+    return allowed
 
 
 @bot.tree.command(name="channel", description="Atur izin channel bot (Khusus Admin)")
@@ -9308,7 +9349,7 @@ async def channel_perm_cmd(interaction: discord.Interaction, aksi: app_commands.
     if interaction.guild is None:
         await interaction.response.send_message("Perintah khusus server.", ephemeral=True)
         return
-    if not _can_manage_channel_settings(interaction):
+    if not await _can_manage_channel_settings(interaction):
         await interaction.response.send_message(
             "⛔ Perintah ini hanya untuk pemilik server atau member dengan izin Manage Channels.", ephemeral=True
         )
