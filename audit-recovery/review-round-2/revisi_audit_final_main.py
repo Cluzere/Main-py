@@ -10805,22 +10805,33 @@ async def main():
     async with bot:
         oauth_runner = None
         cloudflare_tunnel = None
-        try:
-            oauth_runner = await start_box_oauth_server()
-        except Exception:
-            # Box OAuth listener failure must not prevent the Discord bot from starting.
-            logging.exception("Box OAuth listener could not start; Discord bot will continue.")
         tunnel_enabled = (os.getenv("CLOUZER_CLOUDFLARED_ENABLED") or "1").strip().lower() in {
             "1", "true", "yes", "on"
         }
+        named_token = (os.getenv("CLOUDFLARE_TUNNEL_TOKEN") or "").strip()
+        named_url = (os.getenv("CLOUZER_PUBLIC_OAUTH_URL") or "").strip()
+        github_app_enabled = bool(
+            (os.getenv("GITHUB_APP_ID") or "").strip()
+            and (os.getenv("GITHUB_APP_SLUG") or "").strip()
+            and (
+                (os.getenv("GITHUB_APP_PRIVATE_KEY") or "").strip()
+                or (os.getenv("GITHUB_APP_PRIVATE_KEY_BASE64") or "").strip()
+            )
+        )
+        # Never leave a stale X Systems or ephemeral Quick Tunnel callback active.
+        # GitHub App setup callbacks require the stable named Tunnel hostname.
+        os.environ.pop("GITHUB_APP_SETUP_URL", None)
+        try:
+            oauth_runner = await start_box_oauth_server()
+        except Exception:
+            # OAuth listener failure must not prevent the Discord bot from starting.
+            logging.exception("OAuth listener could not start; Discord bot will continue.")
         if tunnel_enabled and oauth_runner is not None:
             try:
                 oauth_port = int(
                     (os.getenv("BOX_OAUTH_PORT") or os.getenv("PORT") or "15497").strip()
                 )
                 local_oauth_url = f"http://127.0.0.1:{oauth_port}"
-                named_token = (os.getenv("CLOUDFLARE_TUNNEL_TOKEN") or "").strip()
-                named_url = (os.getenv("CLOUZER_PUBLIC_OAUTH_URL") or "").strip()
                 if bool(named_token) != bool(named_url):
                     raise RuntimeError(
                         "CLOUDFLARE_TUNNEL_TOKEN and CLOUZER_PUBLIC_OAUTH_URL must be configured together."
@@ -10835,24 +10846,32 @@ async def main():
                 if not public_oauth_url.startswith("https://"):
                     raise RuntimeError("Cloudflare Tunnel did not return a valid HTTPS URL.")
                 if cloudflare_tunnel.get("public_ready", True):
-                    # Publish OAuth URLs only after public DNS and /health are verified.
+                    # Publish public routes only after DNS and the local listener are verified.
                     os.environ["OAUTH_PUBLIC_URL"] = public_oauth_url
-                    os.environ["GITHUB_APP_SETUP_URL"] = public_oauth_url + "/github/callback"
+                    if named_token and named_url:
+                        os.environ["GITHUB_APP_SETUP_URL"] = public_oauth_url + "/github/callback"
+                        logging.warning(
+                            "[CLOUDFLARE] Direct GitHub App callback active at %s/github/callback.",
+                            public_oauth_url,
+                        )
+                    elif github_app_enabled:
+                        logging.error(
+                            "[CLOUDFLARE] GitHub App connection is disabled: Quick Tunnel hostnames are temporary. "
+                            "Configure a named Tunnel before connecting GitHub."
+                        )
                     logging.warning(
                         "[CLOUDFLARE] Direct OAuth Tunnel active: %s (listener=127.0.0.1:%s).",
                         public_oauth_url, oauth_port,
                     )
                 else:
-                    # Keep the temporary Quick Tunnel alive for external diagnosis,
-                    # but never advertise OAuth as ready when public reachability failed.
+                    # Keep an unverified Quick Tunnel for diagnosis, but never advertise OAuth readiness.
                     logging.error(
                         "[CLOUDFLARE] TEST CANDIDATE ONLY: %s/health. "
-                        "Public readiness is unverified; Box/GitHub OAuth remain disabled.",
+                        "Public readiness is unverified; OAuth remains unavailable.",
                         public_oauth_url,
                     )
             except Exception:
-                # Do not silently fall back to the old polling bridge: that would
-                # make the advertised direct-tunnel architecture misleading.
+                # Do not silently fall back to the old polling bridge.
                 logging.exception(
                     "[CLOUDFLARE] Direct OAuth Tunnel failed; Box/GitHub OAuth will remain unavailable."
                 )

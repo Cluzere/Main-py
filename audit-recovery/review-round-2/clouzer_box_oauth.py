@@ -336,10 +336,12 @@ async def start_box_oauth_server() -> web.AppRunner | None:
     client_secret = _required_env("BOX_CLIENT_SECRET")
     redirect_uri = _required_env("BOX_REDIRECT_URI")
     box_enabled = bool(client_id and client_secret and redirect_uri)
+    # Register the callback before the Tunnel starts. The stable callback URL is
+    # published only after the named Tunnel is verified; requiring it here creates
+    # a startup cycle (listener waits for URL, Tunnel waits for listener).
     github_enabled = bool(
         (os.getenv("GITHUB_APP_ID") or "").strip()
         and (os.getenv("GITHUB_APP_SLUG") or "").strip()
-        and (os.getenv("GITHUB_APP_SETUP_URL") or "").strip()
         and (
             (os.getenv("GITHUB_APP_PRIVATE_KEY") or "").strip()
             or (os.getenv("GITHUB_APP_PRIVATE_KEY_BASE64") or "").strip()
