@@ -9278,9 +9278,12 @@ async def channel_perm_cmd(interaction: discord.Interaction, aksi: app_commands.
         await interaction.response.send_message("Perintah khusus server.", ephemeral=True)
         return
     member_perms = getattr(interaction.user, "guild_permissions", None)
-    if not member_perms or not (member_perms.manage_channels or member_perms.administrator):
+    is_guild_owner = int(getattr(interaction.guild, "owner_id", 0) or 0) == int(interaction.user.id)
+    if not is_guild_owner and (
+        not member_perms or not (member_perms.manage_channels or member_perms.administrator)
+    ):
         await interaction.response.send_message(
-            "⛔ Perintah ini hanya untuk admin dengan izin Manage Channels.", ephemeral=True
+            "⛔ Perintah ini hanya untuk pemilik server atau admin dengan izin Manage Channels.", ephemeral=True
         )
         return
 
