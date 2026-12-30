@@ -71,6 +71,7 @@ from clouzer_file_creation import (
 )
 from clouzer_box_oauth import start_box_oauth_server, box_api_request, _token_path
 from clouzer_cloudflare_tunnel import start_named_tunnel, start_quick_tunnel, stop_quick_tunnel
+from clouzer_ngrok_tunnel import start_ngrok_tunnel, stop_ngrok_tunnel
 from clouzer_clipboard import create_clipboard_payload_async, clipboard_public_url
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools_for_user, request_github_approval
@@ -10805,11 +10806,14 @@ async def main():
     async with bot:
         oauth_runner = None
         cloudflare_tunnel = None
+        ngrok_tunnel = None
         tunnel_enabled = (os.getenv("CLOUZER_CLOUDFLARED_ENABLED") or "1").strip().lower() in {
             "1", "true", "yes", "on"
         }
         named_token = (os.getenv("CLOUDFLARE_TUNNEL_TOKEN") or "").strip()
         named_url = (os.getenv("CLOUZER_PUBLIC_OAUTH_URL") or "").strip()
+        ngrok_token = (os.getenv("NGROK_AUTHTOKEN") or "").strip()
+        ngrok_domain = (os.getenv("NGROK_DOMAIN") or "").strip()
         github_app_enabled = bool(
             (os.getenv("GITHUB_APP_ID") or "").strip()
             and (os.getenv("GITHUB_APP_SLUG") or "").strip()
@@ -10818,13 +10822,11 @@ async def main():
                 or (os.getenv("GITHUB_APP_PRIVATE_KEY_BASE64") or "").strip()
             )
         )
-        # Never leave a stale X Systems or ephemeral Quick Tunnel callback active.
-        # GitHub App setup callbacks require the stable named Tunnel hostname.
+        # Never leave a stale provider or ephemeral callback active.
         os.environ.pop("GITHUB_APP_SETUP_URL", None)
         try:
             oauth_runner = await start_box_oauth_server()
         except Exception:
-            # OAuth listener failure must not prevent the Discord bot from starting.
             logging.exception("OAuth listener could not start; Discord bot will continue.")
         if tunnel_enabled and oauth_runner is not None:
             try:
@@ -10832,53 +10834,65 @@ async def main():
                     (os.getenv("BOX_OAUTH_PORT") or os.getenv("PORT") or "15497").strip()
                 )
                 local_oauth_url = f"http://127.0.0.1:{oauth_port}"
-                if bool(named_token) != bool(named_url):
-                    raise RuntimeError(
-                        "CLOUDFLARE_TUNNEL_TOKEN and CLOUZER_PUBLIC_OAUTH_URL must be configured together."
+                if ngrok_token or ngrok_domain:
+                    if not (ngrok_token and ngrok_domain):
+                        raise RuntimeError(
+                            "NGROK_AUTHTOKEN and NGROK_DOMAIN must be configured together."
+                        )
+                    ngrok_tunnel = await start_ngrok_tunnel(
+                        local_oauth_url, ngrok_token, ngrok_domain
                     )
-                if named_token and named_url:
-                    cloudflare_tunnel = await start_named_tunnel(
-                        local_oauth_url, named_url, named_token
-                    )
+                    public_oauth_url = str(ngrok_tunnel.get("url") or "").rstrip("/")
+                    stable_callback_provider = "ngrok"
                 else:
-                    cloudflare_tunnel = await start_quick_tunnel(local_oauth_url)
-                public_oauth_url = str(cloudflare_tunnel.get("url") or "").rstrip("/")
-                if not public_oauth_url.startswith("https://"):
-                    raise RuntimeError("Cloudflare Tunnel did not return a valid HTTPS URL.")
-                if cloudflare_tunnel.get("public_ready", True):
-                    # Publish public routes only after DNS and the local listener are verified.
-                    os.environ["OAUTH_PUBLIC_URL"] = public_oauth_url
+                    if bool(named_token) != bool(named_url):
+                        raise RuntimeError(
+                            "CLOUDFLARE_TUNNEL_TOKEN and CLOUZER_PUBLIC_OAUTH_URL must be configured together."
+                        )
                     if named_token and named_url:
+                        cloudflare_tunnel = await start_named_tunnel(
+                            local_oauth_url, named_url, named_token
+                        )
+                    else:
+                        cloudflare_tunnel = await start_quick_tunnel(local_oauth_url)
+                    public_oauth_url = str(cloudflare_tunnel.get("url") or "").rstrip("/")
+                    stable_callback_provider = "cloudflare-named" if named_token and named_url else ""
+                if not public_oauth_url.startswith("https://"):
+                    raise RuntimeError("OAuth Tunnel did not return a valid HTTPS URL.")
+                tunnel_handle = ngrok_tunnel or cloudflare_tunnel
+                if tunnel_handle.get("public_ready", True):
+                    os.environ["OAUTH_PUBLIC_URL"] = public_oauth_url
+                    if stable_callback_provider:
                         os.environ["GITHUB_APP_SETUP_URL"] = public_oauth_url + "/github/callback"
                         logging.warning(
-                            "[CLOUDFLARE] Direct GitHub App callback active at %s/github/callback.",
-                            public_oauth_url,
+                            "[OAUTH TUNNEL] Stable GitHub App callback active via %s at %s/github/callback.",
+                            stable_callback_provider, public_oauth_url,
                         )
                     elif github_app_enabled:
                         logging.error(
-                            "[CLOUDFLARE] GitHub App connection is disabled: Quick Tunnel hostnames are temporary. "
-                            "Configure a named Tunnel before connecting GitHub."
+                            "[OAUTH TUNNEL] GitHub App connection is disabled: the Cloudflare Quick Tunnel URL is temporary. "
+                            "Configure NGROK_AUTHTOKEN + NGROK_DOMAIN or a named Cloudflare Tunnel."
                         )
                     logging.warning(
-                        "[CLOUDFLARE] Direct OAuth Tunnel active: %s (listener=127.0.0.1:%s).",
+                        "[OAUTH TUNNEL] Direct OAuth Tunnel active: %s (listener=127.0.0.1:%s).",
                         public_oauth_url, oauth_port,
                     )
                 else:
-                    # Keep an unverified Quick Tunnel for diagnosis, but never advertise OAuth readiness.
                     logging.error(
-                        "[CLOUDFLARE] TEST CANDIDATE ONLY: %s/health. "
+                        "[OAUTH TUNNEL] TEST CANDIDATE ONLY: %s/health. "
                         "Public readiness is unverified; OAuth remains unavailable.",
                         public_oauth_url,
                     )
             except Exception:
-                # Do not silently fall back to the old polling bridge.
                 logging.exception(
-                    "[CLOUDFLARE] Direct OAuth Tunnel failed; Box/GitHub OAuth will remain unavailable."
+                    "[OAUTH TUNNEL] Direct OAuth Tunnel failed; Box/GitHub OAuth will remain unavailable."
                 )
         try:
             await bot.start(DISCORD_TOKEN)
         finally:
             resource_tracker.stop()
+            if ngrok_tunnel is not None:
+                await stop_ngrok_tunnel(ngrok_tunnel)
             if cloudflare_tunnel is not None:
                 await stop_quick_tunnel(cloudflare_tunnel)
             if oauth_runner is not None:
