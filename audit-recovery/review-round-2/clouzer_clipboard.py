@@ -1,7 +1,6 @@
 """Bounded clipboard handoff for the CLOUZER HTTPS website."""
 from __future__ import annotations
 
-import asyncio
 import html
 import os
 import secrets
@@ -10,14 +9,13 @@ import time
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
-import aiohttp
 from aiohttp import web
 
 CLIPBOARD_TTL_SECONDS = 300
 CLIPBOARD_MAX_ENTRIES = 32
 CLIPBOARD_MAX_TEXT_CHARS = 200_000
 CLIPBOARD_MAX_TOTAL_CHARS = 1_000_000
-DEFAULT_PUBLIC_BASE_URL = "https://clouzer-auth.xsystemsdomains.xyz"
+DEFAULT_PUBLIC_BASE_URL = "https://canola-oversweet-impolite.ngrok-free.dev"
 
 
 class ClipboardStore:
@@ -31,9 +29,8 @@ class ClipboardStore:
         elif configured_path:
             self.db_path = configured_path
         else:
-            # Hosting layouts differ: Wispbyte nests the repository one level
-            # deeper than X Systems. Find the actual Pterodactyl container root
-            # instead of assuming a fixed number of parent directories.
+            # Hosting layouts differ; locate the Pterodactyl container root
+            # without relying on a fixed repository nesting depth.
             source_dir = os.path.dirname(os.path.abspath(__file__))
             candidates = [source_dir]
             parent = source_dir
@@ -190,34 +187,17 @@ def clipboard_public_base_url() -> str:
         parsed = urlsplit(candidate)
         if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password:
             return f"https://{parsed.netloc}"
-    raise RuntimeError("No public HTTPS base URL is configured for the Wispbyte clipboard page.")
+    raise RuntimeError("No public HTTPS base URL is configured for the CLOUZER clipboard page.")
 
 
 async def create_clipboard_payload_async(payload: str) -> str:
-    """Create a short-lived clipboard payload on the HTTPS X Systems website."""
-    if not isinstance(payload, str) or not payload.strip():
-        raise ValueError("Clipboard payload must be a non-empty string.")
-    if len(payload) > CLIPBOARD_MAX_TEXT_CHARS:
-        raise ValueError("Clipboard payload exceeds the 200,000-character limit.")
-    base = (os.getenv("OAUTH_PUBLIC_URL") or "").strip().rstrip("/")
-    secret = (os.getenv("OAUTH_SHARED_SECRET") or "").strip()
-    if not base.startswith("https://") or len(secret) < 32:
-        raise RuntimeError("X Systems clipboard HTTPS broker is not configured.")
-    timeout = aiohttp.ClientTimeout(total=12, connect=5)
-    try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.post(base + "/api/clipboard/create",
-                json={"payload": payload}, headers={"X-Clouzer-OAuth-Secret": secret}) as response:
-                data = await response.json(content_type=None)
-                if response.status != 201 or not isinstance(data, dict):
-                    raise RuntimeError("X Systems clipboard service rejected the payload.")
-                token = data.get("token")
-                if not isinstance(token, str) or not token or any(ch not in
-                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for ch in token):
-                    raise RuntimeError("X Systems clipboard service returned an invalid token.")
-                return token
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
-        raise RuntimeError("Could not create the X Systems clipboard link.") from exc
+    """Create the clipboard payload in the same bot process that serves its routes.
+
+    The direct ngrok tunnel forwards to this aiohttp app. There is no separate
+    clipboard-create broker endpoint; the previous HTTP POST therefore failed
+    and caused the Discord copy button to disappear.
+    """
+    return create_clipboard_payload(payload)
 
 def clipboard_public_url(token: str) -> str:
     if not token or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for ch in token):

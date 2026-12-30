@@ -2629,9 +2629,12 @@ class AIResponseView(discord.ui.View):
             self.set_clipboard_url(clipboard_url)
 
     def set_clipboard_url(self, clipboard_url: str) -> None:
-        """Attach a native Discord link button that opens the one-tap clipboard handoff."""
+        """Replace the always-available text-copy fallback with the browser clipboard link."""
         if self._clipboard_button is not None:
             self.remove_item(self._clipboard_button)
+        fallback_button = getattr(self, "copy_text_fallback_button", None)
+        if fallback_button is not None and fallback_button in self.children:
+            self.remove_item(fallback_button)
         button = discord.ui.Button(
             label="📋 Salin Teks",
             style=discord.ButtonStyle.link,
@@ -2639,6 +2642,16 @@ class AIResponseView(discord.ui.View):
         )
         self.add_item(button)
         self._clipboard_button = button
+
+    @discord.ui.button(label="📋 Salin Teks", style=discord.ButtonStyle.secondary, custom_id="ai_copy_text_fallback")
+    async def copy_text_fallback_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        """Fallback tetap tersedia: kirim salinan lengkap melalui jalur DM yang sudah ada."""
+        dm_button = getattr(self, "dm_text_button", None)
+        callback = getattr(dm_button, "callback", None)
+        if callback is None:
+            await reply_ephemeral(interaction, "⚠️ Fitur salin sedang tidak tersedia. Gunakan tombol Kirim Teks via DM.")
+            return
+        await callback(interaction)
 
     async def _authorize(self, interaction: discord.Interaction) -> dict | None:
         """Ambil state pesan + pastikan yang menekan adalah pemilik percakapan."""
