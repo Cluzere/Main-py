@@ -26,6 +26,20 @@ class GitHubOrchestrationResilienceTests(unittest.TestCase):
         self.assertIn('"enum":["merge","squash","rebase"]', source)
         self.assertNotIn('"enum":["MERGE","SQUASH","REBASE"]', source)
 
+
+    def test_legacy_merge_method_values_are_normalized_before_rest(self):
+        import ast
+        tree = ast.parse(EXTENDED.read_text(encoding="utf-8"))
+        node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_normalize_merge_method")
+        namespace = {"Any": object}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(EXTENDED), "exec"), namespace)
+        normalize = namespace["_normalize_merge_method"]
+        self.assertEqual(normalize("MERGE"), "merge")
+        self.assertEqual(normalize("SQUASH"), "squash")
+        self.assertEqual(normalize("ReBaSe"), "rebase")
+        with self.assertRaises(ValueError):
+            normalize("octopus")
+
     def test_runtime_modules_compile(self):
         for path in (RUNTIME, EXTENDED):
             ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
