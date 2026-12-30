@@ -29,13 +29,13 @@ class DiscordCopyFallbackTests(unittest.TestCase):
     def test_copy_reconstructs_all_discord_chunks_in_order(self):
         self.assertEqual(
             self.join_chunks(["Bagian 1", "Bagian 2", "Bagian 3"]),
-            "Bagian 1\\nBagian 2\\nBagian 3",
+            "Bagian 1\nBagian 2\nBagian 3",
         )
 
     def test_copy_ignores_empty_chunks_without_reordering(self):
         self.assertEqual(
             self.join_chunks(["Bagian 1", "", "  ", "Bagian 2"]),
-            "Bagian 1\\nBagian 2",
+            "Bagian 1\nBagian 2",
         )
 
     def test_invalid_copy_payload_returns_empty_text(self):
@@ -43,7 +43,7 @@ class DiscordCopyFallbackTests(unittest.TestCase):
         self.assertEqual(self.join_chunks(["", None, 12]), "")
 
     def test_copy_button_is_always_registered_without_clipboard_service(self):
-        self.assertIn('label="\\\\U0001f4cb Salin Teks"', self.view_source)
+        self.assertIn('label="\\U0001f4cb Salin Teks"', self.view_source)
         self.assertIn('custom_id="ai_dm_text"', self.view_source)
 
     def test_copy_callback_reconstructs_saved_multi_message_answer(self):
