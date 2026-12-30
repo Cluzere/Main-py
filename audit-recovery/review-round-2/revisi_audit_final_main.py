@@ -2108,6 +2108,59 @@ def normalize_pending_resume_turn(raw: object) -> dict | None:
     return checkpoint
 
 
+def build_github_read_progress_checkpoint(checkpoint: dict, progress: dict, ref: str | None):
+    """Build a durable read checkpoint; reject unsafe persistence without aborting the read."""
+    if not isinstance(checkpoint, dict) or not isinstance(progress, dict):
+        raise RuntimeError("Data checkpoint GitHub tidak valid.")
+    chunk_content = progress.get("chunk_content")
+    offset = progress.get("offset")
+    if not isinstance(chunk_content, str):
+        raise RuntimeError("Konten chunk tidak tersedia untuk checkpoint.")
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise RuntimeError("Offset chunk tidak valid untuk checkpoint.")
+    previous = checkpoint.get("github_read_progress") or {}
+    prefix = str(previous.get("content") or "") if isinstance(previous, dict) else ""
+    if len(prefix) != offset:
+        raise RuntimeError("Offset checkpoint tidak berurutan; chunk tidak disimpan.")
+    combined = prefix + chunk_content
+    progress_state = {
+        "content": combined,
+        "repository": str(progress.get("repository") or ""),
+        "path": str(progress.get("path") or ""),
+        "ref": ref,
+        "offset": len(combined),
+        "total_chars": progress.get("total_chars"),
+        "size_bytes": progress.get("size_bytes"),
+        "sha": str(progress.get("sha") or ""),
+        "chunks_read": progress.get("chunks_read"),
+    }
+    candidate = dict(checkpoint)
+    candidate["github_read_progress"] = progress_state
+    candidate["updated_at"] = time.time()
+    normalized = normalize_pending_resume_turn(candidate)
+    if normalized is not None and normalized.get("github_read_progress"):
+        return normalized, True, "persisted"
+
+    if scrub_secrets(combined) != combined:
+        reason = "secret_scan"
+    elif normalize_github_read_resume_state(progress_state) is None:
+        reason = "structural_validation"
+    elif len(combined) > 1_200_000:
+        reason = "progress_size_limit"
+    else:
+        reason = "checkpoint_storage_limit"
+
+    # Do not persist source text that the secret scanner rejects. Also discard an
+    # older prefix so a later Resume restarts at offset zero instead of combining
+    # incompatible fragments. The active read remains in memory and still verifies
+    # the final byte length and Git blob SHA before it can report complete=true.
+    fallback = dict(checkpoint)
+    fallback.pop("github_read_progress", None)
+    fallback["updated_at"] = time.time()
+    normalized_fallback = normalize_pending_resume_turn(fallback)
+    return normalized_fallback, False, reason
+
+
 def github_read_context_chars_from_history(history):
     """Count already-delivered GitHub file content before resuming another read."""
     total = 0
@@ -2231,33 +2284,38 @@ class AIResumeView(discord.ui.View):
                                 ),
                             )
                             if tool_name == "github_read_file":
+                                resume_checkpoint_state = {"enabled": True}
                                 async def _resume_github_read_progress(progress):
-                                    chunk_content = progress.get("chunk_content")
-                                    if not isinstance(chunk_content, str):
-                                        raise RuntimeError("Konten chunk Resume tidak tersedia untuk checkpoint.")
-                                    previous = checkpoint.get("github_read_progress") or {}
-                                    prefix = str(previous.get("content") or "")
-                                    if len(prefix) != int(progress.get("offset") or 0):
-                                        raise RuntimeError("Offset checkpoint Resume tidak berurutan.")
-                                    combined = prefix + chunk_content
-                                    checkpoint["github_read_progress"] = {
-                                        "content": combined,
-                                        "repository": str(progress.get("repository") or ""),
-                                        "path": str(progress.get("path") or ""),
-                                        "ref": tool_args.get("ref"),
-                                        "offset": len(combined),
-                                        "total_chars": int(progress.get("total_chars") or 0),
-                                        "size_bytes": int(progress.get("size_bytes") or 0),
-                                        "sha": str(progress.get("sha") or ""),
-                                        "chunks_read": int(progress.get("chunks_read") or 0),
-                                    }
-                                    checkpoint["updated_at"] = time.time()
-                                    normalized = normalize_pending_resume_turn(checkpoint)
-                                    if normalized is None or not normalized.get("github_read_progress"):
-                                        raise RuntimeError("Checkpoint Resume chunk tidak lolos validasi.")
-                                    checkpoint.update(normalized)
-                                    state["pending_resume_turn"] = checkpoint
-                                    await self.bot_instance.save_memory()
+                                    if resume_checkpoint_state["enabled"]:
+                                        normalized, persisted, reason = build_github_read_progress_checkpoint(
+                                            checkpoint, progress, tool_args.get("ref")
+                                        )
+                                        if not persisted:
+                                            resume_checkpoint_state["enabled"] = False
+                                            logging.warning(
+                                                "[GITHUB-RESUME] durable checkpoint disabled; continuing verified in-memory read path=%s reason=%s",
+                                                str(progress.get("path") or tool_args.get("path") or "")[:180],
+                                                reason,
+                                            )
+                                        if normalized is not None:
+                                            checkpoint.clear()
+                                            checkpoint.update(normalized)
+                                            state["pending_resume_turn"] = checkpoint
+                                            try:
+                                                await self.bot_instance.save_memory()
+                                            except Exception:
+                                                resume_checkpoint_state["enabled"] = False
+                                                logging.warning(
+                                                    "[GITHUB-RESUME] checkpoint storage failed; continuing verified in-memory read path=%s",
+                                                    str(progress.get("path") or tool_args.get("path") or "")[:180],
+                                                    exc_info=True,
+                                                )
+                                                checkpoint.pop("github_read_progress", None)
+                                                state["pending_resume_turn"] = checkpoint
+                                                try:
+                                                    await self.bot_instance.save_memory()
+                                                except Exception:
+                                                    logging.warning("[GITHUB-RESUME] fallback checkpoint could not be saved", exc_info=True)
                                     total = max(1, int(progress.get("total_chars") or 1))
                                     done = min(total, int(progress.get("read_chars") or 0))
                                     percent = min(100, int(done * 100 / total))
@@ -7743,31 +7801,40 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             raise RuntimeError("Checkpoint GitHub tidak dapat disiapkan sebelum pembacaan segmen penuh.")
                                         await self.save_memory()
 
+                                        promoted_checkpoint_state = {"enabled": True}
                                         async def _github_promoted_read_progress(progress):
-                                            checkpoint = normalize_pending_resume_turn(guild_state.get("pending_resume_turn"))
-                                            if checkpoint is None or checkpoint.get("message_id") != int(status_msg.id):
-                                                raise RuntimeError("Checkpoint pembacaan GitHub hilang saat proses berjalan.")
-                                            chunk_content = progress.get("chunk_content")
-                                            if not isinstance(chunk_content, str):
-                                                raise RuntimeError("Konten chunk tidak tersedia untuk checkpoint.")
-                                            previous = checkpoint.get("github_read_progress") or {}
-                                            prefix = str(previous.get("content") or "")
-                                            if len(prefix) != int(progress.get("offset") or 0):
-                                                raise RuntimeError("Offset checkpoint tidak berurutan; chunk tidak disimpan.")
-                                            combined = prefix + chunk_content
-                                            checkpoint["github_read_progress"] = {
-                                                "content": combined, "repository": str(progress.get("repository") or ""),
-                                                "path": str(progress.get("path") or ""), "ref": github_args.get("ref"),
-                                                "offset": len(combined), "total_chars": int(progress.get("total_chars") or 0),
-                                                "size_bytes": int(progress.get("size_bytes") or 0), "sha": str(progress.get("sha") or ""),
-                                                "chunks_read": int(progress.get("chunks_read") or 0),
-                                            }
-                                            checkpoint["updated_at"] = time.time()
-                                            normalized = normalize_pending_resume_turn(checkpoint)
-                                            if normalized is None or not normalized.get("github_read_progress"):
-                                                raise RuntimeError("Checkpoint chunk tidak lolos validasi atau batas penyimpanan.")
-                                            guild_state["pending_resume_turn"] = normalized
-                                            await self.save_memory()
+                                            if promoted_checkpoint_state["enabled"]:
+                                                checkpoint = normalize_pending_resume_turn(guild_state.get("pending_resume_turn"))
+                                                if checkpoint is None or checkpoint.get("message_id") != int(status_msg.id):
+                                                    raise RuntimeError("Checkpoint pembacaan GitHub hilang saat proses berjalan.")
+                                                normalized, persisted, reason = build_github_read_progress_checkpoint(
+                                                    checkpoint, progress, github_args.get("ref")
+                                                )
+                                                if not persisted:
+                                                    promoted_checkpoint_state["enabled"] = False
+                                                    logging.warning(
+                                                        "[GITHUB-READ] durable checkpoint disabled; continuing verified in-memory read path=%s reason=%s",
+                                                        str(progress.get("path") or github_args.get("path") or "")[:180],
+                                                        reason,
+                                                    )
+                                                if normalized is not None:
+                                                    guild_state["pending_resume_turn"] = normalized
+                                                    try:
+                                                        await self.save_memory()
+                                                    except Exception:
+                                                        promoted_checkpoint_state["enabled"] = False
+                                                        logging.warning(
+                                                            "[GITHUB-READ] checkpoint storage failed; continuing verified in-memory read path=%s",
+                                                            str(progress.get("path") or github_args.get("path") or "")[:180],
+                                                            exc_info=True,
+                                                        )
+                                                        fallback = dict(normalized)
+                                                        fallback.pop("github_read_progress", None)
+                                                        guild_state["pending_resume_turn"] = fallback
+                                                        try:
+                                                            await self.save_memory()
+                                                        except Exception:
+                                                            logging.warning("[GITHUB-READ] fallback checkpoint could not be saved", exc_info=True)
 
                                         # A segment response cannot satisfy an explicit whole-file request.
                                         # Promote it to the deterministic verified reader and checkpoint every chunk.
