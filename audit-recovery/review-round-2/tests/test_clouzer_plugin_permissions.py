@@ -39,8 +39,15 @@ class PluginPermissionPolicyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(policy.PluginPolicyError):
             await policy.evaluate_plugin_call(101, "github", ["write"], requires_approval=False)
 
-    async def test_read_write_still_requires_write_confirmation(self):
+    async def test_allow_all_read_write_auto_allows_write_without_confirmation(self):
         await policy.set_plugin_mode(101, "github", "allow_all")
+        await policy.set_plugin_access_level(101, "github", "read_write")
+        result = await policy.evaluate_plugin_call(101, "github", ["write"], requires_approval=True)
+        self.assertFalse(result["requires_approval"])
+        self.assertEqual(result["access_level"], "read_write")
+
+    async def test_ask_first_read_write_requires_approval_for_write(self):
+        await policy.set_plugin_mode(101, "github", "ask_first")
         await policy.set_plugin_access_level(101, "github", "read_write")
         result = await policy.evaluate_plugin_call(101, "github", ["write"], requires_approval=False)
         self.assertTrue(result["requires_approval"])
