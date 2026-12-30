@@ -24,7 +24,9 @@ class GitHubOrchestrationResilienceTests(unittest.TestCase):
     def test_merge_method_schema_matches_github_rest_enum(self):
         source = EXTENDED.read_text(encoding="utf-8")
         self.assertIn('"enum":["merge","squash","rebase"]', source)
-        self.assertNotIn('"enum":["MERGE","SQUASH","REBASE"]', source)
+        self.assertIn('"enum":["MERGE","SQUASH","REBASE"]', source)
+        self.assertIn('if name == "github_enable_auto_merge":', source)
+        self.assertIn('_normalize_merge_method(args.get("merge_method"))', source)
 
 
     def test_legacy_merge_method_values_are_normalized_before_rest(self):
