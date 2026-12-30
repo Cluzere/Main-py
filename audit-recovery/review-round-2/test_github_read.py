@@ -5,6 +5,7 @@ import unittest
 from clouzer_github_read import (
     GitHubReadContextBudgetExceeded,
     github_requested_file_matches,
+    github_read_is_selective_request,
     read_complete_github_file,
     run_github_integrity_self_tests,
 )
@@ -191,6 +192,17 @@ class GitHubReadTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GitHubRequestedPathTests(unittest.TestCase):
+    def test_explicit_function_or_line_request_is_selective(self):
+        self.assertTrue(github_read_is_selective_request("Audit function parse_config in app.py"))
+        self.assertTrue(github_read_is_selective_request("Read only lines 120-160 of app.py"))
+        self.assertTrue(github_read_is_selective_request("Baca bagian autentikasi di app.py"))
+
+    def test_named_file_defaults_to_full_read_unless_explicitly_bounded(self):
+        self.assertFalse(github_read_is_selective_request("Read app.py"))
+        self.assertFalse(github_read_is_selective_request("Read the entire file app.py"))
+        self.assertFalse(github_read_is_selective_request("Baca seluruh file app.py, termasuk semua bagian"))
+
+
     def test_matches_case_insensitive_repository_relative_suffix(self):
         self.assertTrue(github_requested_file_matches("src/App.py", "repo/src/app.PY"))
 
