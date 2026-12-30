@@ -9275,6 +9275,17 @@ async def _can_manage_channel_settings(interaction: discord.Interaction) -> bool
     if owner_id == user_id:
         return True
 
+    # Discord resolves the invoking member's effective channel permissions in
+    # the interaction payload. Prefer this authoritative result before relying
+    # on bot-side guild/member/role caches or REST fetches. This is essential
+    # for user-installed commands and transient guild-cache/API failures.
+    effective_permissions = getattr(interaction, "permissions", None)
+    if effective_permissions and (
+        getattr(effective_permissions, "administrator", False)
+        or getattr(effective_permissions, "manage_channels", False)
+    ):
+        return True
+
     def role_ids_for(member):
         ids = set()
         if member is None:
