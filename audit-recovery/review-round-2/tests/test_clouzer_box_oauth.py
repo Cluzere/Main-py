@@ -109,6 +109,42 @@ class BoxOAuthServerLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     os.environ[key] = value
 
+    async def test_github_app_only_listener_starts_before_public_callback_url_exists(self):
+        keys = (
+            "BOX_CLIENT_ID", "BOX_CLIENT_SECRET", "BOX_REDIRECT_URI",
+            "BOX_OAUTH_PORT", "GITHUB_APP_ID", "GITHUB_APP_SLUG",
+            "GITHUB_APP_PRIVATE_KEY", "GITHUB_APP_PRIVATE_KEY_BASE64",
+            "GITHUB_APP_SETUP_URL", "CLOUZER_OAUTH_BROKER_ENABLED",
+        )
+        old = {key: os.environ.get(key) for key in keys}
+        try:
+            for key in keys:
+                os.environ.pop(key, None)
+            os.environ.update({
+                "BOX_OAUTH_PORT": "15498",
+                "GITHUB_APP_ID": "123456",
+                "GITHUB_APP_SLUG": "clouzer-ai",
+                "GITHUB_APP_PRIVATE_KEY_BASE64": "ZmFrZS1rZXk=",
+                "CLOUZER_OAUTH_BROKER_ENABLED": "0",
+            })
+            with patch.object(box.web.TCPSite, "start", new_callable=AsyncMock):
+                runner = await box.start_box_oauth_server()
+            self.assertIsNotNone(runner)
+            routes = {
+                route.resource.canonical
+                for route in runner.app.router.routes()
+                if getattr(route, "resource", None) is not None
+            }
+            self.assertIn("/github/callback", routes)
+            self.assertNotIn("/callback", routes)
+            await runner.cleanup()
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
 
 if __name__ == "__main__":
     unittest.main()
