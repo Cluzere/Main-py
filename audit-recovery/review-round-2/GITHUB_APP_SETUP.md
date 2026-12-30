@@ -6,7 +6,7 @@ This is the recommended GitHub integration. It uses one Clouzer-owned GitHub App
 
 - **App name:** Clouzer Ai
 - **Homepage URL:** https://github.com/Cluzere/Main-py
-- **Setup URL:** Set this in GitHub App settings to the stable named Cloudflare Tunnel callback `https://<your-tunnel-host>/github/callback`. Quick Tunnel (`trycloudflare.com`) is temporary and must not be used for the GitHub App Setup URL.
+- **Setup URL:** Set this in GitHub App settings to the stable public tunnel callback `https://<your-tunnel-host>/github/callback`. Supported stable options are an ngrok reserved domain (`NGROK_DOMAIN`) or a named Cloudflare Tunnel. Cloudflare Quick Tunnel (`trycloudflare.com`) is temporary and must not be used for the GitHub App Setup URL.
 - **Webhook:** inactive; no webhook events are required for repository operations.
 - **User authorization during installation:** not required.
 - **Repository permissions required by the expanded GitHub workspace:**
@@ -35,7 +35,7 @@ Add `cryptography` to the host's `/home/container/requirements.txt` before enabl
 - `CLOUDFLARE_TUNNEL_TOKEN`: Cloudflare Tunnel token for the named tunnel.
 - `CLOUZER_PUBLIC_OAUTH_URL`: stable HTTPS origin assigned to that named tunnel (for example `https://oauth.example.com`).
 
-The bot derives `GITHUB_APP_SETUP_URL` at startup as `CLOUZER_PUBLIC_OAUTH_URL + /github/callback` only after the named Tunnel passes its public health check. The GitHub App's Setup URL in GitHub settings must be set to that exact derived URL.
+The bot derives `GITHUB_APP_SETUP_URL` at startup as the selected stable tunnel URL plus `/github/callback`, only after the public `/health` endpoint is verified. ngrok takes priority when both `NGROK_AUTHTOKEN` and `NGROK_DOMAIN` are configured; otherwise the bot uses a named Cloudflare Tunnel when configured, or a diagnostic-only Quick Tunnel.
 - `GITHUB_APP_PRIVATE_KEY_BASE64`: base64-encoded contents of the downloaded PEM private key. This avoids newline handling issues. Keep it secret.
 - `GITHUB_APP_INSTALLATIONS_FILE`: `/home/container/github_app_installations.json` so mappings survive process restarts and do not depend on the working directory.
 - `GITHUB_APP_PENDING_FILE` (optional): `/home/container/github_app_pending.json`. If omitted, the pending-state file is created beside the installations file. This persists the one-time Discord-to-GitHub callback state across a bot restart during the installation flow.
