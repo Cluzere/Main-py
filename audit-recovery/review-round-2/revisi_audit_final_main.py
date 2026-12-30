@@ -9264,24 +9264,33 @@ async def box_test_cmd(interaction: discord.Interaction, folder_id: str = "44103
 
 
 def _can_manage_channel_settings(interaction: discord.Interaction) -> bool:
-    """Check owner/admin or guild-level Manage Channels permission across all member roles."""
+    """Allow the owner or any member whose assigned guild roles grant Manage Channels/Admin."""
     guild = interaction.guild
-    user = interaction.user
-    if guild is None or user is None:
+    member = interaction.user
+    if guild is None or member is None:
         return False
-    if int(getattr(guild, "owner_id", 0) or 0) == int(user.id):
+    if int(getattr(guild, "owner_id", 0) or 0) == int(getattr(member, "id", 0) or 0):
         return True
 
-    # Member.guild_permissions is Discord's aggregate guild permission set across
-    # every role. Do not use channel.permissions_for(): channel overwrites (including
-    # a deny on an unrelated low-priority role) must not demote a server-level role
-    # that grants Manage Channels for this command's authorization gate.
-    guild_perms = getattr(user, "guild_permissions", None)
+    # Inspect every assigned role independently. A role without the permission
+    # must never cancel a grant from another role (e.g. Admin + Printilan).
+    roles = getattr(member, "roles", None) or ()
+    for role in roles:
+        role_permissions = getattr(role, "permissions", None)
+        if role_permissions and (
+            getattr(role_permissions, "administrator", False)
+            or getattr(role_permissions, "manage_channels", False)
+        ):
+            return True
+
+    # Keep discord.py's aggregate member permission as a compatibility fallback
+    # for interaction/member implementations that do not expose .roles.
+    member_permissions = getattr(member, "guild_permissions", None)
     return bool(
-        guild_perms
+        member_permissions
         and (
-            getattr(guild_perms, "administrator", False)
-            or getattr(guild_perms, "manage_channels", False)
+            getattr(member_permissions, "administrator", False)
+            or getattr(member_permissions, "manage_channels", False)
         )
     )
 
