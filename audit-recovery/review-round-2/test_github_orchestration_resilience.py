@@ -1,0 +1,35 @@
+"""Regression tests for GitHub orchestration resilience and tool contracts."""
+import ast
+import pathlib
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent
+RUNTIME = ROOT / "revisi_audit_final_main.py"
+EXTENDED = ROOT / "clouzer_github_extended.py"
+
+
+class GitHubOrchestrationResilienceTests(unittest.TestCase):
+    def test_orchestration_budget_is_configurable_and_higher_than_old_ceiling(self):
+        source = RUNTIME.read_text(encoding="utf-8")
+        self.assertIn('MAX_GITHUB_ORCHESTRATION_ROUNDS", 32', source)
+        self.assertIn('MAX_GITHUB_ORCHESTRATION_CALLS", 128', source)
+        self.assertIn("github_round < MAX_GITHUB_ORCHESTRATION_ROUNDS", source)
+        self.assertIn("github_total_calls < MAX_GITHUB_ORCHESTRATION_CALLS", source)
+
+    def test_continuation_has_three_bounded_attempts(self):
+        source = RUNTIME.read_text(encoding="utf-8")
+        self.assertIn("retry_delay=1.2,", source)
+        self.assertIn("max_attempts=3,", source)
+
+    def test_merge_method_schema_matches_github_rest_enum(self):
+        source = EXTENDED.read_text(encoding="utf-8")
+        self.assertIn('"enum":["merge","squash","rebase"]', source)
+        self.assertNotIn('"enum":["MERGE","SQUASH","REBASE"]', source)
+
+    def test_runtime_modules_compile(self):
+        for path in (RUNTIME, EXTENDED):
+            ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+
+if __name__ == "__main__":
+    unittest.main()
