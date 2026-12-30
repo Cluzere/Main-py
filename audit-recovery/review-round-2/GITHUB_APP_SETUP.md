@@ -6,7 +6,7 @@ This is the recommended GitHub integration. It uses one Clouzer-owned GitHub App
 
 - **App name:** Clouzer Ai
 - **Homepage URL:** https://github.com/Cluzere/Main-py
-- **Setup URL:** Must be the stable public HTTPS callback currently registered in the GitHub App settings and exactly match `GITHUB_APP_SETUP_URL` on X Systems. Do not keep or reuse a retired Wispbyte callback.
+- **Setup URL:** Set this in GitHub App settings to the stable named Cloudflare Tunnel callback `https://<your-tunnel-host>/github/callback`. Quick Tunnel (`trycloudflare.com`) is temporary and must not be used for the GitHub App Setup URL.
 - **Webhook:** inactive; no webhook events are required for repository operations.
 - **User authorization during installation:** not required.
 - **Repository permissions required by the expanded GitHub workspace:**
@@ -22,17 +22,20 @@ This is the recommended GitHub integration. It uses one Clouzer-owned GitHub App
 - **Subscribe to events:** none.
 - **Installation scope:** Any account, so each Discord user can install it on their own account or organization and select only the repositories Clouzer may access.
 
-The Setup URL is a public HTTPS route to the bot's `/github/callback` handler. The bot listener may use an internal port, but that port must not be appended to the public callback URL. Before changing the registered URL, verify the X Systems HTTPS route actually forwards this path to the bot; a web-side health page alone does not prove callback reachability.
+The Setup URL is a public HTTPS route to the bot's `/github/callback` handler, forwarded by Cloudflare Tunnel to the bot's local HTTP listener. The listener port must never appear in the public URL. The named Tunnel hostname must remain stable and the GitHub App Setup URL must match it exactly.
 
 **Important for existing installations:** enable **Redirect on update** in the GitHub App settings under **Post installation**. GitHub only redirects after an installation update when this option is enabled. When a user connects an App that is already installed, the installation page must complete an update (for example, save the repository selection) so GitHub invokes the Setup URL and returns the one-time `state`. Without this setting, the Discord-to-GitHub account mapping cannot be created by this setup-URL flow.
 
-## X Systems bot environment
+## CLOUZER bot environment
 
-Add `cryptography` to the host's `/home/container/requirements.txt` before enabling Connect. Set the following values in the **bot service** environment on X Systems (never in Git):
+Add `cryptography` to the host's `/home/container/requirements.txt` before enabling Connect. Set the following values in the **bot service** environment (never in Git):
 
 - `GITHUB_APP_ID`: numeric App ID (not Client ID).
 - `GITHUB_APP_SLUG`: exact slug from the GitHub App page URL.
-- `GITHUB_APP_SETUP_URL`: exact stable public HTTPS URL ending in `/github/callback`, matching the GitHub App's registered Setup URL.
+- `CLOUDFLARE_TUNNEL_TOKEN`: Cloudflare Tunnel token for the named tunnel.
+- `CLOUZER_PUBLIC_OAUTH_URL`: stable HTTPS origin assigned to that named tunnel (for example `https://oauth.example.com`).
+
+The bot derives `GITHUB_APP_SETUP_URL` at startup as `CLOUZER_PUBLIC_OAUTH_URL + /github/callback` only after the named Tunnel passes its public health check. The GitHub App's Setup URL in GitHub settings must be set to that exact derived URL.
 - `GITHUB_APP_PRIVATE_KEY_BASE64`: base64-encoded contents of the downloaded PEM private key. This avoids newline handling issues. Keep it secret.
 - `GITHUB_APP_INSTALLATIONS_FILE`: `/home/container/github_app_installations.json` so mappings survive process restarts and do not depend on the working directory.
 - `GITHUB_APP_PENDING_FILE` (optional): `/home/container/github_app_pending.json`. If omitted, the pending-state file is created beside the installations file. This persists the one-time Discord-to-GitHub callback state across a bot restart during the installation flow.
@@ -64,6 +67,6 @@ Every mutation requires one-time DM approval bound to the Discord user and exact
 
 ## Operational checks
 
-Before asking users to Connect, confirm all four required GitHub App settings are present, `cryptography` imports in the running Python environment, the callback route is reachable over HTTPS, and the installation mapping path is writable. The OAuth listener is started by the existing bot process; code and environment changes do not take effect in an already-running X Systems process until a controlled restart.
+Before asking users to Connect, confirm all four required GitHub App settings are present, `cryptography` imports in the running Python environment, the callback route is reachable over HTTPS, and the installation mapping path is writable. The OAuth listener and `cloudflared` are started by the existing bot process; code and environment changes do not take effect in an already-running process until a controlled restart. Do not restart production without explicit authorization.
 
 Do not change the existing X Systems startup command as part of this setup.
