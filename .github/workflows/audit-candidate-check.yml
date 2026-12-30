@@ -71,6 +71,8 @@ jobs:
         run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_audit_regressions.py" -v
       - name: Run GitHub continuation retry regressions
         run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_github_continuation_retry.py" -v
+      - name: Run GitHub orchestration resilience regressions
+        run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_github_orchestration_resilience.py" -v
       - name: Run GitHub verified chunk reader regressions
         run: timeout 5m python -m unittest discover -s audit-recovery/review-round-2 -p "test_github_read.py" -v
       - name: Run identity prompt regressions
