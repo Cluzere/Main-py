@@ -75,6 +75,7 @@ from clouzer_clipboard import create_clipboard_payload_async, clipboard_public_u
 from clouzer_plugin_settings import PluginSettingsView
 from clouzer_github_app import execute_github_tool, github_is_connected, github_tools_for_user, request_github_approval
 from clouzer_plugin_permissions import PluginPolicyError, evaluate_plugin_call, is_plugin_enabled
+from clouzer_channel_access import normalize_channel_ids, channel_id_is_allowed
 
 try:
     import py7zr
@@ -349,6 +350,8 @@ CF_EDIT_MODEL = os.getenv("CF_EDIT_MODEL", "@cf/black-forest-labs/flux-2-klein-4
 CF_AUDIO_MODEL = os.getenv("CF_AUDIO_MODEL", "@cf/openai/whisper-large-v3-turbo").strip()
 
 MEMORY_FILE = os.path.join(BASE_DIR, "memory.json")
+# Emit one diagnostic per blocked guild/channel pair, not one warning per message.
+CHANNEL_DENIAL_LOGGED: set[tuple[int, int]] = set()
 MAX_MEMORY_FILE_BYTES = 20 * 1024 * 1024
 MAX_RESPONSES_STREAM_BYTES = 20 * 1024 * 1024
 MAX_RESPONSES_LINE_BYTES = 1024 * 1024
@@ -4002,6 +4005,8 @@ class ClouzerBot(commands.Bot):
             else:
                 continue
             safe_messages.append({"role": role, "content": safe_content})
+        # Normalize legacy string snowflakes so every access path compares the same IDs.
+        merged["allowed_channels"] = normalize_channel_ids(merged.get("allowed_channels", []))
         merged["messages"] = safe_messages[-MAX_RECENT_MESSAGES:]
 
         # Migrate older file-only retry state, then normalize all failed operations.
@@ -4249,13 +4254,27 @@ class ClouzerBot(commands.Bot):
             return False
         state = self.get_guild_state(guild)
         base_id = channel.parent_id if isinstance(channel, discord.Thread) else getattr(channel, "id", None)
-        return base_id in state["allowed_channels"]
+        allowed = channel_id_is_allowed(base_id, state.get("allowed_channels", []))
+        if not allowed:
+            guild_id = int(getattr(guild, "id", 0) or 0)
+            channel_id = int(getattr(channel, "id", 0) or 0)
+            diagnostic_key = (guild_id, channel_id)
+            if diagnostic_key not in CHANNEL_DENIAL_LOGGED:
+                CHANNEL_DENIAL_LOGGED.add(diagnostic_key)
+                if len(CHANNEL_DENIAL_LOGGED) > 1000:
+                    CHANNEL_DENIAL_LOGGED.clear()
+                logging.warning(
+                    "[CHANNEL-ALLOWLIST-DENY] guild_id=%s channel_id=%s parent_id=%s allowed_count=%s memory_file=%s pid=%s",
+                    guild_id, channel_id, base_id,
+                    len(normalize_channel_ids(state.get("allowed_channels", []))), MEMORY_FILE, os.getpid(),
+                )
+        return allowed
 
     def has_any_allowed_channel(self, guild: discord.Guild | None) -> bool:
         if guild is None:
             return True
         state = self.get_guild_state(guild)
-        return any(guild.get_channel(cid) is not None for cid in state["allowed_channels"])
+        return bool(normalize_channel_ids(state.get("allowed_channels", [])))
 
     async def generate_cloudflare_image(
         self,
@@ -9468,16 +9487,27 @@ async def channel_perm_cmd(interaction: discord.Interaction, aksi: app_commands.
     guild_state = bot.get_guild_state(interaction.guild)
 
     if aksi.value == "list":
-        allowed_ids = [cid for cid in guild_state["allowed_channels"] if interaction.guild.get_channel(cid) is not None]
+        allowed_ids = normalize_channel_ids(guild_state.get("allowed_channels", []))
         if not allowed_ids:
-            await interaction.followup.send("📋 Belum ada channel diizinkan.", ephemeral=True)
+            await interaction.followup.send(
+                f"📋 Belum ada channel diizinkan untuk server **{interaction.guild.name}**. (Guild ID: `{interaction.guild.id}`)",
+                ephemeral=True,
+            )
         else:
-            mentions = "\n".join(f"• <#{cid}>" for cid in allowed_ids)
-            await interaction.followup.send(f"📋 **Channel Diizinkan:**\n{mentions}", ephemeral=True)
+            lines = []
+            for cid in allowed_ids:
+                cached_channel = interaction.guild.get_channel(cid)
+                suffix = "" if cached_channel is not None else " — ID tersimpan, channel belum ada di cache bot"
+                lines.append(f"• <#{cid}> (`{cid}`){suffix}")
+            await interaction.followup.send(
+                f"📋 **{len(allowed_ids)} channel diizinkan di {interaction.guild.name}:**\n" + "\n".join(lines),
+                ephemeral=True,
+            )
         return
 
     ch = target or (interaction.channel.parent if isinstance(interaction.channel, discord.Thread) else interaction.channel)
     if aksi.value == "izinkan":
+        guild_state["allowed_channels"] = normalize_channel_ids(guild_state.get("allowed_channels", []))
         if ch.id not in guild_state["allowed_channels"]:
             guild_state["allowed_channels"].append(ch.id)
             try:
@@ -9489,8 +9519,16 @@ async def channel_perm_cmd(interaction: discord.Interaction, aksi: app_commands.
                     ephemeral=True,
                 )
                 return
-        await interaction.followup.send(f"✅ Izin diberikan di {ch.mention}!", ephemeral=True)
+        logging.warning(
+            "[CHANNEL-ALLOWLIST-SAVED] guild_id=%s channel_id=%s allowed_count=%s memory_file=%s pid=%s",
+            interaction.guild.id, ch.id, len(guild_state["allowed_channels"]), MEMORY_FILE, os.getpid(),
+        )
+        await interaction.followup.send(
+            f"✅ Izin tersimpan di {ch.mention} untuk server **{interaction.guild.name}**. (Guild ID: `{interaction.guild.id}` | Channel ID: `{ch.id}`)",
+            ephemeral=True,
+        )
     elif aksi.value == "tolak":
+        guild_state["allowed_channels"] = normalize_channel_ids(guild_state.get("allowed_channels", []))
         if ch.id in guild_state["allowed_channels"]:
             guild_state["allowed_channels"].remove(ch.id)
             try:
@@ -10015,6 +10053,13 @@ async def on_member_remove(member: discord.Member):
 @bot.event
 async def on_ready():
     bot.schedule_command_sync()
+    for connected_guild in bot.guilds:
+        connected_state = bot.get_guild_state(connected_guild)
+        logging.warning(
+            "[GUILD-CHANNEL-STATE] guild_id=%s guild_name=%r allowed_channel_ids=%s memory_file=%s pid=%s",
+            connected_guild.id, connected_guild.name,
+            normalize_channel_ids(connected_state.get("allowed_channels", [])), MEMORY_FILE, os.getpid(),
+        )
     print(f"[ONLINE] Clouzer AI Bot aktif (Cloudflare AI: {'OK (' + str(len(CF_ACCOUNTS)) + ' akun)' if CF_ACCOUNTS else 'MISSING'} | Gen: {CF_IMAGE_MODEL} | Edit: {CF_EDIT_MODEL} | Audio: {CF_AUDIO_MODEL} | Multi-Format Doc/Slide/Sheet/Design/Audio Reader + Native Web Search)!")
     print("[CHECK] Pastikan Message Content Intent juga aktif di Discord Developer Portal.")
 
