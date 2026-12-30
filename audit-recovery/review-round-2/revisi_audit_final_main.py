@@ -9557,14 +9557,28 @@ async def handle_mode_command(interaction: discord.Interaction, mode: str, promp
                 logging.exception("[THREAD-MODE] gagal memperbarui acknowledgement mode=%s", mode)
 
     try:
+        thread = None
+        thread_fallback = False
         if interaction.guild is not None and not isinstance(channel, discord.Thread) and isinstance(channel, discord.TextChannel):
             thread_title = f"Clouzer AI | {interaction.user.display_name}"[:100]
-            thread = await channel.create_thread(
-                name=thread_title,
-                type=discord.ChannelType.public_thread,
-                auto_archive_duration=1440,
-            )
+            try:
+                thread = await channel.create_thread(
+                    name=thread_title,
+                    type=discord.ChannelType.public_thread,
+                    auto_archive_duration=1440,
+                )
+            except discord.Forbidden as exc:
+                # New servers often grant Send Messages but not Create Public Threads.
+                # Thread creation is an optional UX feature; it must never block the AI turn.
+                thread_fallback = True
+                logging.warning(
+                    "[THREAD-MODE] create_thread denied; falling back to parent channel "
+                    "mode=%s guild_id=%s channel_id=%s discord_code=%s",
+                    mode, getattr(interaction.guild, "id", None), getattr(channel, "id", None),
+                    getattr(exc, "code", None),
+                )
 
+        if thread is not None:
             parent_state = bot.get_guild_state(interaction.guild, interaction.user.id, channel.id)
             mode_state = bot.get_guild_state(interaction.guild, None, thread.id)
             added_thread = thread.id not in parent_state["active_threads"]
@@ -9617,7 +9631,13 @@ async def handle_mode_command(interaction: discord.Interaction, mode: str, promp
                 logging.exception("[THREAD-MODE] gagal menyimpan mode=%s channel_id=%s", mode, getattr(channel, "id", None))
                 await edit_ack("❌ Mode tidak diubah karena penyimpanan gagal.")
                 return
-            await edit_ack(f"{mode_badge} Mode **{mode.upper()}** aktif untuk percakapan ini.")
+            if thread_fallback:
+                await edit_ack(
+                    f"{mode_badge} Mode **{mode.upper()}** aktif di {channel.mention}. "
+                    "Thread tidak tersedia karena izin Discord; percakapan dilanjutkan di channel ini."
+                )
+            else:
+                await edit_ack(f"{mode_badge} Mode **{mode.upper()}** aktif untuk percakapan ini.")
             target_channel = channel
             if not clean_prompt:
                 return
