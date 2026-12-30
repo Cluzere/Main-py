@@ -64,6 +64,14 @@ class ResumeWiringTests(unittest.TestCase):
             "Deferred GitHub path state must exist even when a normal chat has no GitHub calls",
         )
 
+    def test_github_read_checkpoint_rejection_is_fail_soft_for_active_read_and_resume(self):
+        self.assertIn("def build_github_read_progress_checkpoint(", self.source)
+        self.assertGreaterEqual(self.source.count("build_github_read_progress_checkpoint("), 3)
+        self.assertIn('reason=%s', self.source)
+        self.assertIn('durable checkpoint disabled; continuing verified in-memory read', self.source)
+        self.assertNotIn("Checkpoint chunk tidak lolos validasi atau batas penyimpanan.", self.source)
+        self.assertNotIn("Checkpoint Resume chunk tidak lolos validasi.", self.source)
+
     def test_resume_retries_only_read_only_github_tools(self):
         self.assertIn('allowed_read_names = {', self.source)
         self.assertIn('"github_read_file", "github_read_file_segment"', self.source)
