@@ -9564,10 +9564,10 @@ async def setup_threads_cmd(interaction: discord.Interaction):
 
         if role not in bot_member.roles:
             await bot_member.add_roles(role, reason="Enable Clouzer thread creation")
-        else:
-            # Ensure role permissions are refreshed before the effective-permission check.
-            await bot_member.edit(reason="Refresh Clouzer thread role assignment")
 
+        # add_roles does not guarantee the cached Member object is refreshed.
+        # Fetch a fresh member so permissions_for() evaluates the newly assigned role.
+        bot_member = await guild.fetch_member(bot_member.id)
         effective = channel.permissions_for(bot_member) if isinstance(channel, discord.abc.GuildChannel) else bot_member.guild_permissions
         missing = []
         if not effective.create_public_threads:
