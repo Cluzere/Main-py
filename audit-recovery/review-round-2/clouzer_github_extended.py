@@ -280,6 +280,24 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
         description = "Jalankan self-test adversarial lokal pada reader GitHub produksi: tamper konten, byte UTF-8, SHA antar-chunk, chunk terlewat, EOF prematur, next_offset hilang, dan offset tidak maju. Tidak mengubah repository."
     elif name == "github_search_branches":
         description = "Cari nama branch di satu repository. Wajib isi repository dan query; hasil mendukung pagination."
+    elif name == "github_get_repository_tree":
+        description = (
+            "Temukan file dan folder dalam repository. WAJIB gunakan saat user meminta mencari file "
+            "tetapi belum memberi path. Isi repository=owner/name dan ref=branch/tag/SHA; gunakan "
+            "recursive=true untuk inventaris file repository. Hasil memuat path setiap file/folder. "
+            "Tool ini read-only dan tersedia untuk GitHub App maupun PAT."
+        )
+    elif name == "github_list_directory":
+        description = (
+            "Daftar isi direktori GitHub (termasuk root dengan path kosong) untuk menemukan path file "
+            "yang belum diketahui. Isi repository=owner/name; path opsional; ref opsional. Gunakan "
+            "sebelum meminta user menebak atau mengirim path. Tool ini read-only."
+        )
+    elif name == "github_search_code":
+        description = (
+            "Cari kode atau nama file pada repository yang diizinkan. Gunakan untuk menemukan file "
+            "berdasarkan nama, fungsi, atau frasa saat path belum diketahui. Read-only."
+        )
     elif name == "github_search_installed_repositories_streaming":
         description = (
             "Cari repository yang dapat diakses melalui instalasi GitHub dengan pagination streaming. "
