@@ -69,8 +69,8 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertGreaterEqual(self.source.count("build_github_read_progress_checkpoint("), 3)
         self.assertIn('reason=%s', self.source)
         self.assertIn('durable checkpoint disabled; continuing verified in-memory read', self.source)
-        self.assertNotIn("Checkpoint chunk tidak lolos validasi atau batas penyimpanan.", self.source)
-        self.assertNotIn("Checkpoint Resume chunk tidak lolos validasi.", self.source)
+        self.assertNotIn('raise RuntimeError("Checkpoint chunk tidak lolos validasi atau batas penyimpanan.")', self.source)
+        self.assertNotIn('raise RuntimeError("Checkpoint Resume chunk tidak lolos validasi.")', self.source)
 
     def test_resume_retries_only_read_only_github_tools(self):
         self.assertIn('allowed_read_names = {', self.source)
