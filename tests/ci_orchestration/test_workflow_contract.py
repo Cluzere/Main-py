@@ -3,7 +3,8 @@ from pathlib import Path
 import unittest
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[3] / '.github/workflows/ci-orchestration-self-test.yml'
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = REPOSITORY_ROOT / '.github/workflows/ci-orchestration-self-test.yml'
 
 
 class WorkflowContractTests(unittest.TestCase):
