@@ -9264,21 +9264,25 @@ async def box_test_cmd(interaction: discord.Interaction, folder_id: str = "44103
 
 
 def _can_manage_channel_settings(interaction: discord.Interaction) -> bool:
-    """Check owner/admin or effective Manage Channels permission in the invoking channel."""
+    """Check owner/admin or guild-level Manage Channels permission across all member roles."""
     guild = interaction.guild
     user = interaction.user
     if guild is None or user is None:
         return False
     if int(getattr(guild, "owner_id", 0) or 0) == int(user.id):
         return True
-    channel = interaction.channel
-    if channel is not None and hasattr(channel, "permissions_for"):
-        effective_perms = channel.permissions_for(user)
-    else:
-        effective_perms = getattr(user, "guild_permissions", None)
+
+    # Member.guild_permissions is Discord's aggregate guild permission set across
+    # every role. Do not use channel.permissions_for(): channel overwrites (including
+    # a deny on an unrelated low-priority role) must not demote a server-level role
+    # that grants Manage Channels for this command's authorization gate.
+    guild_perms = getattr(user, "guild_permissions", None)
     return bool(
-        effective_perms
-        and (effective_perms.administrator or effective_perms.manage_channels)
+        guild_perms
+        and (
+            getattr(guild_perms, "administrator", False)
+            or getattr(guild_perms, "manage_channels", False)
+        )
     )
 
 
