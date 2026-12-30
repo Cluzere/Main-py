@@ -876,8 +876,20 @@ async def github_tools_for_user(discord_user_id: int) -> list[dict[str, Any]]:
     if await github_installation_info(discord_user_id):
         return github_tools()
     if await github_pat_info(discord_user_id):
-        # Fine-grained PATs are repository-scoped, not installation-scoped.
-        return _base_github_tools()
+        # PATs cannot use installation-scoped repository discovery, but they
+        # must retain repository-level navigation. Without these read tools,
+        # the model can read a known path yet cannot discover unknown paths.
+        from clouzer_github_extended import extended_github_tools
+        pat_discovery = {
+            "github_get_repository_tree",
+            "github_list_directory",
+            "github_search_code",
+        }
+        discovery_tools = [
+            tool for tool in extended_github_tools()
+            if tool.get("name") in pat_discovery
+        ]
+        return _base_github_tools() + discovery_tools
     return []
 
 

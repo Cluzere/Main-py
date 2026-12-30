@@ -68,15 +68,18 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await app.github_is_connected(123))
         self.assertTrue(await app.github_is_connected(456))
 
-    async def test_pat_mode_exposes_base_repository_tools_not_app_installation_tools(self):
+    async def test_pat_mode_exposes_repository_navigation_without_installation_scoped_tools(self):
         with patch.object(app, "github_installation_info", new=AsyncMock(return_value=None)), \
              patch.object(app, "github_pat_info", new=AsyncMock(return_value={"account_login": "user"})):
             tools = await app.github_tools_for_user(123)
         names = {item["name"] for item in tools}
         self.assertIn("github_read_file", names)
         self.assertIn("github_update_file", names)
+        self.assertIn("github_get_repository_tree", names)
+        self.assertIn("github_list_directory", names)
+        self.assertIn("github_search_code", names)
         self.assertNotIn("github_search_installed_repositories_streaming", names)
-
+        self.assertNotIn("github_list_repositories_by_installation", names)
     async def test_pat_token_is_used_when_no_github_app_installation_exists(self):
         token = "github_pat_" + "C" * 40
         with patch.object(app, "github_installation_info", new=AsyncMock(return_value=None)), \
