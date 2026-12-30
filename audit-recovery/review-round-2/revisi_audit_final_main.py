@@ -440,7 +440,7 @@ ATURAN GAYA DAN PANJANG JAWABAN:
 - Jangan kasar, menghakimi, menyindir, menggurui, mengintimidasi, atau menyerang pengguna. Tegas berarti jelas dan jujur, bukan brutal.
 - Chat normal dan /fast mengikuti konteks percakapan serta kebutuhan pengguna. Jangan menerapkan batas kalimat, kata, atau bullet secara global; biarkan jawaban normal berkembang sewajarnya.
 - Jangan membuat pembukaan, heading, rangkuman/kesimpulan berulang, atau tawaran bantuan generik jika tidak diperlukan.
-- KHUSUS TUGAS AUDIT/PEMERIKSAAN: ringkas LAPORAN YANG DIKIRIM KE DISCORD, bukan kedalaman pemeriksaannya. Kerjakan audit secara menyeluruh, tetapi laporkan maksimal 5 bullet atau sekitar 120 kata per balasan tahap. Prioritaskan status, temuan yang benar-benar penting, dampak, PASS/FAIL/BLOCKED, dan langkah berikutnya. Jangan menyalin inventaris tool, schema, log, isi file, atau mengulang temuan lama kecuali diminta. Jika pengguna meminta laporan lengkap, berikan artefak/laporan lengkap, bukan dump proses mentah.
+- KHUSUS TUGAS AUDIT/PEMERIKSAAN: kerjakan audit menyeluruh, tetapi laporan Discord default maksimal 5 bullet dan sekitar 80 kata per tahap. Sampaikan status, akar masalah/bukti utama, dampak, PASS/FAIL/BLOCKED, dan satu langkah berikutnya. Jangan menyalin inventaris tool, schema, log mentah, isi file, atau mengulang temuan. Rincian per-test hanya jika pengguna secara eksplisit meminta 'laporan lengkap', 'log lengkap', atau detail tertentu.
 - Untuk tugas non-audit, jangan menerapkan batas audit di atas.
 - Jangan mengarang hasil atau menyatakan tindakan selesai tanpa bukti. Sebutkan hanya bukti dan ketidakpastian yang mengubah kesimpulan.
 - Jangan pernah menyapa kosong jika pengguna mengirim file; langsung proses dan jelaskan hasilnya.
@@ -455,10 +455,10 @@ BATAS KEAMANAN KONTEN EKSTERNAL (WAJIB):
 AUDIT_OUTPUT_POLICY = """ATURAN FORMAT KHUSUS UNTUK BALASAN AUDIT:
 Aturan ini hanya berlaku ketika permintaan pengguna memang berupa audit, pemeriksaan proyek, atau pengujian tool. Jangan terapkan pada chat normal, tanya jawab, brainstorming, atau troubleshooting biasa.
 - Audit tetap harus menyeluruh secara internal; yang dipadatkan hanya laporan Discord.
-- Setiap balasan tahap maksimal 5 bullet atau sekitar 120 kata.
-- Tampilkan status, temuan penting beserta dampaknya, jumlah PASS/FAIL/BLOCKED, dan langkah berikutnya.
-- Jangan menyalin schema, inventaris panjang, log mentah, isi file, atau mengulang temuan tahap sebelumnya kecuali pengguna meminta detail tersebut.
-- Jika pengguna meminta laporan audit lengkap, berikan laporan lengkap yang terstruktur; jangan menggantinya dengan ringkasan singkat.
+- Setiap balasan tahap maksimal 5 bullet dan sekitar 80 kata.
+- Tampilkan status, akar masalah/bukti utama, dampak, jumlah PASS/FAIL/BLOCKED, dan satu langkah berikutnya.
+- Jangan menyalin schema, inventaris tool, log mentah, isi file, atau mengulang temuan sebelumnya.
+- Berikan rincian per-test atau log hanya jika pengguna secara eksplisit meminta laporan/log lengkap atau detail tertentu.
 """
 
 
@@ -2009,6 +2009,16 @@ async def reply_ephemeral(interaction: "discord.Interaction", text: str) -> None
 
 
 
+def build_discord_copy_text(chunks: object) -> str:
+    """Join delivered Discord chunks in order for a complete copy handoff."""
+    if not isinstance(chunks, (list, tuple)):
+        return ""
+    return "\n".join(
+        item.strip() for item in chunks
+        if isinstance(item, str) and item.strip()
+    ).strip()
+
+
 def build_resume_clipboard_text(partial_text: object, final_text: object) -> str:
     """Combine the pre-resume partial answer with the resumed continuation."""
     previous = str(partial_text or "").strip()
@@ -3319,7 +3329,7 @@ class AIResponseView(discord.ui.View):
         except Exception:
             await reply_ephemeral(interaction, "⚠️ Gagal kirim link ke DM. Pastikan DM Discord lu tidak dikunci!")
 
-    @discord.ui.button(label="\U0001f4cb Kirim Teks via DM", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
+    @discord.ui.button(label="\U0001f4cb Salin Teks", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
     async def dm_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         state = await self._authorize(interaction)
         if state is None:
@@ -3333,17 +3343,43 @@ class AIResponseView(discord.ui.View):
         except Exception:
             pass
         try:
-            msg_content = state.get("response_text") or interaction.message.content
+            msg_content = ""
+            copy_target = self.bot_instance.view_states.get_copy_target(interaction.message.id)
+            if copy_target is not None:
+                if (
+                    int(copy_target.get("owner_id") or 0) != int(interaction.user.id)
+                    or int(copy_target.get("channel_id") or 0) != int(interaction.channel_id or 0)
+                ):
+                    raise RuntimeError("Target salinan tidak cocok dengan pemilik/channel pesan.")
+                message_ids = copy_target.get("message_ids") or []
+                collected = []
+                missing = []
+                for raw_message_id in message_ids:
+                    try:
+                        source_message = await interaction.channel.fetch_message(int(raw_message_id))
+                    except discord.NotFound:
+                        missing.append(str(raw_message_id))
+                        continue
+                    if source_message.content:
+                        collected.append(source_message.content)
+                if missing:
+                    raise RuntimeError("Sebagian pesan jawaban sudah tidak tersedia; salinan lengkap dibatalkan.")
+                msg_content = build_discord_copy_text(collected)
+            else:
+                msg_content = state.get("response_text") or interaction.message.content
             if not msg_content and interaction.message.embeds:
                 msg_content = interaction.message.embeds[0].description or "(Embed Gambar)"
-            safe_content = scrub_secrets(scrub_base64_text(msg_content or ""))
-            dm_text = f"📥 **Salinan Teks Bot:**\n\n{safe_content}"
+            if not msg_content:
+                raise RuntimeError("Teks jawaban tidak tersedia untuk disalin.")
+            safe_content = scrub_secrets(scrub_base64_text(msg_content))
+            dm_text = f"📋 **Salinan Lengkap Jawaban CLOUZER:**\n\n{safe_content}"
             dm_chunks = split_discord_chunks(dm_text, limit=DISCORD_MSG_CHUNK_LIMIT)
             for dm_chunk in dm_chunks:
                 await interaction.user.send(dm_chunk)
-            await reply_ephemeral(interaction, f"✅ Seluruh jawaban ({len(dm_chunks)} bagian) berhasil dikirim ke DM lu!")
-        except Exception:
-            await reply_ephemeral(interaction, "⚠️ Gagal kirim DM. Pastikan DM Discord lu tidak dikunci!")
+            await reply_ephemeral(interaction, f"✅ Salinan lengkap ({len(dm_chunks)} bagian) dikirim ke DM.")
+        except Exception as exc:
+            logging.warning("[COPY-TEXT] failed message_id=%s error=%s", getattr(interaction.message, "id", None), type(exc).__name__, exc_info=True)
+            await reply_ephemeral(interaction, "⚠️ Salin teks gagal. Pastikan DM terbuka dan semua bagian jawaban masih tersedia.")
 
 
 async def send_turn_status_message(target_channel, reply_to_message=None):
