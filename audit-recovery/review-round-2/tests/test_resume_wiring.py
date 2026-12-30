@@ -147,7 +147,8 @@ class ResumeWiringTests(unittest.TestCase):
 
     def test_explicit_whole_file_segment_request_is_promoted_to_verified_full_read(self):
         self.assertIn("explicitly_requested_full_file = (", self.source)
-        self.assertIn("and not github_read_is_selective_request(github_user_request_text)", self.source)
+        self.assertIn("and github_read_is_explicit_full_file_request(github_user_request_text)", self.source)
+        self.assertNotIn("and not github_read_is_selective_request(github_user_request_text)", self.source)
         self.assertIn("result = await read_complete_github_file(", self.source)
         promoted = self.source.index("explicitly_requested_full_file = (")
         budget_check = self.source.index(
