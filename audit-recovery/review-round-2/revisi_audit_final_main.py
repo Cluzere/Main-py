@@ -201,6 +201,10 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 MAX_VISION_IMAGES_PER_TURN = _env_int_capped("MAX_VISION_IMAGES_PER_TURN", 10, minimum=1, maximum=10)
 MAX_GITHUB_READ_CONTEXT_CHARS = _env_int_capped("MAX_GITHUB_READ_CONTEXT_CHARS", 700_000, minimum=32_000, maximum=1_500_000)
+# GitHub orchestration gets a larger but still finite budget so legitimate multi-file
+# tasks do not hit the old 16-round/64-call ceiling and force a manual Resume.
+MAX_GITHUB_ORCHESTRATION_ROUNDS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_ROUNDS", 32, minimum=16, maximum=64)
+MAX_GITHUB_ORCHESTRATION_CALLS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_CALLS", 128, minimum=64, maximum=256)
 
 
 def _env_id_set(name: str) -> frozenset[int]:
@@ -2812,7 +2816,8 @@ class AIResponseView(discord.ui.View):
                         os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE"),
                         str(original_messages),
                     )
-                    while pending_github_calls and github_round < 16 and github_total_calls < 64:
+                    while (pending_github_calls and github_round < MAX_GITHUB_ORCHESTRATION_ROUNDS
+                           and github_total_calls < MAX_GITHUB_ORCHESTRATION_CALLS):
                         github_round += 1
                         round_outputs = []
                         for github_call in pending_github_calls:
@@ -8053,8 +8058,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     ),
                                 ),
                                 on_retry=_on_github_continuation_retry,
-                                retry_delay=0.8,
-                                max_attempts=2,
+                                retry_delay=1.2,
+                                max_attempts=3,
                                 fail_first_attempt=inject_test_failure,
                             )
                             logging.warning(
