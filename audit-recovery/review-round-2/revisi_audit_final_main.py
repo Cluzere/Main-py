@@ -9264,26 +9264,37 @@ async def box_test_cmd(interaction: discord.Interaction, folder_id: str = "44103
 
 
 async def _can_manage_channel_settings(interaction: discord.Interaction) -> bool:
-    """Authorize from a complete guild Member; refresh incomplete/stale role data."""
+    """Check guild permissions using Member role IDs, even when Role objects are uncached."""
     guild = getattr(interaction, "guild", None)
     user = getattr(interaction, "user", None)
     if guild is None or user is None:
         return False
 
     user_id = int(getattr(user, "id", 0) or 0)
-    if int(getattr(guild, "owner_id", 0) or 0) == user_id:
+    owner_id = int(getattr(guild, "owner_id", 0) or 0)
+    if owner_id == user_id:
         return True
 
-    def member_grants_access(member):
+    def role_ids_for(member):
+        ids = set()
         if member is None:
-            return False
-        roles = getattr(member, "roles", None) or ()
-        for role in roles:
-            permissions = getattr(role, "permissions", None)
-            if (getattr(permissions, "administrator", False)
-                    or getattr(permissions, "manage_channels", False)):
-                return True
-        permissions = getattr(member, "guild_permissions", None)
+            return ids
+        # Member.roles only returns Role objects present in the guild role cache.
+        # _roles retains the raw role snowflakes received from Discord.
+        for role_id in getattr(member, "_roles", ()) or ():
+            try:
+                ids.add(int(role_id))
+            except (TypeError, ValueError):
+                continue
+        for role in getattr(member, "roles", None) or ():
+            try:
+                ids.add(int(getattr(role, "id")))
+            except (TypeError, ValueError, AttributeError):
+                continue
+        return ids
+
+    def role_grants(role):
+        permissions = getattr(role, "permissions", None)
         return bool(
             permissions
             and (
@@ -9292,54 +9303,102 @@ async def _can_manage_channel_settings(interaction: discord.Interaction) -> bool
             )
         )
 
-    # A Member-shaped interaction.user is not necessarily complete: Discord
-    # payloads can expose it with an empty roles list. Do not let that partial
-    # object shadow the guild cache or the authoritative API result.
+    def member_grants_access(member, roles_by_id):
+        if member is None:
+            return False
+        aggregate = getattr(member, "guild_permissions", None)
+        if aggregate and (
+            getattr(aggregate, "administrator", False)
+            or getattr(aggregate, "manage_channels", False)
+        ):
+            return True
+        for role in getattr(member, "roles", None) or ():
+            if role_grants(role):
+                return True
+        return any(
+            role_grants(roles_by_id[role_id])
+            for role_id in role_ids_for(member)
+            if role_id in roles_by_id
+        )
+
     interaction_member = getattr(interaction, "member", None)
     user_member = user if hasattr(user, "guild_permissions") else None
-    candidates = []
-    for candidate in (interaction_member, user_member):
-        if candidate is not None and hasattr(candidate, "guild_permissions"):
-            roles = getattr(candidate, "roles", None)
-            if roles:
-                candidates.append(candidate)
-                if member_grants_access(candidate):
-                    return True
-
     get_member = getattr(guild, "get_member", None)
     cached_member = get_member(user_id) if callable(get_member) else None
-    if cached_member is not None and hasattr(cached_member, "guild_permissions"):
-        if cached_member not in candidates:
-            candidates.append(cached_member)
-        if member_grants_access(cached_member):
+
+    candidates = []
+    for candidate in (interaction_member, user_member, cached_member):
+        if candidate is not None and hasattr(candidate, "guild_permissions"):
+            if all(candidate is not existing for existing in candidates):
+                candidates.append(candidate)
+
+    roles_by_id = {}
+    for role in (getattr(guild, "_roles", None) or {}).values():
+        try:
+            roles_by_id[int(role.id)] = role
+        except (TypeError, ValueError, AttributeError):
+            continue
+    for candidate in candidates:
+        for role in getattr(candidate, "roles", None) or ():
+            try:
+                roles_by_id[int(role.id)] = role
+            except (TypeError, ValueError, AttributeError):
+                continue
+
+    unresolved_role_ids = set()
+    for candidate in candidates:
+        unresolved_role_ids.update(
+            role_id for role_id in role_ids_for(candidate)
+            if role_id not in roles_by_id
+        )
+
+    role_fetch_error = None
+    if unresolved_role_ids:
+        fetch_roles = getattr(guild, "fetch_roles", None)
+        if callable(fetch_roles):
+            try:
+                for role in await fetch_roles() or ():
+                    try:
+                        roles_by_id[int(role.id)] = role
+                    except (TypeError, ValueError, AttributeError):
+                        continue
+            except Exception as exc:
+                role_fetch_error = exc
+                logging.warning(
+                    "[CHANNEL-AUTH] role catalogue refresh failed guild_id=%s error=%s",
+                    getattr(guild, "id", None), type(exc).__name__,
+                )
+
+    for candidate in candidates:
+        if member_grants_access(candidate, roles_by_id):
             return True
 
-    # Even a cached Member can be stale. When local data denies access (or is
-    # incomplete), refresh once before denying; this is the critical regression
-    # path for a Member-shaped interaction.user whose roles=[].
     fetched_member = None
-    fetch_member = getattr(guild, "fetch_member", None)
     fetch_error = None
+    fetch_member = getattr(guild, "fetch_member", None)
     if callable(fetch_member):
         try:
             fetched_member = await fetch_member(user_id)
         except Exception as exc:
             fetch_error = exc
             logging.warning(
-                "[CHANNEL-AUTH] member refresh failed guild_id=%s user_id=%s error=%s",
+                "[CHANNEL-AUTH] member refresh failed guild_id=%s user_id=%s "
+                "error=%s discord_code=%s status=%s",
                 getattr(guild, "id", None), user_id, type(exc).__name__,
+                getattr(exc, "code", None), getattr(exc, "status", None),
             )
 
     if fetched_member is not None:
-        if member_grants_access(fetched_member):
+        if member_grants_access(fetched_member, roles_by_id):
             return True
-        resolved_member = fetched_member
-        resolution_source = "api"
-    else:
-        resolved_member = candidates[-1] if candidates else None
-        resolution_source = "cache_or_interaction" if resolved_member is not None else "unresolved"
+        candidates.append(fetched_member)
 
-    roles = getattr(resolved_member, "roles", None) or ()
+    for candidate in candidates:
+        if member_grants_access(candidate, roles_by_id):
+            return True
+
+    resolved_member = fetched_member or (candidates[-1] if candidates else None)
+    raw_role_ids = sorted(role_ids_for(user_member))
     role_diagnostics = [
         (
             str(getattr(role, "name", "?")),
@@ -9347,27 +9406,30 @@ async def _can_manage_channel_settings(interaction: discord.Interaction) -> bool
             bool(getattr(getattr(role, "permissions", None), "administrator", False)),
             bool(getattr(getattr(role, "permissions", None), "manage_channels", False)),
         )
-        for role in roles
+        for role in (getattr(resolved_member, "roles", None) or ())
     ]
     permissions = getattr(resolved_member, "guild_permissions", None)
     logging.warning(
-        "[CHANNEL-AUTH] denied guild_id=%s user_id=%s user_type=%s "
-        "interaction_member_type=%s interaction_roles=%s user_roles=%s "
-        "cached_member_type=%s cached_roles=%s fetched_member_type=%s "
-        "fetched_roles=%s resolution=%s roles=%r guild_admin=%s "
-        "guild_manage_channels=%s refresh_error=%s",
-        getattr(guild, "id", None), user_id, type(user).__name__,
-        type(interaction_member).__name__,
+        "[CHANNEL-AUTH] denied guild_id=%s guild_name=%r owner_id=%s user_id=%s "
+        "user_type=%s interaction_member_type=%s interaction_roles=%s "
+        "user_roles=%s user_raw_role_ids=%s cached_member_type=%s "
+        "cached_roles=%s fetched_member_type=%s fetched_roles=%s "
+        "role_catalogue_count=%s unresolved_role_ids=%s roles=%r "
+        "guild_admin=%s guild_manage_channels=%s member_refresh_error=%s "
+        "role_refresh_error=%s",
+        getattr(guild, "id", None), getattr(guild, "name", None), owner_id,
+        user_id, type(user).__name__, type(interaction_member).__name__,
         len(getattr(interaction_member, "roles", ()) or ()),
-        len(getattr(user, "roles", ()) or ()),
+        len(getattr(user, "roles", ()) or ()), raw_role_ids,
         type(cached_member).__name__ if cached_member is not None else None,
         len(getattr(cached_member, "roles", ()) or ()),
         type(fetched_member).__name__ if fetched_member is not None else None,
         len(getattr(fetched_member, "roles", ()) or ()),
-        resolution_source, role_diagnostics,
+        len(roles_by_id), sorted(unresolved_role_ids), role_diagnostics,
         bool(getattr(permissions, "administrator", False)),
         bool(getattr(permissions, "manage_channels", False)),
         type(fetch_error).__name__ if fetch_error is not None else None,
+        type(role_fetch_error).__name__ if role_fetch_error is not None else None,
     )
     return False
 
