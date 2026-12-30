@@ -11,8 +11,11 @@ EXTENDED = ROOT / "clouzer_github_extended.py"
 class GitHubOrchestrationResilienceTests(unittest.TestCase):
     def test_orchestration_budget_is_configurable_and_higher_than_old_ceiling(self):
         source = RUNTIME.read_text(encoding="utf-8")
-        self.assertIn('MAX_GITHUB_ORCHESTRATION_ROUNDS", 32', source)
-        self.assertIn('MAX_GITHUB_ORCHESTRATION_CALLS", 128', source)
+        self.assertIn('MAX_GITHUB_ORCHESTRATION_ROUNDS", 64, minimum=64, maximum=64', source)
+        self.assertIn('MAX_GITHUB_ORCHESTRATION_CALLS", 256, minimum=256, maximum=256', source)
+        # Runtime ENV overrides must not lower the configured orchestration floor.
+        self.assertIn('_env_int_capped("MAX_GITHUB_ORCHESTRATION_ROUNDS", 64, minimum=64, maximum=64)', source)
+        self.assertIn('_env_int_capped("MAX_GITHUB_ORCHESTRATION_CALLS", 256, minimum=256, maximum=256)', source)
         self.assertIn("github_round < MAX_GITHUB_ORCHESTRATION_ROUNDS", source)
         self.assertIn("github_total_calls < MAX_GITHUB_ORCHESTRATION_CALLS", source)
 
