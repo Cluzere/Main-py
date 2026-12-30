@@ -49,8 +49,9 @@ class ChannelPermissionGateTests(unittest.TestCase):
     def run_check(self, interaction):
         return asyncio.run(self.check(interaction))
 
-    def interaction(self, *, roles=(), aggregate=None, owner_id=1, user_id=2,
-                    interaction_member=None, cached_member=None, fetched_member=None):
+    def interaction(self, *, roles=(), aggregate=None, effective_permissions=None,
+                    owner_id=1, user_id=2, interaction_member=None,
+                    cached_member=None, fetched_member=None):
         user = SimpleNamespace(id=user_id)
         guild = SimpleNamespace(
             id=77,
@@ -73,6 +74,7 @@ class ChannelPermissionGateTests(unittest.TestCase):
             guild=guild,
             user=user,
             member=interaction_member if interaction_member is not None else member,
+            permissions=effective_permissions or perms(),
         )
 
     def test_admin_plus_printilan_roles_grant_access(self):
@@ -193,6 +195,35 @@ class ChannelPermissionGateTests(unittest.TestCase):
         interaction.member = None
         interaction.guild.get_member = lambda _user_id: None
         interaction.guild.fetch_member = None
+        self.assertTrue(self.run_check(interaction))
+
+    def test_effective_manage_channels_permission_survives_guild_api_404(self):
+        interaction = self.interaction(
+            roles=[role("Printilan")],
+            effective_permissions=perms(manage_channels=True),
+        )
+        async def unavailable(*_args, **_kwargs):
+            raise RuntimeError("404 Unknown Guild")
+        interaction.guild.fetch_member = unavailable
+        interaction.guild.fetch_roles = unavailable
+        self.assertTrue(self.run_check(interaction))
+
+    def test_effective_administrator_permission_survives_missing_role_catalogue(self):
+        interaction = self.interaction(
+            roles=[role("Printilan")],
+            effective_permissions=perms(administrator=True),
+        )
+        async def unavailable(*_args, **_kwargs):
+            raise RuntimeError("404 Unknown Guild")
+        interaction.guild.fetch_member = unavailable
+        interaction.guild.fetch_roles = unavailable
+        self.assertTrue(self.run_check(interaction))
+
+    def test_missing_effective_permission_does_not_bypass_role_checks(self):
+        interaction = self.interaction(
+            roles=[role("Admin", manage_channels=True), role("Printilan")],
+            effective_permissions=perms(),
+        )
         self.assertTrue(self.run_check(interaction))
 
     def test_member_without_permission_is_denied(self):
