@@ -10,6 +10,8 @@ from clouzer_github_read import (
     GitHubReadContextBudgetExceeded,
     read_complete_github_file,
     github_read_request_metadata,
+    github_read_is_selective_request,
+    github_read_is_explicit_full_file_request,
     github_requested_file_matches,
     select_github_read_recovery_tools,
 )
@@ -354,6 +356,24 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
         intent, files = github_read_request_metadata("Baca A.md dari GitHub, jangan baca B.md")
         self.assertTrue(intent)
         self.assertEqual(files, {"a.md"})
+
+    def test_negated_full_file_and_function_block_request_stays_selective(self):
+        prompt = (
+            "Audit READ-ONLY terhadap revisi_audit_final_main.py. "
+            "Cari blok explicitly_requested_full_file, segment_only, dan github_read_selected_paths; "
+            "baca definisi fungsi/blok terkait dan konteks minimum. "
+            "Jangan melakukan EOF/full-file read."
+        )
+        self.assertTrue(github_read_is_selective_request(prompt))
+        self.assertFalse(github_read_is_explicit_full_file_request(prompt))
+
+    def test_positive_explicit_full_file_request_is_recognized(self):
+        self.assertTrue(github_read_is_explicit_full_file_request("Baca seluruh file README.md"))
+        self.assertTrue(github_read_is_explicit_full_file_request("Read the entire file README.md"))
+
+    def test_negated_full_file_request_is_not_promoted(self):
+        self.assertFalse(github_read_is_explicit_full_file_request("Baca README.md, tapi jangan full-file read"))
+        self.assertFalse(github_read_is_explicit_full_file_request("Do not read the whole file"))
 
     def test_requested_file_matching_uses_path_and_supports_basename_requests(self):
         self.assertTrue(github_requested_file_matches("docs/master.md", "repo/docs/master.md"))
