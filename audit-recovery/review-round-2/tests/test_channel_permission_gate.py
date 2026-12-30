@@ -116,6 +116,46 @@ class ChannelPermissionGateTests(unittest.TestCase):
         interaction.member = None
         self.assertTrue(self.run_check(interaction))
 
+    def test_empty_roles_on_member_user_do_not_shadow_cached_admin(self):
+        admin_member = SimpleNamespace(
+            roles=[role("Admin", manage_channels=True), role("Printilan")],
+            guild_permissions=perms(),
+        )
+        interaction = self.interaction(interaction_member=None, cached_member=admin_member)
+        interaction.member = None
+        interaction.user = SimpleNamespace(
+            id=2, roles=[], guild_permissions=perms(),
+        )
+        self.assertTrue(self.run_check(interaction))
+
+    def test_empty_roles_on_member_user_refreshes_from_api(self):
+        admin_member = SimpleNamespace(
+            roles=[role("Admin", administrator=True), role("Printilan")],
+            guild_permissions=perms(),
+        )
+        interaction = self.interaction(interaction_member=None, fetched_member=admin_member)
+        interaction.member = None
+        interaction.user = SimpleNamespace(
+            id=2, roles=[], guild_permissions=perms(),
+        )
+        self.assertTrue(self.run_check(interaction))
+
+    def test_stale_cached_member_is_refreshed_before_denial(self):
+        stale_member = SimpleNamespace(
+            roles=[role("Printilan")],
+            guild_permissions=perms(),
+        )
+        fresh_member = SimpleNamespace(
+            roles=[role("Admin", manage_channels=True), role("Printilan")],
+            guild_permissions=perms(),
+        )
+        interaction = self.interaction(
+            interaction_member=None, cached_member=stale_member,
+            fetched_member=fresh_member,
+        )
+        interaction.member = None
+        self.assertTrue(self.run_check(interaction))
+
     def test_aggregate_guild_permission_grants_access(self):
         interaction = self.interaction(
             roles=[role("Printilan")],
