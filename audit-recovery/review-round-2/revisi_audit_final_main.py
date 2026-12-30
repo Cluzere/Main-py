@@ -2773,7 +2773,8 @@ class AIResponseView(discord.ui.View):
                                     user_id, "github", [permission], requires_approval=False
                                 )
                                 if decision["requires_approval"] and not await request_github_approval(
-                                    interaction.user, github_call["name"], github_args
+                                    interaction.user, github_call["name"], github_args,
+                                    fallback_channel=interaction.message.channel,
                                 ):
                                     raise PluginPolicyError("Persetujuan GitHub tidak diberikan; operasi dibatalkan.")
 
@@ -7579,7 +7580,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 )
                                 if decision["requires_approval"]:
                                     approved = await request_github_approval(
-                                        user, github_call["name"], github_args
+                                        user, github_call["name"], github_args,
+                                        fallback_channel=status_msg.channel,
                                     )
                                     if not approved:
                                         raise PluginPolicyError(
