@@ -752,7 +752,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('tool_choice="auto"', source)
         self.assertIn("GITHUB-READ-ROUTING", source)
         self.assertIn("if github_read_intent and not turn_plugin_tools:", source)
-        self.assertIn("if not requested_file_paths and not github_read_completed_paths and not github_read_deferred_paths:", source)
+        self.assertIn("if not requested_file_paths and not github_read_completed_paths and not github_read_selected_paths and not github_read_deferred_paths:", source)
         self.assertIn("Rangkuman ditahan agar tidak mengarang isi file.", source)
         self.assertIn("status_reasons = {", source)
 
@@ -775,7 +775,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         source = source_path.read_text(encoding="utf-8")
         self.assertIn('"github_read_file_segment"', source)
         self.assertIn("github_read_context_chars += read_content_chars", source)
-        self.assertIn("jika file melewati batas baca utuh, gunakan github_read_file_segment", source)
+        self.assertIn("Jika pengguna meminta fungsi, method, class, baris, atau bagian tertentu, gunakan github_read_file_segment", source)
 
     def test_responses_impl_accepts_plugin_tools_only_forwarded_by_wrapper(self):
         source_path = Path(__file__).resolve().parents[1] / "revisi_audit_final_main.py"

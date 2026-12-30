@@ -52,6 +52,7 @@ from clouzer_github_read import (
     read_complete_github_file,
     GitHubReadContextBudgetExceeded,
     github_read_request_metadata,
+    github_read_is_selective_request,
     normalize_github_read_resume_state,
     github_requested_file_matches,
     select_github_read_recovery_tools,
@@ -7371,9 +7372,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     "link repo sebagai pengganti pemanggilan tool. Saat diminta menemukan file, "
                                     "Jika path file lengkap sudah diberikan, langsung panggil github_read_file. Jika path belum diketahui, lakukan satu kali discovery dengan github_get_repository_tree atau github_list_directory, " 
                                     "lalu WAJIB membaca isi file dengan github_read_file; tree/list hanya metadata, bukan isi. "
-                                    "Untuk file besar, baca berulang memakai offset=next_offset sampai complete=true; "
-                                    "jika file melewati batas baca utuh, gunakan github_read_file_segment untuk rentang yang relevan dan lanjutkan offset secara eksplisit; "
-                                    "segmen tidak berarti seluruh file sudah terbaca, jadi jangan mengklaim complete untuk seluruh file; "
+                                    "Jika pengguna meminta seluruh file, gunakan github_read_file dan lanjutkan sampai complete=true. Jika pengguna meminta fungsi, method, class, baris, atau bagian tertentu, gunakan github_read_file_segment dan jangan mempromosikannya menjadi full read; "
+                                    "pembacaan segmen hanya memverifikasi rentang yang dikembalikan, bukan seluruh file. Untuk melanjutkan rentang, gunakan next_offset secara eksplisit; "
                                     "jangan berhenti setelah potongan pertama, jangan mengklaim file sudah terbaca penuh sebelum complete=true, "
                                     "dan jangan pernah menyatakan tool pembaca konten tidak tersedia jika github_read_file ada. "
                                     "Jangan menebak isi dari nama, ukuran, SHA, atau metadata. "
@@ -7684,6 +7684,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_read_seen = False
                     github_read_incomplete = False
                     github_read_completed_paths = set()
+                    github_read_selected_paths = set()
                     github_read_failed_paths = set()
                     github_read_not_found_paths = set()
                     github_read_deferred_paths = set()
@@ -7840,9 +7841,13 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     if remaining_read_budget < 1000:
                                         raise GitHubReadContextBudgetExceeded(1000, remaining_read_budget)
                                     segment_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
-                                    explicitly_requested_full_file = github_read_intent and any(
-                                        github_requested_file_matches(requested_path, segment_path)
-                                        for requested_path in requested_file_paths
+                                    explicitly_requested_full_file = (
+                                        github_read_intent
+                                        and not github_read_is_selective_request(github_user_request_text)
+                                        and any(
+                                            github_requested_file_matches(requested_path, segment_path)
+                                            for requested_path in requested_file_paths
+                                        )
                                     )
                                     if explicitly_requested_full_file:
                                         # The promoted reader must persist the same per-chunk Resume state as a direct full-file read.
@@ -7937,6 +7942,25 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             result.get("chunks_read"), result.get("sha"),
                                         )
                                     github_read_seen = True
+                                    if (
+                                        not explicitly_requested_full_file
+                                        and isinstance(result, dict)
+                                        and result.get("segment_only") is True
+                                        and isinstance(result.get("content"), str)
+                                        and result.get("offset") == github_args.get("offset", 0)
+                                        and isinstance(result.get("truncated"), bool)
+                                        and isinstance(result.get("complete"), bool)
+                                        and result.get("truncated") is not result.get("complete")
+                                        and (
+                                            (result.get("truncated") is True and result.get("next_offset") == result.get("offset") + len(result.get("content")))
+                                            or (result.get("complete") is True and result.get("next_offset") is None)
+                                        )
+                                    ):
+                                        github_read_selected_paths.add(segment_path)
+                                        logging.info(
+                                            "[GITHUB-READ-ORCHESTRATION] user_id=%s selective_segment_verified path=%s offset=%s chars=%d",
+                                            user.id, segment_path[:180], result.get("offset"), len(result.get("content") or ""),
+                                        )
                                     github_read_incomplete = False
                                 else:
                                     result = await execute_github_tool(
@@ -8181,7 +8205,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             requested_path for requested_path in requested_file_paths
                             if not any(
                                 github_requested_file_matches(requested_path, actual_path)
-                                for actual_path in github_read_completed_paths | github_read_not_found_paths | github_read_deferred_paths
+                                for actual_path in github_read_completed_paths | github_read_selected_paths | github_read_not_found_paths | github_read_deferred_paths
                             )
                         }
                         not_found_requested = {
@@ -8203,7 +8227,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             reply_text = (
                                 (reply_text + "\n\n") if reply_text else ""
                             ) + "⚠️ Pembacaan belum lengkap. File yang belum terverifikasi selesai: " + ", ".join(sorted(not_completed)) + "."
-                        if not requested_file_paths and not github_read_completed_paths and not github_read_deferred_paths:
+                        if not requested_file_paths and not github_read_completed_paths and not github_read_selected_paths and not github_read_deferred_paths:
                             logging.error(
                                 "[GITHUB-READ-ORCHESTRATION] user_id=%s no_content_file_verified=true rounds=%d calls=%d",
                                 user.id, github_round, github_total_calls,
