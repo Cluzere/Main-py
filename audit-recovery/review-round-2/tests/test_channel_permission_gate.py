@@ -167,6 +167,34 @@ class ChannelPermissionGateTests(unittest.TestCase):
         interaction = self.interaction(owner_id=2, user_id=2)
         self.assertTrue(self.run_check(interaction))
 
+    def test_raw_member_role_ids_resolve_when_role_objects_are_uncached(self):
+        admin_role = role("Admin", manage_channels=True, role_id=1234)
+        user = SimpleNamespace(
+            id=2, roles=[], _roles=[1234], guild_permissions=perms(),
+        )
+        interaction = self.interaction(interaction_member=None)
+        interaction.user = user
+        interaction.member = None
+        interaction.guild.get_member = lambda _user_id: None
+        async def missing_member(_user_id):
+            raise RuntimeError("404 Unknown Member")
+        async def fetch_roles():
+            return [role("everyone", role_id=77), admin_role]
+        interaction.guild.fetch_member = missing_member
+        interaction.guild.fetch_roles = fetch_roles
+        self.assertTrue(self.run_check(interaction))
+
+    def test_empty_roles_still_honors_aggregate_manage_channels(self):
+        user = SimpleNamespace(
+            id=2, roles=[], _roles=[], guild_permissions=perms(manage_channels=True),
+        )
+        interaction = self.interaction(interaction_member=None)
+        interaction.user = user
+        interaction.member = None
+        interaction.guild.get_member = lambda _user_id: None
+        interaction.guild.fetch_member = None
+        self.assertTrue(self.run_check(interaction))
+
     def test_member_without_permission_is_denied(self):
         interaction = self.interaction(roles=[role("Printilan")])
         self.assertFalse(self.run_check(interaction))
