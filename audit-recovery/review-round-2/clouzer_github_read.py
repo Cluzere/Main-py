@@ -429,6 +429,28 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
     return read_intent, requested_files
 
 
+
+def github_read_is_selective_request(request_text: str) -> bool:
+    """True only when the user explicitly asks for a bounded part of a file."""
+    text = request_text if isinstance(request_text, str) else str(request_text or "")
+    explicit_full = re.search(
+        r"\b(?:entire|whole|full|complete)\s+(?:the\s+)?file\b"
+        r"|\b(?:seluruh|segenap)\s+file\b"
+        r"|\bfile\s+(?:secara\s+)?(?:lengkap|penuh)\b",
+        text, re.I,
+    )
+    if explicit_full:
+        return False
+    patterns = (
+        r"\b(?:selective(?:ly)?|specific|particular|relevant|targeted)\b.{0,100}\b(?:section|part|function|method|class|line|range|snippet|block)\b",
+        r"\b(?:function|method|class|fungsi|metode|kelas)\s+[A-Za-z_][A-Za-z0-9_]*",
+        r"\b(?:lines?|baris)\s*#?\s*\d+(?:\s*(?:-|–|to|sampai)\s*#?\s*\d+)?",
+        r"\b(?:section|part|bagian|rentang|range|snippet|potongan|cuplikan)\b",
+        r"\b(?:only|hanya|cuma)\b.{0,80}\b(?:function|method|class|section|part|lines?|baris|bagian)\b",
+    )
+    return any(re.search(pattern, text, re.I) for pattern in patterns)
+
+
 def github_requested_file_matches(requested_path: str, actual_path: str) -> bool:
     """Match a requested basename or repository-relative suffix to an actual file path."""
     import os
