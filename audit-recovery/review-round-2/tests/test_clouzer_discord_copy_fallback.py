@@ -43,8 +43,11 @@ class DiscordCopyFallbackTests(unittest.TestCase):
         self.assertEqual(self.join_chunks(["", None, 12]), "")
 
     def test_copy_button_is_always_registered_without_clipboard_service(self):
-        self.assertIn('label="\\U0001f4cb Salin Teks"', self.view_source)
+        self.assertIn('label="📨 Kirim Teks via DM"', self.view_source)
         self.assertIn('custom_id="ai_dm_text"', self.view_source)
+        self.assertIn('label="📋 Salin Teks"', self.view_source)
+        self.assertIn('style=discord.ButtonStyle.link', self.view_source)
+        self.assertIn('url=clipboard_url', self.view_source)
 
     def test_copy_callback_reconstructs_saved_multi_message_answer(self):
         callback_source = ast.get_source_segment(SOURCE, self.copy_callback) or ""
