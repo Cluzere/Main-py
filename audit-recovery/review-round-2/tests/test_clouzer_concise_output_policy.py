@@ -51,6 +51,8 @@ class AuditOnlyOutputPolicyTests(unittest.TestCase):
 
     def test_short_output_rules_are_scoped_to_audits_only(self):
         self.assertIn("Untuk tugas non-audit, jangan menerapkan batas audit di atas.", SOURCE)
+        self.assertIn("sekitar 80 kata per tahap", SOURCE)
+        self.assertIn("secara eksplisit meminta", SOURCE)
         self.assertIn("Chat normal dan /fast mengikuti konteks percakapan", SOURCE)
         self.assertNotIn("Jawaban default harus pendek:", SOURCE)
         self.assertNotIn("Pertanyaan sederhana: jawab langsung dalam 1–3 kalimat", SOURCE)
