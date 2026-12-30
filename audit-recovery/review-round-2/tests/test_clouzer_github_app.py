@@ -68,18 +68,29 @@ class GitHubAppTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await app.github_is_connected(123))
         self.assertTrue(await app.github_is_connected(456))
 
-    async def test_pat_mode_exposes_repository_navigation_without_installation_scoped_tools(self):
+    async def test_pat_and_github_app_share_the_same_repository_tool_catalog(self):
+        app_tools = app.github_tools()
+        app_names = {item["name"] for item in app_tools}
         with patch.object(app, "github_installation_info", new=AsyncMock(return_value=None)), \
              patch.object(app, "github_pat_info", new=AsyncMock(return_value={"account_login": "user"})):
-            tools = await app.github_tools_for_user(123)
-        names = {item["name"] for item in tools}
-        self.assertIn("github_read_file", names)
-        self.assertIn("github_update_file", names)
-        self.assertIn("github_get_repository_tree", names)
-        self.assertIn("github_list_directory", names)
-        self.assertIn("github_search_code", names)
-        self.assertNotIn("github_search_installed_repositories_streaming", names)
-        self.assertNotIn("github_list_repositories_by_installation", names)
+            pat_tools = await app.github_tools_for_user(123)
+        pat_names = {item["name"] for item in pat_tools}
+        app_only = app._GITHUB_APP_ONLY_TOOLS
+
+        self.assertTrue({
+            "github_read_file", "github_update_file", "github_get_repository_tree",
+            "github_list_directory", "github_search_code", "github_dispatch_workflow",
+            "github_list_workflow_runs", "github_create_pull_request",
+            "github_merge_pull_request", "github_fetch", "github_download_user_content",
+        }.issubset(pat_names))
+        self.assertEqual(pat_names, app_names - app_only)
+        self.assertTrue(app_only.issubset(app_names))
+        self.assertTrue(app_only.isdisjoint(pat_names))
+
+        app_by_name = {item["name"]: item for item in app_tools}
+        pat_by_name = {item["name"]: item for item in pat_tools}
+        for name in pat_names:
+            self.assertEqual(pat_by_name[name], app_by_name[name], f"Schema differs for {name}")
     async def test_pat_token_is_used_when_no_github_app_installation_exists(self):
         token = "github_pat_" + "C" * 40
         with patch.object(app, "github_installation_info", new=AsyncMock(return_value=None)), \
