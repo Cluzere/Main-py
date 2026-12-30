@@ -9,11 +9,12 @@ import re
 
 CHUNK_CHARS = 300_000
 MIN_CHUNK_CHARS = 1_000
-MAX_CHUNKS_PER_ATTEMPT = 128
-# A complete read is bounded by MAX_READ_CHARS and a cumulative chunk ceiling.
+# One tool invocation may read the entire accepted file. The cumulative ceiling
+# is also the single-attempt ceiling, so users do not need repeated manual Resume
+# clicks for files that remain within the 1.5M-character safety budget.
 # 1,500,000 chars / the enforced 1,000-char minimum chunk = 1,500 chunks.
 MAX_TOTAL_CHUNKS = 1500
-# Backward-compatible alias for tests/integrations that inspect the per-attempt cap.
+MAX_CHUNKS_PER_ATTEMPT = MAX_TOTAL_CHUNKS
 MAX_CHUNKS = MAX_CHUNKS_PER_ATTEMPT
 # Full UTF-8 text is read in verified chunks. The orchestration layer separately
 # enforces a lower, model-context-aware budget before forwarding it to Responses.
@@ -385,8 +386,8 @@ async def read_complete_github_file(
             "file tidak dinyatakan lengkap dan checkpoint tidak boleh di-reset."
         )
     raise RuntimeError(
-        f"Pembacaan GitHub mencapai batas {MAX_CHUNKS_PER_ATTEMPT} potongan per sesi; "
-        "checkpoint tersimpan dan dapat dilanjutkan dengan Resume."
+        f"Pembacaan GitHub mencapai batas kumulatif aman {MAX_TOTAL_CHUNKS} potongan; "
+        "file tidak dinyatakan lengkap dan checkpoint tetap dipertahankan."
     )
 
 
