@@ -9503,6 +9503,120 @@ async def channel_perm_cmd(interaction: discord.Interaction, aksi: app_commands.
         await interaction.followup.send(f"🚫 Izin dicabut di {ch.mention}!", ephemeral=True)
 
 
+@bot.tree.command(name="setup-threads", description="Buat dan pasang role khusus Clouzer untuk membuat thread")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def setup_threads_cmd(interaction: discord.Interaction):
+    """Create/reconcile Clouzer's dedicated thread role and assign it to the bot."""
+    guild = interaction.guild
+    channel = interaction.channel
+    if guild is None:
+        await interaction.response.send_message("Perintah ini hanya bisa dipakai di server.", ephemeral=True)
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    bot_member = guild.me or guild.get_member(bot.user.id if bot.user else 0)
+    if bot_member is None:
+        await interaction.followup.send("❌ Data member bot belum tersedia. Coba lagi sebentar.", ephemeral=True)
+        return
+
+    if not bot_member.guild_permissions.manage_roles:
+        await interaction.followup.send(
+            "❌ Clouzer belum punya **Manage Roles**. Admin perlu mengaktifkan izin itu untuk role bot "
+            "dan memastikan role tertinggi Clouzer berada di atas role yang akan dibuat. "
+            "Setelah itu jalankan `/setup-threads` lagi.", ephemeral=True
+        )
+        return
+
+    role_name = "Clouzer Thread Manager"
+    role = discord.utils.get(guild.roles, name=role_name)
+    required_permissions = discord.Permissions(
+        create_public_threads=True,
+        send_messages_in_threads=True,
+    )
+    try:
+        if role is None:
+            role = await guild.create_role(
+                name=role_name,
+                permissions=required_permissions,
+                reason="Clouzer automatic thread permission setup",
+                mentionable=False,
+                hoist=False,
+            )
+            created = True
+        else:
+            created = False
+            if role.permissions.value != required_permissions.value:
+                await role.edit(
+                    permissions=required_permissions,
+                    reason="Reconcile Clouzer thread permissions",
+                )
+
+        # Newly-created roles are placed below the bot's top role. Discord still
+        # enforces hierarchy; report the exact admin action if assignment is denied.
+        if role >= bot_member.top_role:
+            await interaction.followup.send(
+                f"⚠️ Role {role.mention} sudah ada, tetapi posisinya tidak berada di bawah role tertinggi Clouzer. "
+                "Admin harus memindahkan **Clouzer Thread Manager** ke bawah role tertinggi bot di "
+                "Server Settings → Roles, lalu jalankan perintah ini lagi.",
+                ephemeral=True,
+            )
+            return
+
+        if role not in bot_member.roles:
+            await bot_member.add_roles(role, reason="Enable Clouzer thread creation")
+
+        # add_roles does not guarantee the cached Member object is refreshed.
+        # Fetch a fresh member so permissions_for() evaluates the newly assigned role.
+        bot_member = await guild.fetch_member(bot_member.id)
+        effective = channel.permissions_for(bot_member) if isinstance(channel, discord.abc.GuildChannel) else bot_member.guild_permissions
+        missing = []
+        if not effective.create_public_threads:
+            missing.append("Create Public Threads")
+        if not effective.send_messages_in_threads:
+            missing.append("Send Messages in Threads")
+
+        status = (
+            f"✅ Role **{role_name}** {'dibuat' if created else 'diperiksa/diperbarui'} dan sudah dipasang ke Clouzer. "
+        )
+        if missing:
+            status += (
+                f"Namun channel {getattr(channel, 'mention', '#channel-ini')} masih menolak: "
+                + ", ".join(f"**{name}**" for name in missing)
+                + ".\n\n**Tutor admin:** buka **Edit Channel → Permissions → Clouzer Thread Manager**, "
+                  "lalu pilih **Allow** untuk izin yang disebut di atas. Pastikan tidak ada overwrite "
+                  "khusus untuk member/role lain yang secara eksplisit menolak izin tersebut. "
+                  "Jalankan `/setup-threads` lagi untuk verifikasi."
+            )
+        else:
+            status += (
+                f"Izin thread sudah aktif di {getattr(channel, 'mention', 'server ini')}. "
+                "Clouzer sekarang bisa membuat public thread dan mengirim pesan di dalamnya."
+            )
+        await interaction.followup.send(status, ephemeral=True)
+        logging.warning(
+            "[THREAD-ROLE-SETUP] guild_id=%s role_id=%s created=%s channel_id=%s missing=%s",
+            guild.id, role.id, created, getattr(channel, "id", None), missing,
+        )
+    except discord.Forbidden as exc:
+        logging.warning(
+            "[THREAD-ROLE-SETUP] forbidden guild_id=%s channel_id=%s discord_code=%s",
+            guild.id, getattr(channel, "id", None), getattr(exc, "code", None),
+        )
+        await interaction.followup.send(
+            "❌ Discord menolak pembuatan/pemasangan role. Admin perlu memastikan **Manage Roles** aktif "
+            "untuk Clouzer dan role tertinggi bot berada di atas role **Clouzer Thread Manager**. "
+            "Setelah diperbaiki, jalankan `/setup-threads` lagi.",
+            ephemeral=True,
+        )
+    except discord.HTTPException:
+        logging.exception("[THREAD-ROLE-SETUP] Discord API failure guild_id=%s", guild.id)
+        await interaction.followup.send(
+            "❌ Discord API gagal menyelesaikan setup. Tidak ada perubahan hosting/deployment; "
+            "cek log `[THREAD-ROLE-SETUP]` lalu coba lagi.",
+            ephemeral=True,
+        )
+
+
 async def handle_mode_command(interaction: discord.Interaction, mode: str, prompt: str | None):
     mode_badge = "🧠 **[Full Thinking]**" if mode == "full" else "⚡ **[Fast Mode]**"
     channel = interaction.channel
