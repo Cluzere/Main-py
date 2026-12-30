@@ -10812,6 +10812,7 @@ async def main():
         named_url = (os.getenv("CLOUZER_PUBLIC_OAUTH_URL") or "").strip()
         ngrok_token = (os.getenv("NGROK_AUTHTOKEN") or "").strip()
         ngrok_domain = (os.getenv("NGROK_DOMAIN") or "").strip()
+        logging.warning("[OAUTH TUNNEL CONFIG] ngrok_authtoken_present=%s ngrok_domain_present=%s server_port_present=%s box_oauth_port_present=%s", bool(ngrok_token), bool(ngrok_domain), bool((os.getenv("SERVER_PORT") or "").strip()), bool((os.getenv("BOX_OAUTH_PORT") or "").strip()))
         github_app_enabled = bool((os.getenv("GITHUB_APP_ID") or "").strip() and (os.getenv("GITHUB_APP_SLUG") or "").strip() and ((os.getenv("GITHUB_APP_PRIVATE_KEY") or "").strip() or (os.getenv("GITHUB_APP_PRIVATE_KEY_BASE64") or "").strip()))
         os.environ.pop("GITHUB_APP_SETUP_URL", None)
         try:
@@ -10820,7 +10821,7 @@ async def main():
             logging.exception("OAuth listener could not start; Discord bot will continue.")
         if tunnel_enabled and oauth_runner is not None:
             try:
-                oauth_port = int((os.getenv("BOX_OAUTH_PORT") or os.getenv("PORT") or "15497").strip())
+                oauth_port = int((os.getenv("BOX_OAUTH_PORT") or os.getenv("SERVER_PORT") or os.getenv("PORT") or "").strip())
                 local_oauth_url = f"http://127.0.0.1:{oauth_port}"
                 stable_callback_provider = ""
                 if ngrok_token or ngrok_domain:
