@@ -1,10 +1,9 @@
 # CLOUZER AI — MASTER MEMORY (STRUKTUR INDUK)
 
-**Terakhir dirapikan:** 29 Desember 2026  
+**Terakhir dirapikan:** 30 Desember 2026  
 **Repository:** `Cluzere/Main-py`  
 **Branch kerja kandidat:** `audit-recovery-gpt-2026-11-23`  
-**HEAD branch:** selalu fetch langsung dari GitHub saat sesi dilanjutkan; jangan mengandalkan SHA dokumentasi statis.  
-**HEAD branch terakhir diverifikasi:** merge commit `95d209efeb3d2dc8a57186aa8ea9baf3e4468afb` (PR #110, 29 Desember 2026). **PR #110 source head:** `67c6ff424a4f65a7b3c75c65f112285d43dc61c2`. Fetch ulang HEAD saat sesi berikutnya; jangan mengandalkan SHA statis.  
+**HEAD branch terakhir diverifikasi:** `a565a0c8e4ad691e6217f571a16fbee3aa1f9f25` (docs-only commit `docs(memory): record post-merge CI verification`, setelah PR #150 merge). **PR #150 source head yang diuji:** `9a9ec91cd344d48380c7f2f5454ba214dfe870f6`; **merge commit PR #150:** `6f0ebbe57f5b1132562afdc32f09c340f8c9ab21`. Fetch ulang HEAD sebelum tindakan berikutnya.  
 **File induk:** `MASTER_MEMORY_CLOUZER.md`
 
 > **Cara membaca dokumen ini:** Bagian A adalah aturan operasional yang berlaku dan menjadi sumber otoritatif. Bagian B adalah kondisi proyek. Bagian C, D, E, dan F memisahkan pengembangan kandidat, pengujian, hasil yang terbukti, dan planning. Bagian G adalah arsip kronologis asli yang dipertahankan untuk menjaga bukti, detail, SHA, log, dan keputusan lama. Jika ada kalimat aturan lama di arsip yang tampak bertentangan dengan Bagian A, ikuti Bagian A; arsip adalah rekaman historis, bukan sumber aturan yang lebih baru.
@@ -20,21 +19,14 @@
 5. Sebelum menulis, fetch versi terbaru dan gunakan blob SHA terbaru. Setelah menulis, fetch ulang dan verifikasi isi, blob SHA, serta commit SHA. **Jangan pernah mengatakan Master Memory sudah diperbarui/tersimpan jika commit dan hasil fetch ulang belum terverifikasi.** Jika akses atau update gagal, nyatakan dengan jelas bahwa perubahan belum tersimpan.
 6. Aturan ini adalah gerbang pertama untuk semua pekerjaan CLOUZER dan mengungguli urutan kerja biasa. Tetap patuhi otorisasi produksi, keamanan, dan larangan lain dalam Bagian A; aturan ini tidak memberikan izin untuk mengubah production, deploy, restart, atau merge.
 
-7. **Saat pengguna mengatakan “new sesi”, “sesi baru”, “sesi ini mau habis”, “konteks penuh”, atau ungkapan setara yang menunjukkan percakapan akan ditinggalkan/dilanjutkan di sesi lain, otomatis siapkan HANDOFF untuk sesi berikutnya tanpa menunggu diminta lagi.** Handoff harus dibuat sebelum sesi berakhir, berisi status terakhir, pekerjaan yang sudah/belum dilakukan, keputusan, batas otorisasi, bukti/SHA/link penting, hal yang NOT VERIFIED/BLOCKED, dan langkah berikutnya yang konkret.
-8. Handoff adalah dokumen operasional untuk sesi berikutnya, bukan pengganti Master Memory. Pastikan Master Memory lebih dahulu diperbarui dan diverifikasi sesuai aturan di atas, lalu susun handoff yang konsisten dengan Master Memory terbaru. Jangan menyalin asumsi yang belum terbukti sebagai fakta.
-9. Jika konteks memungkinkan, tampilkan handoff lengkap dalam bentuk yang mudah disalin di chat. Jika pengguna secara eksplisit meminta file atau penyimpanan handoff, buat/simpan artefak pada lokasi yang disepakati dan verifikasi hasilnya. Jangan mengklaim file tersimpan jika belum dibuat dan diverifikasi.
-10. Jangan menunggu sampai konteks benar-benar habis. Begitu ada sinyal sesi akan ditutup atau dipindah, lakukan pembaruan Master Memory dan siapkan handoff pada kesempatan itu.
-11. **SIKLUS HANDOFF WAJIB — HANDOFF HARUS DISIMPAN LANGSUNG DI MASTER MEMORY, BUKAN HANYA DI CHAT.** Ketika pengguna meminta “buat sesi baru”, “new sesi”, “sesi baru”, atau memberi sinyal sesi akan berakhir:
-    - Perbarui seluruh bagian permanen yang relevan terlebih dahulu (A–G), lalu buat satu blok khusus berjudul `HANDOFF AKTIF — UNTUK SESI BERIKUTNYA` langsung di dalam `MASTER_MEMORY_CLOUZER.md`. Blok ini harus memuat status terakhir, pekerjaan selesai/tertunda, keputusan, batas izin, bukti/SHA/link, status NOT VERIFIED/BLOCKED, dan langkah pertama sesi berikutnya.
-    - Commit perubahan ke branch kerja, kemudian fetch ulang dan verifikasi commit SHA, blob SHA, serta keberadaan blok handoff. Jangan menyatakan handoff tersimpan jika verifikasi gagal.
-    - Berikan tautan Master Memory dan handoff yang mudah disalin kepada pengguna. Jangan hanya menaruh handoff di chat atau WritingBlock sementara.
-12. **SIKLUS PENERIMAAN DAN PENGHAPUSAN HANDOFF — WAJIB.** Pada sesi berikutnya, GPT penerima wajib fetch Master Memory terbaru, membaca seluruh Bagian A–F dan blok `HANDOFF AKTIF — UNTUK SESI BERIKUTNYA`, serta mencocokkannya dengan konteks pengguna. Setelah GPT penerima secara nyata selesai membaca dan memahami handoff, ia harus:
-    - Memindahkan fakta/keputusan/hasil yang masih relevan dari handoff ke bagian permanen yang tepat (A–G), sehingga tidak ada informasi penting yang hilang.
-    - Menghapus hanya blok sementara `HANDOFF AKTIF — UNTUK SESI BERIKUTNYA` dari Master Memory; jangan menghapus Master Memory, aturan, bukti historis, atau catatan permanen.
-    - Menambahkan catatan ringkas ke arsip G bahwa handoff tersebut telah diterima, direkonsiliasi, dan blok sementaranya dibersihkan, dengan tanggal serta commit yang relevan.
-    - Commit, fetch ulang, dan verifikasi penghapusan blok sementara serta kelestarian catatan permanen. Jika belum bisa menulis ke GitHub, jangan pura-pura sudah menghapus; laporkan bahwa handoff telah dibaca tetapi pembersihan masih tertunda.
-13. Handoff hanya boleh dihapus setelah sesi penerima benar-benar mengonfirmasi telah menerima dan membaca isinya. Jangan menghapusnya saat masih menyiapkan sesi berikutnya atau sebelum penerima membacanya. Jika pengguna berpindah sesi tanpa ada akses GitHub, pertahankan blok handoff sampai dapat diproses.
-14. **PENEKANAN:** Siklusnya selalu `PERBARUI MASTER MEMORY → TULIS HANDOFF AKTIF DI DALAM MASTER MEMORY → VERIFIKASI → SESI BERIKUTNYA BACA HANDOFF → PINDAHKAN INFORMASI PENTING KE BAGIAN PERMANEN → HAPUS BLOK HANDOFF AKTIF → VERIFIKASI`. Handoff bersifat sementara; Master Memory dan arsip G tetap menjadi rekaman permanen.
+7. **Saat pengguna memberi sinyal sesi akan ditutup/dilanjutkan di sesi baru** (mis. “new sesi”, “sesi baru”, “konteks penuh”), lakukan pembaruan kontinuitas langsung di Master Memory pada pekerjaan yang sama. Jangan menunggu sampai konteks habis.
+8. Informasi kesinambungan wajib dipilah ke bagian permanen yang tepat: aturan ke A; kondisi/sumber kebenaran ke B; perubahan implementasi ke C; tes/CI ke D; hasil terbukti ke E; pekerjaan tertunda/next action ke F; detail kronologis dan bukti ke G.
+9. **Secara default, “handoff” berarti memperbarui Master Memory ini, bukan membuat dokumen handoff terpisah, blok sementara `HANDOFF AKTIF`, atau ringkasan handoff terpisah di chat.** Jangan membuat atau menghapus blok handoff sementara. Master Memory adalah sumber kontinuitas kanonis.
+10. Jika pengguna secara eksplisit meminta artefak handoff terpisah, buat hanya sesuai permintaan itu; pembaruan Master Memory tetap harus dilakukan lebih dahulu dan tidak boleh digantikan oleh artefak terpisah.
+11. Sesi berikutnya wajib fetch Master Memory terbaru dan membaca Bagian A–F sebelum bertanya ulang atau melanjutkan pekerjaan. Buka Bagian G untuk bukti historis yang relevan. Rekonsiliasikan konteks percakapan dengan catatan permanen dan perbarui bagian yang tepat; jangan menghapus bukti atau riwayat yang masih relevan.
+12. Master Memory harus memuat status terakhir, pekerjaan selesai/tertunda, keputusan, batas otorisasi, bukti/SHA/link, status NOT VERIFIED/BLOCKED, hasil tes/CI, serta next action konkret sehingga sesi baru dapat melanjutkan tanpa pengguna mengulang konteks.
+13. Jangan mengklaim pembaruan tersimpan sebelum commit dan fetch-back memverifikasi isi, blob SHA, dan commit SHA. Jika akses GitHub gagal, nyatakan secara jelas bahwa perubahan belum tersimpan.
+14. Siklus default adalah `PERBARUI BAGIAN PERMANEN MASTER MEMORY → COMMIT → FETCH-BACK DAN VERIFIKASI`. Tidak ada tahap pembuatan/penghapusan handoff sementara kecuali pengguna secara eksplisit memintanya.
 
 ## A1. Prioritas dan otorisasi
 
@@ -6812,3 +6804,15 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 ### Batas bukti dan planning
 - Tidak ada live runtime retest, deployment, restart, atau perubahan production `main.py` dalam pekerjaan ini.
 - Audit HTTP 404, konfirmasi schema aktif runtime vs connector eksternal, dan controlled live end-to-end test setelah izin pengguna tetap menjadi pekerjaan berikutnya (lihat F9).
+
+
+## 52.99 Klarifikasi tujuan kontinuitas sesi dan pembacaan Master Memory — 30 Desember 2026
+
+- Pengguna menegaskan bahwa informasi yang sebelumnya disebut “handoff” bukan dimaksudkan sebagai dokumen atau blok handoff terpisah; informasi tersebut harus menjadi bagian dari `MASTER_MEMORY_CLOUZER.md` sebagai Master Memory kanonis.
+- Aturan A0 butir 7–14 diselaraskan: secara default, pembaruan kontinuitas sesi masuk ke bagian permanen A–G yang sesuai; tidak membuat blok sementara `HANDOFF AKTIF` atau dokumen handoff terpisah kecuali pengguna secara eksplisit meminta artefak terpisah.
+- Pada sesi ini Master Memory dibaca dari branch `audit-recovery-gpt-2026-11-23`, termasuk aturan A, kondisi B, implementasi C, bukti CI D, hasil E, dan planning F. Sumber kanonis sudah mencatat PR #148 dan PR #150 merged serta PR #149 closed tanpa merge.
+- Verifikasi ulang GitHub: PR #150 `state=closed`, `merged=true`, `merged_at=2026-12-30T13:07:16Z`; source head diuji `9a9ec91cd344d48380c7f2f5454ba214dfe870f6`; merge commit `6f0ebbe57f5b1132562afdc32f09c340f8c9ab21`.
+- Exact-head PR #150 CI: 7/7 workflows completed/success, 8/8 jobs completed/success, semua step yang dilaporkan sukses. Run IDs: `52754611624`, `52754611588`, `52754611581`, `52754611806`, `52754611584`, `52754611541`, `52754611656`.
+- Post-merge push CI pada merge commit: 5/5 workflows completed/success, 5/5 jobs completed/success. Run IDs: `52756320360`, `52756320405`, `52756320212`, `52756320151`, `52756320331`.
+- Tidak ada perubahan production `main.py`, branch `main`, deployment, atau restart runtime. Automated CI membuktikan regresi retry/budget/merge-contract pada source, bukan jaminan bahwa semua task live tidak akan pernah membutuhkan Resume. Runtime retest tetap mengikuti izin dan planning F9.
+- Branch audit HEAD sebelum catatan ini: `a565a0c8e4ad691e6217f571a16fbee3aa1f9f25`; Master Memory blob sebelum update: `2cd17bc17e41076f720da610852b5a1cdec885bf`.
