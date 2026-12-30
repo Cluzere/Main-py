@@ -833,10 +833,10 @@ def _base_github_tools() -> list[dict[str, Any]]:
         return {"type": "string", "minLength": 1, "maxLength": maximum, "description": description}
     return [
         {"type": "function", "name": "github_get_user_login",
-         "description": "Return the GitHub account login bound to this Discord user's GitHub App installation.",
+         "description": "Return the GitHub account login bound to this Discord user's active GitHub connection (GitHub App or PAT).",
          "parameters": {"type": "object", "properties": {}, "required": []}},
         {"type": "function", "name": "github_list_repositories",
-         "description": "List repository yang dipilih untuk instalasi GitHub App Clouzer.",
+         "description": "List repositories available to the connected GitHub account (GitHub App installation or PAT).",
          "parameters": {"type": "object", "properties": {
              "page": {"type": "integer", "minimum": 1},
              "page_size": {"type": "integer", "minimum": 1, "maximum": 100},
@@ -871,25 +871,24 @@ def github_tools() -> list[dict[str, Any]]:
     from clouzer_github_extended import extended_github_tools
     return _base_github_tools() + extended_github_tools()
 
+# These operations query the GitHub App installation itself rather than a
+# repository/account endpoint. They cannot be executed with a user PAT.
+_GITHUB_APP_ONLY_TOOLS = {
+    "github_list_repositories_by_installation",
+    "github_search_installed_repositories_v2",
+    "github_search_installed_repositories_streaming",
+}
+
+
 async def github_tools_for_user(discord_user_id: int) -> list[dict[str, Any]]:
-    """Expose App-only installation discovery only to GitHub App connections."""
+    """Return one shared GitHub tool catalog, excluding only App-installation operations for PAT."""
     if await github_installation_info(discord_user_id):
         return github_tools()
     if await github_pat_info(discord_user_id):
-        # PATs cannot use installation-scoped repository discovery, but they
-        # must retain repository-level navigation. Without these read tools,
-        # the model can read a known path yet cannot discover unknown paths.
-        from clouzer_github_extended import extended_github_tools
-        pat_discovery = {
-            "github_get_repository_tree",
-            "github_list_directory",
-            "github_search_code",
-        }
-        discovery_tools = [
-            tool for tool in extended_github_tools()
-            if tool.get("name") in pat_discovery
+        return [
+            tool for tool in github_tools()
+            if tool.get("name") not in _GITHUB_APP_ONLY_TOOLS
         ]
-        return _base_github_tools() + discovery_tools
     return []
 
 
