@@ -144,9 +144,12 @@ class PluginSettingsView(discord.ui.View):
             self.connect_button,
             self.disconnect_button,
             self.refresh_button,
-            self.pat_connect_button,
         ):
             self.add_item(item)
+        # Fine-grained PAT is a GitHub-only authentication method. Do not
+        # render its control for Drive, Gmail, Calendar, or Box.
+        if self.selected == "github":
+            self.add_item(self.pat_connect_button)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if int(interaction.user.id) != self.owner_id:
@@ -284,7 +287,12 @@ class PluginSettingsView(discord.ui.View):
         self.connect_button.disabled = self.selected not in {"github", "box"} or (
             connected and not verification_failed
         )
-        self.pat_connect_button.disabled = self.selected != "github" or connected
+        if self.selected == "github":
+            if self.pat_connect_button not in self.children:
+                self.add_item(self.pat_connect_button)
+            self.pat_connect_button.disabled = connected
+        elif self.pat_connect_button in self.children:
+            self.remove_item(self.pat_connect_button)
         self.disconnect_button.disabled = self.selected not in {"github", "box"} or not connected
         self.enable_button.disabled = False
         self.refresh_button.disabled = False
