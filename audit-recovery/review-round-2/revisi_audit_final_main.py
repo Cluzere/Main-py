@@ -3329,7 +3329,7 @@ class AIResponseView(discord.ui.View):
         except Exception:
             await reply_ephemeral(interaction, "⚠️ Gagal kirim link ke DM. Pastikan DM Discord lu tidak dikunci!")
 
-    @discord.ui.button(label="\U0001f4cb Salin Teks", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
+    @discord.ui.button(label="📨 Kirim Teks via DM", style=discord.ButtonStyle.primary, custom_id="ai_dm_text")
     async def dm_text_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         state = await self._authorize(interaction)
         if state is None:
