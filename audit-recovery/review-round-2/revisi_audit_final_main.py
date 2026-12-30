@@ -204,8 +204,8 @@ MAX_VISION_IMAGES_PER_TURN = _env_int_capped("MAX_VISION_IMAGES_PER_TURN", 10, m
 MAX_GITHUB_READ_CONTEXT_CHARS = _env_int_capped("MAX_GITHUB_READ_CONTEXT_CHARS", 700_000, minimum=32_000, maximum=1_500_000)
 # GitHub orchestration gets a larger but still finite budget so legitimate multi-file
 # tasks do not hit the old 16-round/64-call ceiling and force a manual Resume.
-MAX_GITHUB_ORCHESTRATION_ROUNDS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_ROUNDS", 32, minimum=16, maximum=64)
-MAX_GITHUB_ORCHESTRATION_CALLS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_CALLS", 128, minimum=64, maximum=256)
+MAX_GITHUB_ORCHESTRATION_ROUNDS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_ROUNDS", 64, minimum=16, maximum=64)
+MAX_GITHUB_ORCHESTRATION_CALLS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_CALLS", 256, minimum=64, maximum=256)
 
 
 def _env_id_set(name: str) -> frozenset[int]:
@@ -7693,7 +7693,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     # Keep the model/tool exchange alive until the model has no more GitHub
                     # calls. Force github_read_file after discovery when the user asked for
                     # content, and force further chunks until complete=true.
-                    while pending_github_calls and github_round < 16 and github_total_calls < 64:
+                    while (pending_github_calls and github_round < MAX_GITHUB_ORCHESTRATION_ROUNDS
+                           and github_total_calls < MAX_GITHUB_ORCHESTRATION_CALLS):
                         github_round += 1
                         round_outputs = []
                         for github_index, github_call in enumerate(pending_github_calls, 1):
