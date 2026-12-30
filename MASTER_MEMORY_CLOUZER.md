@@ -6746,38 +6746,49 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 4. Use those measurements to prioritize the next code optimization. Do not claim PR #112 produced a measured runtime speedup yet.
 
 
-## GitHub orchestration handoff — 2026-12-30
+## 52.98 GitHub orchestration reliability, merge contract, and capability limits — 30 Desember 2026
 
-### User goal
-Fix the two failure paths that repeatedly force manual Resume during GitHub tasks, improve Clouzer's GitHub tool capability boundaries, verify CI fully, and merge only to `audit-recovery-gpt-2026-11-23`. Do not edit production `main.py`, deploy, or restart production without explicit approval.
+### Target dan batas operasional
+- Perbaikan ditujukan hanya ke branch `audit-recovery-gpt-2026-11-23`.
+- Root production `main.py`, branch `main`, deployment, dan restart hosting tidak boleh disentuh tanpa instruksi eksplisit user.
+- Master memory ini adalah catatan proyek berkelanjutan; bagian ini bukan instruksi handoff atau permintaan agar user mengulang konteks.
 
-### Previously verified successes
-- GitHub App and Fine-grained PAT now share the repository-scoped tool catalog from PR #146; installation-enumeration-only operations remain App-only.
-- PR #147 addressed GitHub file-read checkpoint validation/storage rejection so the active read can continue in memory while preserving byte count, Git blob SHA-1, offset, and `complete=true` integrity checks.
-- User tested PAT reading after PR #147 and reported it succeeded.
-- User tested workflow orchestration: repository tree discovery and all 10 workflow file reads completed; branch creation and test commit succeeded; CI self-test later ran 4 workflow runs / 6 jobs with 0 failures (as reported by Clouzer).
+### Hasil yang sudah terverifikasi
+- PR #148 — CI Orchestration Self-Test — **MERGED** ke audit branch.
+  - Merge commit: `05ca1e105eb7525b232c62be66d0141197a52160`.
+  - Exact head `f7fad707fb392692fbe69e62447497c2b4a6e00e`: workflow `CI Orchestration Self-Test` PASS (validate + regression), `Audit candidate syntax check` PASS, dan `X Systems OAuth Broker CI` PASS.
+  - Self-test memvalidasi YAML, actionlint 1.7.7, Python compile, dan 3 offline workflow contract tests. Workflow memakai permission `contents: read` dan tidak memerlukan secret.
+- PR #149 pada head sebelumnya `f7fd8eb187435635776391688840163678cc1775`: keenam workflow PASS, seluruh job/step selesai success:
+  - Clouzer Runtime Syntax
+  - GitHub Finalization Regression Tests
+  - GitHub context budget regression
+  - Plugin Platform Tests
+  - X Systems OAuth Broker CI
+  - Audit candidate syntax check (termasuk dependency consistency, compile, Bandit, archive/core/channel/GitHub regressions, dan pip-audit).
+- PR #149 telah diperkuat lagi setelah review kode: legacy uppercase REST merge_method dinormalisasi ke lowercase sebelum request; schema GraphQL auto-merge tetap uppercase karena GraphQL `PullRequestMergeMethod` memakai enum berbeda. Regression test ditambah untuk membedakan kedua kontrak tersebut.
+- PR #149 latest known head setelah perubahan itu: `d58963d7ab6ed128a491e258d9417590b53ee3f2`. CI untuk exact head ini harus diverifikasi ulang sebelum merge; hasil hijau pada SHA sebelumnya tidak boleh dipakai sebagai bukti exact-head.
 
-### Failures observed in user testing
-- Initial workflow creation failed HTTP 403 because PAT lacked Workflows: write; user subsequently enabled it.
-- Reading required-check configuration via github_fetch failed HTTP 404 (request ID `B206:37B9DB:3DEF4B:67FF54:6B34F8AD`); root cause still unverified. This is distinct from CI failures.
-- Merge attempt on PR #148 failed HTTP 422 because generated schema advertised uppercase `MERGE|SQUASH|REBASE`, while GitHub REST requires lowercase `merge|squash|rebase`.
-- Continuation interruptions seen: `continuation_failed`, `github_fetch` HTTP 404, and automatic iteration ceiling reached. Resume recovered checkpoint at least once, but work still needed manual continuation.
-- PR #148 remains open/unmerged at the time of this handoff; base `audit-recovery-gpt-2026-11-23`, head commit previously reported `f7fad707fb392692fbe69e62447497c2b4a6e00e`; CI self-test was green, but merge was blocked by the parameter schema bug.
-
-### Changes currently in progress (PR #149)
+### Perubahan PR #149
 - Branch: `fix/github-orchestration-resume-budget`.
 - PR: https://github.com/Cluzere/Main-py/pull/149
-- Changed `audit-recovery/review-round-2/revisi_audit_final_main.py`: raise GitHub orchestration limits from 16 rounds / 64 calls to configurable bounded defaults 32 rounds / 128 calls (environment caps 64 / 256); increase model continuation retries from 2 to 3 with 1.2-second delay.
-- Changed `audit-recovery/review-round-2/clouzer_github_extended.py`: generated merge_method enum now lowercase and defaults to `merge`.
-- Added `test_github_orchestration_resilience.py`; wired it into `.github/workflows/audit-candidate-check.yml`.
-- HEAD commit at last check: `85018415754b5a463470e69a1a334e08a708a014`.
-- CI at last check: 5 workflows completed successfully (GitHub Finalization Regression Tests, Plugin Platform Tests, Clouzer Runtime Syntax, GitHub context budget regression, X Systems OAuth Broker CI); Audit candidate syntax check still in progress at dependency installation. Do not claim all green or merge until it completes for the latest HEAD.
-- Note: retry/budget changes are bounded improvements, not a mathematical guarantee that very large jobs never require Resume. The 404 from github_fetch is a separate resource/endpoint/access issue and needs a focused audit of the exact URL/path used.
+- `revisi_audit_final_main.py`: batas GitHub orchestration dinaikkan dari 16 rounds / 64 calls menjadi default 32 / 128, dapat dikonfigurasi dengan batas keras 64 / 256; continuation retry dinaikkan dari 2 ke 3 percobaan dengan jeda 1.2 detik.
+- `clouzer_github_extended.py`: schema REST merge method memakai lowercase `merge|squash|rebase`; nilai uppercase lama dinormalisasi pada execution layer; schema GraphQL auto-merge dipertahankan uppercase `MERGE|SQUASH|REBASE` dengan default `SQUASH`.
+- Test baru `test_github_orchestration_resilience.py` menguji budget, retry count, REST/GraphQL merge enum contract, normalisasi nilai lama, validasi nilai invalid, dan syntax. Workflow audit menjalankan test tersebut.
+- Batas retry dan budget tetap finite. Perubahan ini mengurangi Resume prematur dan memulihkan interruption transient; tidak menjamin pekerjaan sangat besar atau error permanen tidak pernah memerlukan Resume.
 
-### Capability boundary / next planning
-1. Verify the exact active GitHub tool schema origin. If generated by `clouzer_github_extended.py`, it is repository-owned and can be fixed here; if schema is injected by an external MCP/connector runtime, Clouzer cannot rewrite that live external schema from inside itself. Add explicit capability diagnostics and actionable escalation rather than claiming self-modification.
-2. Add runtime normalization of legacy uppercase merge_method values before REST requests, not only lowercase schema, and test uppercase input maps to lowercase. Current PR #149 changes schema; ensure execution layer is also robust before calling this fully fixed.
-3. Diagnose github_fetch 404 with exact endpoint, path, API version, token permission mapping, and request ID. Avoid treating 404 as a generic continuation failure.
-4. Improve orchestration state handling: persist compact per-step tool history/checkpoint, retry only transient provider continuation failures, distinguish permanent tool 4xx errors from stream failures, and report budget exhaustion with resumable progress rather than repeating discovery.
-5. After PR #149 CI is fully green, merge only to `audit-recovery-gpt-2026-11-23`; then verify PR #149 merged state and merge SHA. Resolve/merge PR #148 separately if still needed, without duplicating its workflow/test files.
-6. Production activation requires user's explicit instruction; no deployment/restart has been authorized.
+### Riwayat kegagalan dan diagnosis yang belum selesai
+- HTTP 403 saat workflow file dibuat: PAT belum memiliki Workflows: write; user kemudian mengaktifkan permission tersebut.
+- HTTP 404 pada `github_fetch` saat membaca konfigurasi required-checks, request ID `B206:37B9DB:3DEF4B:67FF54:6B34F8AD`: root cause belum dibuktikan. Jangan menyamakan 404 ini dengan continuation stream failure.
+- HTTP 422 pada merge PR #148: tool schema mengirim enum uppercase untuk REST. Akar masalah sudah diperbaiki di schema REST dan execution normalization pada PR #149; PR #148 kini berhasil merged dengan metode squash melalui tool yang menerima lowercase.
+- User melaporkan `ResponsesStreamInterrupted: continuation_failed`, batas automatic orchestration tercapai, dan kebutuhan Resume manual. Checkpoint pernah berhasil dipulihkan, tetapi pemulihan tidak selalu menyelesaikan seluruh task dalam satu sesi.
+- CI hijau pada satu SHA tidak otomatis membuktikan SHA terbaru hijau; exact-head evidence wajib dicatat setiap kali ada commit baru.
+
+### Status dan langkah lanjutan
+1. Verifikasi semua workflow dan seluruh jobs PR #149 pada exact latest head setelah perubahan REST/GraphQL normalization dan pembaruan master memory.
+2. Jika ada job gagal, ambil log job yang gagal, perbaiki penyebabnya, push perubahan, dan ulangi verifikasi pada SHA terbaru sampai semua job success.
+3. Setelah exact-head CI hijau dan PR mergeable, merge PR #149 hanya ke `audit-recovery-gpt-2026-11-23`; catat merge SHA dan verifikasi PR closed/merged serta file master memory sudah ada di base branch.
+4. Audit terpisah untuk `github_fetch` HTTP 404: catat URL/path, endpoint, API version, permission mapping, status, dan request ID. Jangan retry 404 sebagai transient stream failure tanpa klasifikasi.
+5. Lakukan pengujian runtime end-to-end setelah user memberi izin aktivasi/restart: simple chat, tree discovery, multi-file GitHub read, workflow file read, branch/commit creation, CI status read, dan merge contract. Catat apakah Resume masih dibutuhkan, jumlah rounds/calls, serta alasan berhenti.
+6. Periksa apakah tool schema yang benar-benar dipakai runtime Clouzer berasal dari `clouzer_github_extended.py` atau disuntikkan oleh connector eksternal. Clouzer hanya dapat mengubah schema yang dimilikinya sendiri; jangan mengklaim dapat memodifikasi schema eksternal.
+7. Tidak ada deployment/restart produksi yang dilakukan atau diotorisasi dalam pekerjaan ini.
+
