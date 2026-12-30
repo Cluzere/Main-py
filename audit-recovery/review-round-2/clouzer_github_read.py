@@ -9,7 +9,12 @@ import re
 
 CHUNK_CHARS = 300_000
 MIN_CHUNK_CHARS = 1_000
-MAX_CHUNKS = 128
+MAX_CHUNKS_PER_ATTEMPT = 128
+# A complete read is bounded by MAX_READ_CHARS and a cumulative chunk ceiling.
+# 1,500,000 chars / the enforced 1,000-char minimum chunk = 1,500 chunks.
+MAX_TOTAL_CHUNKS = 1500
+# Backward-compatible alias for tests/integrations that inspect the per-attempt cap.
+MAX_CHUNKS = MAX_CHUNKS_PER_ATTEMPT
 # Full UTF-8 text is read in verified chunks. The orchestration layer separately
 # enforces a lower, model-context-aware budget before forwarding it to Responses.
 MAX_READ_CHARS = 1_500_000
@@ -168,6 +173,8 @@ def normalize_github_read_resume_state(raw: object) -> dict[str, Any] | None:
         return None
     if len(content.encode("utf-8")) > size_bytes:
         return None
+    if chunks_read > MAX_TOTAL_CHUNKS:
+        return None
     return {
         "content": content,
         "repository": repository,
@@ -257,7 +264,8 @@ async def read_complete_github_file(
             "total_chars": expected_total, "sha": expected_sha, "size_bytes": expected_size_bytes,
         }
 
-    while chunk_count < MAX_CHUNKS:
+    attempt_chunks = 0
+    while attempt_chunks < MAX_CHUNKS_PER_ATTEMPT and chunk_count < MAX_TOTAL_CHUNKS:
         request = {
             "repository": repository,
             "path": path,
@@ -310,6 +318,7 @@ async def read_complete_github_file(
             raise RuntimeError("Ukuran potongan GitHub melebihi batas chunk yang diminta.")
         chunks.append(content)
         chunk_count += 1
+        attempt_chunks += 1
         read_chars += len(content)
         truncated = result.get("truncated")
         if not isinstance(truncated, bool) or truncated is complete:
@@ -370,7 +379,15 @@ async def read_complete_github_file(
             })
         offset = next_offset
 
-    raise RuntimeError(f"Pembacaan GitHub melewati batas aman {MAX_CHUNKS} potongan; file tidak dinyatakan lengkap.")
+    if chunk_count >= MAX_TOTAL_CHUNKS:
+        raise RuntimeError(
+            f"Pembacaan GitHub mencapai batas kumulatif aman {MAX_TOTAL_CHUNKS} potongan; "
+            "file tidak dinyatakan lengkap dan checkpoint tidak boleh di-reset."
+        )
+    raise RuntimeError(
+        f"Pembacaan GitHub mencapai batas {MAX_CHUNKS_PER_ATTEMPT} potongan per sesi; "
+        "checkpoint tersimpan dan dapat dilanjutkan dengan Resume."
+    )
 
 
 # Only these GitHub functions are exposed during a forced read-recovery pass.
