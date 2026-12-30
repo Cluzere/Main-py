@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 import yaml
 
-WORKFLOW = Path(__file__).resolve().parents[2] / '.github/workflows/ci-orchestration-self-test.yml'
+WORKFLOW = Path(__file__).resolve().parents[3] / '.github/workflows/ci-orchestration-self-test.yml'
 
 
 class WorkflowContractTests(unittest.TestCase):
@@ -27,7 +27,6 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('test_workflow_contract.py', commands)
 
 
-# GitHub uses YAML 1.2: preserve the key "on" with PyYAML's YAML 1.1 loader.
-# The workflow quotes it explicitly, so safe_load is sufficient here.
+# The workflow quotes "on" explicitly for PyYAML's YAML 1.1 loader.
 if __name__ == '__main__':
     unittest.main()
