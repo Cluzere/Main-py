@@ -1314,10 +1314,9 @@ async def execute_github_tool(
 
 
 def register_github_app_routes(app: web.Application) -> bool:
-    if not (_env("GITHUB_APP_ID") and _env("GITHUB_APP_SLUG") and _env("GITHUB_APP_SETUP_URL")):
+    # Route registration is local and must happen before Cloudflare Tunnel startup.
+    # create_github_install_url separately requires the verified stable public URL.
+    if not (_env("GITHUB_APP_ID") and _env("GITHUB_APP_SLUG")):
         return False
-    callback = _env("GITHUB_APP_SETUP_URL")
-    if not callback.startswith("https://") or not callback.endswith("/github/callback"):
-        raise RuntimeError("GITHUB_APP_SETUP_URL harus HTTPS dan berakhir /github/callback.")
     app.router.add_get("/github/callback", _github_callback)
     return True
