@@ -9361,6 +9361,95 @@ async def box_diagnostic_cmd(interaction: discord.Interaction):
         await interaction.followup.send(content=f"Log lanjutan ({index}/{len(chunks)})\n{chunk}", ephemeral=True)
 
 
+@bot.tree.command(name="clipboard-test", description="Tes koneksi clipboard langsung ke X Systems")
+async def clipboard_test_cmd(interaction: discord.Interaction):
+    """Diagnose the X Systems clipboard broker without exposing its shared secret."""
+    member_perms = getattr(interaction.user, "guild_permissions", None)
+    is_creator = int(interaction.user.id) == int(CREATOR_DISCORD_ID or 0)
+    is_admin = bool(
+        interaction.guild is not None and member_perms
+        and (member_perms.manage_channels or member_perms.administrator)
+    )
+    if not (is_creator or is_admin):
+        await interaction.response.send_message(
+            "⛔ Perintah ini hanya untuk pembuat bot atau admin server.", ephemeral=True
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    base_url = (os.getenv("OAUTH_PUBLIC_URL") or "").strip().rstrip("/")
+    shared_secret = (os.getenv("OAUTH_SHARED_SECRET") or "").strip()
+    if not base_url.startswith("https://"):
+        await interaction.followup.send(
+            "❌ X Systems: OAUTH_PUBLIC_URL tidak tersedia atau bukan HTTPS.", ephemeral=True
+        )
+        return
+    if len(shared_secret) < 32:
+        await interaction.followup.send(
+            "❌ X Systems: OAUTH_SHARED_SECRET kosong atau terlalu pendek (minimal 32 karakter). Nilainya tidak ditampilkan.",
+            ephemeral=True,
+        )
+        return
+
+    timeout = aiohttp.ClientTimeout(total=12, connect=5)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(
+                base_url + "/api/clipboard/create",
+                json={"payload": "Tes koneksi clipboard CLOUZER — X Systems."},
+                headers={"X-Clouzer-OAuth-Secret": shared_secret},
+            ) as response:
+                try:
+                    data = await response.json(content_type=None)
+                except (ValueError, aiohttp.ContentTypeError):
+                    data = {}
+                if response.status != 201:
+                    status = response.status
+                    if status in (401, 403):
+                        diagnosis = "Autentikasi ditolak: shared secret bot dan X Systems kemungkinan tidak sama."
+                    elif status == 404:
+                        diagnosis = "Endpoint /api/clipboard/create tidak ditemukan di X Systems."
+                    elif status >= 500:
+                        diagnosis = "Server X Systems mengalami error internal."
+                    else:
+                        diagnosis = "X Systems menolak request clipboard."
+                    await interaction.followup.send(
+                        f"❌ Clipboard X Systems gagal. HTTP {status}. {diagnosis}",
+                        ephemeral=True,
+                    )
+                    return
+                token = data.get("token") if isinstance(data, dict) else None
+                if not isinstance(token, str) or not token or any(
+                    ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for ch in token
+                ):
+                    await interaction.followup.send(
+                        "⚠️ X Systems membalas HTTP 201, tetapi format token tidak valid.",
+                        ephemeral=True,
+                    )
+                    return
+                test_url = clipboard_public_url(token)
+                await interaction.followup.send(
+                    "✅ **X Systems clipboard: CREATE PASS** (HTTP 201).\n"
+                    "Token tes berhasil dibuat. Buka link ini untuk memastikan halaman clipboard dapat diakses "
+                    "— data tes kedaluwarsa otomatis dalam 5 menit.\n" + test_url,
+                    ephemeral=True,
+                )
+    except asyncio.TimeoutError:
+        await interaction.followup.send(
+            "❌ Clipboard X Systems: koneksi timeout (12 detik).", ephemeral=True
+        )
+    except aiohttp.ClientError as exc:
+        await interaction.followup.send(
+            f"❌ Clipboard X Systems: gagal terhubung ({type(exc).__name__}).", ephemeral=True
+        )
+    except Exception as exc:
+        logging.exception("[CLIPBOARD-TEST] diagnostic command failed")
+        await interaction.followup.send(
+            f"❌ Tes clipboard gagal ({type(exc).__name__}). Shared secret tidak ditampilkan.",
+            ephemeral=True,
+        )
+
+
 @bot.tree.command(name="box-test", description="Tes akses baca folder Box (Khusus Admin)")
 @app_commands.describe(folder_id="ID folder Box yang akan diuji (default: Test file)")
 async def box_test_cmd(interaction: discord.Interaction, folder_id: str = "441035368657"):
