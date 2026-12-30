@@ -6141,24 +6141,38 @@ class ClouzerBot(commands.Bot):
     async def _run_background_sync(self):
         try:
             await asyncio.sleep(1.5)
-            # Hapus registrasi command khusus-guild peninggalan versi lama terlebih dahulu.
-            # Jika tidak dibersihkan, command guild dan global dengan nama sama tampil ganda.
+            # Global commands can take time to propagate to Discord clients.
+            # Publish the current global command tree as guild-scoped commands too,
+            # so newly-added commands are immediately available in every connected server.
+            synced_guilds = 0
+            failed_guilds = []
             for guild in list(self.guilds):
                 try:
                     self.tree.clear_commands(guild=guild)
-                    await self.tree.sync(guild=guild)
-                    logging.info(
-                        "[SLASH-SYNC] cleared legacy guild commands guild_id=%s",
+                    self.tree.copy_global_to(guild=guild)
+                    guild_commands = await self.tree.sync(guild=guild)
+                    synced_guilds += 1
+                    logging.warning(
+                        "[SLASH-SYNC] guild commands synchronized guild_id=%s command_count=%s names=%s",
                         guild.id,
+                        len(guild_commands),
+                        [command.name for command in guild_commands],
                     )
-                except Exception:
-                    # Tetap lanjutkan sinkronisasi global dan guild lain; kegagalan dicatat.
+                except Exception as exc:
+                    failed_guilds.append(guild.id)
                     logging.exception(
-                        "[SLASH-SYNC] failed clearing guild commands guild_id=%s",
+                        "[SLASH-SYNC] failed synchronizing guild commands guild_id=%s error=%s",
                         getattr(guild, "id", None),
+                        type(exc).__name__,
                     )
-            await self.tree.sync()
-            logging.info("[SLASH-SYNC] global application commands synchronized")
+            global_commands = await self.tree.sync()
+            logging.warning(
+                "[SLASH-SYNC] complete global_count=%s guilds_synced=%s guilds_failed=%s global_names=%s",
+                len(global_commands),
+                synced_guilds,
+                failed_guilds,
+                [command.name for command in global_commands],
+            )
         except Exception:
             logging.exception("Gagal sinkronisasi slash commands di background")
 
