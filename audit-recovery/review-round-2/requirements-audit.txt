@@ -9,3 +9,4 @@ openpyxl
 py7zr>=1.0,<2
 defusedxml
 cryptography
+pyngrok
