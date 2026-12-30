@@ -778,8 +778,9 @@ async def request_github_approval(
     user: discord.abc.User,
     tool_name: str,
     arguments: dict[str, Any],
+    fallback_channel: Any = None,
 ) -> bool:
-    """Ask the owning Discord user in DM; fail closed if DM delivery or response fails."""
+    """Ask the owning user in DM, with a visible channel fallback if DMs are closed."""
     view = GitHubApprovalView(int(user.id))
     preview = dict(arguments)
     if isinstance(preview.get("content"), str):
@@ -803,7 +804,21 @@ async def request_github_approval(
     try:
         message = await user.send(embed=embed, view=view)
     except (discord.Forbidden, discord.HTTPException):
-        return False
+        # DM delivery can be disabled by Discord privacy settings. Do not silently
+        # fail: show a minimal, non-sensitive approval prompt in the invoking
+        # channel. The view still accepts clicks only from the owning Discord ID.
+        if fallback_channel is None:
+            log.warning("GitHub approval prompt could not be delivered to user %s: DMs unavailable and no fallback channel.", user.id)
+            return False
+        try:
+            message = await fallback_channel.send(
+                content=f"<@{int(user.id)}> Clouzer membutuhkan persetujuan GitHub untuk aksi `{tool_name}`. Detail dikirim lewat DM jika tersedia; tekan tombol di bawah untuk menyetujui atau menolak.",
+                view=view,
+                allowed_mentions=discord.AllowedMentions(users=[user]),
+            )
+        except (discord.Forbidden, discord.HTTPException):
+            log.warning("GitHub approval prompt could not be delivered to user %s via DM or channel.", user.id)
+            return False
     timed_out = await view.wait()
     if timed_out:
         try:

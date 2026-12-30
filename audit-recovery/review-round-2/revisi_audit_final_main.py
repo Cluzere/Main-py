@@ -2773,7 +2773,8 @@ class AIResponseView(discord.ui.View):
                                     user_id, "github", [permission], requires_approval=False
                                 )
                                 if decision["requires_approval"] and not await request_github_approval(
-                                    interaction.user, github_call["name"], github_args
+                                    interaction.user, github_call["name"], github_args,
+                                    fallback_channel=interaction.message.channel,
                                 ):
                                     raise PluginPolicyError("Persetujuan GitHub tidak diberikan; operasi dibatalkan.")
 
@@ -7579,7 +7580,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 )
                                 if decision["requires_approval"]:
                                     approved = await request_github_approval(
-                                        user, github_call["name"], github_args
+                                        user, github_call["name"], github_args,
+                                        fallback_channel=status_msg.channel,
                                     )
                                     if not approved:
                                         raise PluginPolicyError(
@@ -9261,6 +9263,25 @@ async def box_test_cmd(interaction: discord.Interaction, folder_id: str = "44103
         )
 
 
+def _can_manage_channel_settings(interaction: discord.Interaction) -> bool:
+    """Check owner/admin or effective Manage Channels permission in the invoking channel."""
+    guild = interaction.guild
+    user = interaction.user
+    if guild is None or user is None:
+        return False
+    if int(getattr(guild, "owner_id", 0) or 0) == int(user.id):
+        return True
+    channel = interaction.channel
+    if channel is not None and hasattr(channel, "permissions_for"):
+        effective_perms = channel.permissions_for(user)
+    else:
+        effective_perms = getattr(user, "guild_permissions", None)
+    return bool(
+        effective_perms
+        and (effective_perms.administrator or effective_perms.manage_channels)
+    )
+
+
 @bot.tree.command(name="channel", description="Atur izin channel bot (Khusus Admin)")
 @app_commands.describe(aksi="Pilih tindakan", target="Channel tujuan")
 @app_commands.choices(
@@ -9270,15 +9291,13 @@ async def box_test_cmd(interaction: discord.Interaction, folder_id: str = "44103
         app_commands.Choice(name="Lihat Daftar Channel Diizinkan", value="list"),
     ]
 )
-@app_commands.default_permissions(manage_channels=True)
 async def channel_perm_cmd(interaction: discord.Interaction, aksi: app_commands.Choice[str], target: discord.TextChannel | None = None):
     if interaction.guild is None:
         await interaction.response.send_message("Perintah khusus server.", ephemeral=True)
         return
-    member_perms = getattr(interaction.user, "guild_permissions", None)
-    if not member_perms or not (member_perms.manage_channels or member_perms.administrator):
+    if not _can_manage_channel_settings(interaction):
         await interaction.response.send_message(
-            "⛔ Perintah ini hanya untuk admin dengan izin Manage Channels.", ephemeral=True
+            "⛔ Perintah ini hanya untuk pemilik server atau member dengan izin Manage Channels.", ephemeral=True
         )
         return
 

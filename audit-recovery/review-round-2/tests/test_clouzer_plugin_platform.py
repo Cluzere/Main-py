@@ -100,7 +100,7 @@ class PluginPlatformTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolved["permissions"], ["read"])
         self.assertEqual(resolved["provider_permissions"], ["read", "write"])
 
-    async def test_write_tool_always_requires_confirmation(self):
+    async def test_allow_all_write_tool_does_not_require_confirmation(self):
         raw = manifest("write-tool")
         raw["permissions"] = ["read", "write"]
         raw["tools"][0]["permissions"] = ["write"]
@@ -109,6 +109,19 @@ class PluginPlatformTests(unittest.IsolatedAsyncioTestCase):
         await self.platform.install(1001, "write-tool")
         await policy.set_plugin_mode(1001, "write-tool", "allow_all")
         await policy.set_plugin_access_level(1001, "write-tool", "read_write")
+        tool = (await self.platform.tools_for_user(1001))[0]
+        resolved = await self.platform.resolve_tool_call(1001, tool["name"], '{"query":"status"}')
+        self.assertFalse(resolved["requires_approval"])
+
+    async def test_ask_first_write_tool_requires_confirmation(self):
+        raw = manifest("ask-first-write-tool")
+        raw["permissions"] = ["read", "write"]
+        raw["tools"][0]["permissions"] = ["write"]
+        raw["tools"][0]["requires_approval"] = False
+        await self.platform.register(1001, raw, personal=True)
+        await self.platform.install(1001, "ask-first-write-tool")
+        await policy.set_plugin_mode(1001, "ask-first-write-tool", "ask_first")
+        await policy.set_plugin_access_level(1001, "ask-first-write-tool", "read_write")
         tool = (await self.platform.tools_for_user(1001))[0]
         resolved = await self.platform.resolve_tool_call(1001, tool["name"], '{"query":"status"}')
         self.assertTrue(resolved["requires_approval"])
