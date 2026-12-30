@@ -351,7 +351,9 @@ async def start_box_oauth_server() -> web.AppRunner | None:
         log.warning("OAuth listener disabled: configure Box OAuth or GitHub App settings.")
         return None
 
-    port_raw = (os.getenv("BOX_OAUTH_PORT") or os.getenv("PORT") or "15497").strip()
+    port_raw = (os.getenv("BOX_OAUTH_PORT") or os.getenv("SERVER_PORT") or os.getenv("PORT") or "").strip()
+    if not port_raw:
+        raise RuntimeError("OAuth listener port is not configured. Set BOX_OAUTH_PORT or SERVER_PORT.")
     try:
         port = int(port_raw)
     except ValueError as exc:
