@@ -1,0 +1,63 @@
+name: CI Orchestration Self-Test
+
+'on':
+  workflow_dispatch:
+  pull_request:
+    branches: [audit-recovery-gpt-2026-11-23]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orchestration-self-test-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install YAML validator
+        run: python -m pip install 'PyYAML==6.0.2'
+      - name: Validate workflow YAML and structure
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+          path = Path('.github/workflows/ci-orchestration-self-test.yml')
+          data = yaml.safe_load(path.read_text(encoding='utf-8'))
+          assert 'workflow_dispatch' in data['on']
+          assert data['permissions'] == {'contents': 'read'}
+          assert set(data['jobs']) == {'validate', 'regression'}
+          for job in data['jobs'].values():
+              assert job['runs-on'] == 'ubuntu-latest'
+              assert job['steps']
+          print('Workflow YAML and structure valid')
+          PY
+      - name: Validate GitHub Actions workflow semantics
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v1.7.7 --repo rhysd/actionlint --pattern actionlint_1.7.7_linux_amd64.tar.gz --dir "$RUNNER_TEMP/actionlint"
+          tar -xzf "$RUNNER_TEMP/actionlint/actionlint_1.7.7_linux_amd64.tar.gz" -C "$RUNNER_TEMP/actionlint"
+          "$RUNNER_TEMP/actionlint/actionlint" .github/workflows/ci-orchestration-self-test.yml
+      - name: Check regression test Python syntax
+        run: python -m py_compile tests/ci_orchestration/test_workflow_contract.py
+
+  regression:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install test dependency
+        run: python -m pip install 'PyYAML==6.0.2'
+      - name: Run offline regression tests
+        run: python -m unittest discover -s tests/ci_orchestration -p test_workflow_contract.py -v
