@@ -28,7 +28,7 @@ The Setup URL is a public HTTPS route to the bot's `/github/callback` handler, f
 
 ## CLOUZER bot environment
 
-Add `cryptography` to the host's `/home/container/requirements.txt` before enabling Connect. Set the following values in the **bot service** environment (never in Git):
+Add `cryptography` and `pyngrok` to the host's `/home/container/requirements.txt` before enabling Connect. `pyngrok` is required only when using the ngrok provider. Set the following values in the **bot service** environment (never in Git):
 
 - `GITHUB_APP_ID`: numeric App ID (not Client ID).
 - `GITHUB_APP_SLUG`: exact slug from the GitHub App page URL.
