@@ -137,11 +137,11 @@ class ResumeCheckpointTests(unittest.TestCase):
         build = load_progress_checkpoint_builder()
         base = {
             "owner_id": 123, "message_id": 456,
-            "messages": [{"role": "user", "content": "x" * 4_999_700}],
+            "messages": [{"role": "user", "content": "x" * 4_999_000}],
         }
         progress = {
-            "chunk_content": "abc", "offset": 0, "repository": "owner/repo",
-            "path": "README.md", "total_chars": 6, "size_bytes": 6,
+            "chunk_content": "a" * 2_000, "offset": 0, "repository": "owner/repo",
+            "path": "README.md", "total_chars": 3_000, "size_bytes": 3_000,
             "sha": "c" * 40, "chunks_read": 1,
         }
         checkpoint, persisted, reason = build(base, progress, "main")
