@@ -14,7 +14,7 @@ def load_permission_gate():
         and item.name == "_can_manage_channel_settings"
     )
     module = ast.Module(body=[node], type_ignores=[])
-    namespace = {}
+    namespace = {"discord": SimpleNamespace(Interaction=object)}
     exec(compile(module, str(SOURCE), "exec"), namespace)
     return namespace[node.name]
 
