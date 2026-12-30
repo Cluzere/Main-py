@@ -313,6 +313,8 @@ Jangan ubah command di Wispbyte atau restart instance tanpa instruksi eksplisit 
 - **Production** = root `/home/container/main.py` dan production branch/server yang terpisah. Jangan menyamakan candidate runtime dengan production.
 - Jangan bertanya “perlu buat server staging baru?” atau “Wispbyte yang mana?” tanpa bukti baru yang bertentangan dengan catatan ini.
 
+- **GitHub orchestration fix merged:** PR #148 (CI self-test) merge commit `05ca1e105eb7525b232c62be66d0141197a52160`; PR #150 (continuation/budget/merge contract) merge commit `6f0ebbe57f5b1132562afdc32f09c340f8c9ab21`. Latest verified PR #150 tested head: `9a9ec91cd344d48380c7f2f5454ba214dfe870f6`. These are audit-branch changes only; fetch current branch HEAD before future work.
+
 ## B3. Baseline kode dan workflow kandidat
 
 - Commit kandidat terakhir yang memuat perubahan kode/workflow: `c8f2d188f089b196cd8942e5c9613dfe070ed17a` (ini SHA yang harus dicocokkan dengan runtime untuk patch PPTX; dokumentasi Master Memory dapat menghasilkan commit baru tanpa mengubah kode kandidat).
@@ -501,6 +503,13 @@ Riwayat pengembangan lintas format (retry/refusal recovery, XLSX parser/schema, 
 - Setelah pemisahan, satu assertion test masih mengharapkan marker GWM gwm_queue_heartbeat, bertentangan dengan tujuan penghapusan GWM. Assertion diperbaiki untuk memverifikasi marker tersebut tidak lagi ada.
 - Fixture stream-resume yang sebelumnya hanya sekitar 1.5 MB dinaikkan menjadi sekitar 5.1 MB agar benar-benar melewati batas oversize checkpoint yang diuji.
 - Perubahan ini memperbaiki ketepatan regresi; bukan alasan untuk menghapus tes atau menurunkan coverage.
+
+## C9. GitHub orchestration resilience dan REST merge normalization — PR #150 (30 Desember 2026)
+
+- PR #150 merged to `audit-recovery-gpt-2026-11-23`; squash merge commit `6f0ebbe57f5b1132562afdc32f09c340f8c9ab21`. Source head tested: `9a9ec91cd344d48380c7f2f5454ba214dfe870f6`.
+- `revisi_audit_final_main.py`: configurable bounded GitHub orchestration defaults 32 rounds / 128 calls (hard maxima 64 / 256), replacing 16 / 64; transient Responses continuation retries 3 times with 1.2-second delay, replacing 2 attempts / 0.8 seconds.
+- `clouzer_github_extended.py`: REST `github_merge_pull_request` schema now accepts lowercase `merge|squash|rebase`; execution layer normalizes legacy uppercase/mixed-case values and rejects invalid values. GraphQL `github_enable_auto_merge` intentionally retains uppercase `MERGE|SQUASH|REBASE` and default `SQUASH`.
+- Added `test_github_orchestration_resilience.py` and wired it into `.github/workflows/audit-candidate-check.yml`.
 
 # D. KANDIDAT — PENGUJIAN / CI / WORKFLOW
 
@@ -709,6 +718,13 @@ Dua regression test baru ditambahkan ke `test_file_creation.py`:
 - Tidak ada merge ke main, perubahan production main.py, deploy, atau restart X Systems/Wispbyte.
 - CI PASS membuktikan test dan scan yang dikonfigurasi pada source head; belum ada benchmark runtime. Jangan mengklaim persentase peningkatan speed, throughput, CPU, atau memory sebelum pengukuran runtime yang terkontrol.
 
+## D10. PR #150 exact-head CI — 7 workflows / 8 jobs PASS (30 Desember 2026)
+
+- Tested exact head: `9a9ec91cd344d48380c7f2f5454ba214dfe870f6`; all 7 workflow runs completed with conclusion `success`, and all 8 jobs plus every reported step completed successfully.
+- Workflow runs: [GitHub context budget regression](https://github.com/Cluzere/Main-py/actions/runs/52754611624), [Clouzer Runtime Syntax](https://github.com/Cluzere/Main-py/actions/runs/52754611588), [GitHub Finalization Regression Tests](https://github.com/Cluzere/Main-py/actions/runs/52754611581), [X Systems OAuth Broker CI](https://github.com/Cluzere/Main-py/actions/runs/52754611806), [CI Orchestration Self-Test](https://github.com/Cluzere/Main-py/actions/runs/52754611584), [Plugin Platform Tests](https://github.com/Cluzere/Main-py/actions/runs/52754611541), [Audit candidate syntax check](https://github.com/Cluzere/Main-py/actions/runs/52754611656).
+- CI self-test contains 2 jobs (`validate`, `regression`); the other 6 workflows each contain 1 successful job. Audit candidate job passed dependency consistency, runtime compile, Bandit medium/high scan, document creation, archive/core/channel permission and allowlist tests, GitHub continuation retry, orchestration resilience, verified chunk reader, identity prompt, Pillow security, stream Resume, GitHub integration, and pip-audit.
+- No failed or in-progress job was present in the exact-head workflow-run/job results. Combined commit status returned an empty status list; workflow runs and job records above are the direct evidence used for this PASS.
+
 # E. KANDIDAT — HASIL YANG SUDAH TERBUKTI# E. KANDIDAT — HASIL YANG SUDAH TERBUKTI
 
 Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rinci tetap di Bagian G.
@@ -762,6 +778,14 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 - **Memory persistence dan PDF baseline optimization: source + CI PASS** pada kandidat exact head. Validasi final PDF tetap mendalam.
 - **Runtime X Systems, hasil live Discord/provider, efek performa aktual, latency, CPU, RAM, throughput, dan kualitas PDF di runtime: NOT VERIFIED.** Tidak ada deployment/restart dan tidak ada benchmark dalam pekerjaan PR ini.
 - Jangan menyamakan CI PASS dengan runtime acceptance atau klaim performa terukur.
+
+## E7. Hasil terbukti PR #148 dan #150 — 30 Desember 2026
+
+- PR #148 merged ke audit branch dengan squash merge `05ca1e105eb7525b232c62be66d0141197a52160`; self-test workflow telah tersedia pada base PR #150.
+- PR #150 merged ke audit branch dengan squash merge `6f0ebbe57f5b1132562afdc32f09c340f8c9ab21`; PR metadata terverifikasi `state=closed`, `merged=true`, `merged_at=2026-12-30T13:07:16Z`.
+- Exact-head CI PR #150 PASS: 7/7 workflows dan 8/8 jobs; semua langkah yang dilaporkan selesai sukses. Bukti run dan SHA ada di D10.
+- Regression coverage membuktikan konfigurasi budget lebih tinggi namun terbatas, retry sampai tiga kali pada simulasi interruption sementara, pemisahan enum REST lowercase vs GraphQL uppercase, normalisasi nilai legacy, penolakan nilai invalid, dan parsing syntax.
+- Ini adalah bukti source/automated CI. Belum membuktikan live runtime Clouzer tidak akan pernah memerlukan Resume; retry/budget tetap finite dan error permanen/task sangat besar masih dapat memerlukan Resume.
 
 # F. KANDIDAT — PLANNING / PEKERJAAN BERIKUTNYA
 
@@ -888,6 +912,14 @@ Bagian ini adalah ringkasan hasil yang dapat dipakai sebagai baseline; bukti rin
 11. Coverage gap yang ditemukan: `audit-candidate-check.yml` memasukkan `clouzer_github_read.py` dan `clouzer_github_app.py` pada path trigger, tetapi `py_compile` dan Bandit step hanya memeriksa entrypoint serta `clouzer_file_creation.py`. File `clouzer_github_read.py` memiliki `run_github_integrity_self_tests`, tetapi belum ditemukan test step yang memanggilnya; test yang diperiksa fokus pada retry helper dan Resume checkpoint. Tambahkan unit tests langsung untuk chunk reader/cache/path matching dan masukkan helper GitHub ke compile/security scan.
 12. PDF helper sudah memiliki timing terpisah untuk baseline render, baseline validation, final deep validation, serta substage deep scan; manfaatkan log `[PDF-STAGE]`, `[PDF-VALIDATION-STAGE]`, dan `[PDF-DEEP-STAGE]` sebelum mengubah algoritme PDF.
 13. PR #112 sudah merged ke `audit-recovery-gpt-2026-11-23` (squash commit `f9904317a64d7207b05e36378a9c262cfd66ef31`). Exact PR head SHA `f3681dd83b68043c1a80fdebbeefb1524d300985`; lima workflow/check terbaru 5/5 PASS. Perubahan: `_write_memory_snapshot` encode JSON ke UTF-8 satu kali dan gunakan byte yang sama untuk size guard serta atomic binary write; `save_memory` mencatat snapshot-copy vs worker-write timing bila total ≥100 ms; tes persistensi UTF-8/size cap; tes chunk reader dan workflow compile/Bandit coverage helper GitHub diperluas. Belum ada deployment/restart X Systems; speedup runtime belum terukur.
+
+## F9. Next action setelah PR #150 merged — 30 Desember 2026
+
+1. Lakukan audit read-only terpisah untuk `github_fetch` HTTP 404 (request ID `B206:37B9DB:3DEF4B:67FF54:6B34F8AD`): verifikasi URL/path, endpoint, API version, permission mapping, dan response body; root cause masih NOT VERIFIED.
+2. Periksa apakah schema GitHub yang benar-benar dipakai runtime Clouzer berasal dari `clouzer_github_extended.py` atau schema connector eksternal. Jangan mengklaim Clouzer dapat mengubah schema milik connector eksternal.
+3. Setelah pengguna menyatakan runtime aman dan memberi izin eksplisit untuk live test/restart, jalankan satu uji terkontrol: simple chat, GitHub tree discovery, multi-file read, workflow file read, branch/commit creation, CI read, dan merge contract. Catat rounds/calls, continuation attempts, checkpoint, Resume usage, dan alasan berhenti.
+4. Jangan melakukan deployment/restart atau live retest sekarang tanpa izin. PR merge ke audit branch bukan bukti runtime telah mengambil SHA baru.
+5. Jika Resume masih diperlukan, klasifikasikan penyebab: provider interruption transient, budget exhaustion, checkpoint recovery, tool/API error (mis. 404), atau task terlalu besar. Jangan menaikkan batas tanpa pengukuran dan tetap pertahankan hard cap.
 
 # G. ARSIP KRONOLOGIS LENGKAP — RIWAYAT ASLI DIPERTAHANKAN
 
@@ -6710,85 +6742,34 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 ### Candidate local overhead — not yet measured
 - Main and Resume progress callbacks concatenate the saved prefix and new chunk, run full `normalize_pending_resume_turn`, persist memory, then edit Discord status per chunk.
 - `normalize_pending_resume_turn` recursively cleans messages/extra_input/progress and serializes the whole checkpoint to JSON to enforce a 5 MB cap.
-- `save_memory()` deep-copies all `memory_data` on the event loop, then `_write_memory_snapshot` sanitizes/normalizes again, pretty-serializes JSON, encodes the serialized string again for the size check, fsyncs, and atomically replaces the file in a worker thread. This is a plausible CPU/copy/I/O hotspot for large Resume history, not a measured bottleneck or proven runtime regression.
-- Do not reduce per-chunk durability or weaken Resume guarantees without benchmark and fault-injection tests. Add per-stage timing and compare representative checkpoint sizes before optimizing.
-
-### Test/CI coverage gap
-- `audit-candidate-check.yml` triggers on changes to both `clouzer_github_read.py` and `clouzer_github_app.py`, but its `py_compile` and Bandit commands currently scan only `revisi_audit_final_main.py` and `clouzer_file_creation.py`.
-- `clouzer_github_read.py` contains `run_github_integrity_self_tests`, but the inspected required workflow has no step that invokes it. The inspected `test_github_continuation_retry.py` tests retry orchestration, and `test_stream_resume.py` tests checkpoint normalization; neither directly exercises the full chunk reader/cache implementation.
-- Required follow-up: add direct deterministic tests for single/multi-chunk reads, offsets/gaps, EOF, SHA mismatch, Unicode byte length, Resume prefix, context budget, path matching, and cache continuation; compile and Bandit-scan GitHub helper modules in the required workflow.
-
-### PDF pipeline evidence
-- `clouzer_file_creation.py` already emits timings for baseline render, baseline validation, appendix/render/merge, final deep validation, and deep-inspection substages. Use these stage logs to identify PDF bottlenecks rather than replacing the renderer/validator blindly.
-
-### Verdict and limits
-- Read-only source audit only. No code patch, benchmark, test execution, runtime X Systems inspection, deployment, or restart occurred in this audit.
-- Exact X Systems runtime performance, CPU quota/throttling under load, memory checkpoint latency, provider latency, and end-to-end p50/p95 remain NOT VERIFIED.
-
-
-## 52.97 PR #112 — single-encode memory persistence, diagnostics, dan GitHub reader tests — 29 Desember 2026
-
-- PR: https://github.com/Cluzere/Main-py/pull/112
-- Target: `audit-recovery-gpt-2026-11-23` (bukan `main`).
-- PR head: `f3681dd83b68043c1a80fdebbeefb1524d300985`.
-- CI exact-head: 5/5 completed/success: Audit candidate syntax check (run 796), GitHub Finalization Regression Tests (run 95), Clouzer Runtime Syntax (run 356), GitHub context budget regression (run 74), Plugin Platform Tests (run 465). Audit candidate run juga lulus dependency consistency, compile semua helper GitHub, Bandit, file creation, archive/core regressions, GitHub continuation retry, reader regression baru, identity prompt, Pillow security, stream Resume, GitHub integration, dan pip-audit.
-- Squash merge commit: `f9904317a64d7207b05e36378a9c262cfd66ef31`; PR status closed/merged. Fetch-back pada audit branch mengonfirmasi blob entrypoint `a5a816d55820a2605032f3df96cf1cddd97cc112`, reader test `738ed0a2335ec7f70cd4c23be6fb625bd219ba32`, workflow `fcc2a5a00b6144a0fc76f0b2402588bc26e5c228`.
-- Runtime persistence change: serialize sanitized snapshot once, encode UTF-8 once, reuse exact bytes for byte-limit check and atomic binary write; retain temp-file cleanup, fsync, replace, and 0600 permissions. `_write_memory_snapshot` now returns byte count.
-- Diagnostics: `[MEMORY-SAVE-PERF]` logs snapshot deep-copy time vs worker write time, total time, bytes, and scope count only when total save time ≥0.1s. This is instrumentation, not proof of speedup.
-- Tests: direct deterministic chunk reader tests cover multi-chunk Unicode, exact offsets/cache continuation, SHA validation, Resume prefix/EOF, context budget, checkpoint mismatch, and requested path matching. Existing reader self-tests are now run in CI. Workflow py_compile/Bandit now includes GitHub app/read/continuation/finalization modules.
-- CI first attempt exposed an overly narrow expected-error substring in one test; assertion was corrected to match the existing precise error message. The final exact-head run passed 5/5.
-- No change to production root `main.py`; no merge to `main`; no X Systems deploy or restart. Runtime performance, actual memory file size, snapshot copy/write times, CPU quota, and p50/p95 still NOT VERIFIED.
-
-### Next measurable actions
-1. After the user explicitly authorizes an X Systems restart/deploy window, collect several `[MEMORY-SAVE-PERF]` samples across small/large memory states; separate snapshot-copy from write time and correlate with Discord turn latency.
-2. Profile checkpoint normalization/serialization in main and Resume progress callbacks. Do not reduce checkpoint frequency or durability until fault-injection proves Resume remains correct after process interruption.
-3. Run matched end-to-end workloads for simple chat, explicit GitHub file read, multi-file read, PDF generation, and document extraction; record provider first-event/total, tool rounds, checkpoint, rendering, and Discord delivery timings.
-4. Use those measurements to prioritize the next code optimization. Do not claim PR #112 produced a measured runtime speedup yet.
-
-
-## 52.98 GitHub orchestration reliability, merge contract, and capability limits — 30 Desember 2026
+- `save_memory()` deep-copies all `mem## 52.98 GitHub orchestration reliability, merge contract, and capability limits — 30 Desember 2026
 
 ### Target dan batas operasional
 - Perbaikan hanya untuk branch `audit-recovery-gpt-2026-11-23`.
-- Root production `main.py`, branch `main`, deployment, dan restart hosting tidak boleh disentuh tanpa instruksi eksplisit user.
-- MASTER_MEMORY_CLOUZER.md adalah catatan proyek berkelanjutan, bukan pesan handoff yang meminta user mengulang konteks.
+- Root production `main.py`, branch `main`, deployment, dan restart hosting tidak disentuh. Tidak ada otorisasi deployment/restart dalam pekerjaan ini.
+- Informasi ini telah dipilah ke bagian permanen B2, C9, D10, E7, dan F9. Bagian ini adalah arsip kronologis di Master Memory yang sama; tidak dibuat dokumen handoff terpisah atau blok handoff sementara.
 
-### Hasil tes dan perubahan yang terverifikasi
+### Riwayat PR dan CI yang benar
 - PR #148 — CI Orchestration Self-Test — **MERGED** ke audit branch dengan squash merge commit `05ca1e105eb7525b232c62be66d0141197a52160`.
-  - Exact head `f7fad707fb392692fbe69e62447497c2b4a6e00e): `CI Orchestration Self-Test` PASS (validate + regression), `Audit candidate syntax check` PASS, dan `X Systems OAuth Broker CI` PASS.
-  - Workflow memvalidasi YAML, actionlint 1.7.7, Python compile, dan 3 offline workflow contract tests. Permission workflow hanya `contents: read`; tidak bergantung pada secret.
-- PR #149 ditutup tanpa merge karena base branch berubah setelah PR #148 merged. Seluruh perubahannya dipindahkan ke PR #150 di atas audit base terbaru.
-- PR #150 — https://github.com/Cluzere/Main-py/pull/150 — exact head `321cbdec6cf0738de4bb73f85110ca0f0ce5b181`: **7/7 workflow completed / success**, semua job selesai tanpa failure:
-  - Clouzer Runtime Syntax — run `52754143763`
-  - GitHub Finalization Regression Tests — run `52754143823`
-  - GitHub context budget regression — run `52754143764`
-  - Plugin Platform Tests — run `52754143759`
-  - X Systems OAuth Broker CI — run `52754143795`
-  - Audit candidate syntax check — run `52754143733`
-  - CI Orchestration Self-Test — run `52754143755`
-- Audit candidate check pada PR #150 lulus dependency consistency, compile runtime, Bandit medium/high severity, document creation tests, original CLOUZER ZIP fixture, archive regression, channel permission/allowlist tests, core audit tests, GitHub continuation retry, GitHub orchestration resilience, GitHub verified chunk reader, identity prompt, Pillow security, stream Resume, GitHub integration, dan pip-audit. Tidak ada test yang dilewati untuk memperoleh status hijau.
-- Regression baru menguji configurable orchestration budget, tiga continuation attempts, lowercase REST merge enum, uppercase GraphQL auto-merge enum, normalisasi legacy uppercase REST values, penolakan nilai invalid, dan syntax.
+- PR #149 ditutup tanpa merge karena base branch berubah setelah PR #148 merged. Perubahannya dibawa ulang ke PR #150 pada base audit terbaru.
+- PR #150 — https://github.com/Cluzere/Main-py/pull/150 — tested head `9a9ec91cd344d48380c7f2f5454ba214dfe870f6`: **7/7 workflow completed/success dan 8/8 jobs completed/success**. Run IDs dan nama workflow tercatat di D10. Tidak ada job/step gagal atau masih berjalan pada hasil yang diperiksa.
+- PR #150 squash merge berhasil. GitHub mengembalikan `merged=true`, pesan `Pull Request successfully merged`, merge commit `6f0ebbe57f5b1132562afdc32f09c340f8c9ab21`; metadata fetch-back mengonfirmasi PR #150 `state=closed`, `merged=true`, merged_at `2026-12-30T13:07:16Z`.
+- CI exact-head yang lulus berlaku untuk tested head `9a9ec91cd344d48380c7f2f5454ba214dfe870f6`; merge commit berbeda. Jangan menyebutnya CI untuk merge commit kecuali workflow pada merge commit juga dijalankan dan diverifikasi.
 
 ### Perubahan kode PR #150
-- `revisi_audit_final_main.py`: batas GitHub orchestration dinaikkan dari 16 rounds / 64 calls menjadi default 32 / 128, dapat dikonfigurasi dengan batas keras 64 / 256; continuation retry dinaikkan dari 2 ke 3 percobaan dengan jeda 1.2 detik.
-- `clouzer_github_extended.py`: REST `github_merge_pull_request` memakai enum lowercase `merge|squash|rebase`; execution layer menormalisasi input legacy uppercase sebelum request. GraphQL `github_enable_auto_merge` tetap memakai enum uppercase `MERGE|SQUASH|REBASE` dan default `SQUASH`, karena kontrak GraphQL berbeda dari REST.
+- `revisi_audit_final_main.py`: batas orkestrasi GitHub dinaikkan dari 16 ronde / 64 panggilan menjadi default 32 / 128, dapat dikonfigurasi dengan hard cap 64 / 256; continuation retry dinaikkan dari 2 ke 3 percobaan dengan jeda 1.2 detik.
+- `clouzer_github_extended.py`: REST `github_merge_pull_request` memakai enum lowercase `merge|squash|rebase`; execution layer menormalisasi input legacy uppercase/mixed-case sebelum REST serialization. GraphQL `github_enable_auto_merge` tetap memakai enum uppercase `MERGE|SQUASH|REBASE` dan default `SQUASH`.
 - Menambahkan `test_github_orchestration_resilience.py` dan memasukkannya ke `.github/workflows/audit-candidate-check.yml`.
-- Memperbarui master memory ini untuk merekam hasil uji, kegagalan yang sudah ditemukan, serta rencana investigasi lanjutan.
+- Regression tests menguji budget, retry transient sampai percobaan ketiga, REST/GraphQL enum contracts, normalisasi nilai legacy, invalid enum rejection, dan syntax.
 
-### Keberhasilan uji interaksi dan kegagalan yang ditemukan
-- User sebelumnya menguji repository tree discovery, pembacaan 10 file workflow, pembuatan branch, dan pembuatan test commit; operasi tersebut berhasil.
-- Awal pembuatan workflow gagal HTTP 403 karena PAT belum memiliki Workflows: write; user kemudian mengaktifkan permission itu.
-- Pembacaan required-check config via `github_fetch` gagal HTTP 404, request ID `B206:37B9DB:3DEF4B:67FF54:6B34F8AD`. Root cause belum dibuktikan; jangan menyamakan 404 ini dengan continuation stream failure.
-- Merge PR #148 sebelumnya gagal HTTP 422 karena schema REST mengirim enum uppercase. PR #148 akhirnya berhasil di-merge; PR #150 memperbaiki schema REST sekaligus normalisasi execution layer dan menjaga kontrak GraphQL.
-- User melaporkan `ResponsesStreamInterrupted: continuation_failed`, batas automatic orchestration tercapai, dan kebutuhan Resume manual. Checkpoint pernah berhasil dipulihkan, tetapi pemulihan tidak selalu menuntaskan task dalam satu sesi.
-- Hasil 7/7 di atas berlaku untuk exact head `321cbdec6cf0738de4bb73f85110ca0f0ce5b181`. Jika ada commit baru, hasil tersebut tidak boleh diklaim sebagai bukti exact-head untuk SHA baru.
+### Keberhasilan uji dan kegagalan yang ditemukan
+- User sebelumnya melaporkan repository tree discovery, pembacaan 10 file workflow, pembuatan branch, dan pembuatan test commit berhasil.
+- Pembuatan workflow pada percobaan awal gagal HTTP 403 karena PAT belum memiliki Workflows: write; pengguna kemudian mengaktifkan permission itu.
+- Pembacaan required-check config melalui `github_fetch` gagal HTTP 404, request ID `B206:37B9DB:3DEF4B:67FF54:6B34F8AD`. Root cause belum dibuktikan; jangan samakan 404 ini dengan transient continuation interruption.
+- Merge PR #148 sempat gagal HTTP 422 karena schema REST mengirim enum uppercase. PR #148 akhirnya berhasil di-merge; PR #150 memperbaiki schema REST dan execution-layer normalization sambil mempertahankan kontrak GraphQL.
+- Pengguna melaporkan `ResponsesStreamInterrupted: continuation_failed`, automatic orchestration step limit tercapai, dan kebutuhan Resume manual. Checkpoint pernah berhasil dipulihkan, tetapi belum ada live runtime retest setelah patch PR #150.
+- Automated tests membuktikan retry pada simulasi transient interruption dan batas orkestrasi baru. Belum membuktikan bahwa task sangat besar atau error permanen tidak pernah membutuhkan Resume.
 
-### Status merge dan prioritas lanjutan
-1. PR #150 sudah lulus 7/7 pada exact head di atas dan mergeable ke `audit-recovery-gpt-2026-11-23`; lakukan squash merge, lalu verifikasi PR closed/merged dan catat merge SHA.
-2. Setelah merge, pastikan master memory di audit base berisi hasil merge aktual. Jika ada perubahan dokumen setelah merge yang memicu CI, verifikasi lagi exact-head checks.
-3. Audit terpisah untuk `github_fetch` HTTP 404: catat URL/path, endpoint, API version, permission mapping, status, dan request ID. Jangan retry 404 sebagai transient stream failure tanpa klasifikasi.
-4. Uji runtime end-to-end setelah user memberi izin aktivasi/restart: simple chat, tree discovery, multi-file GitHub read, workflow file read, branch/commit creation, CI status read, dan merge contract. Catat apakah Resume masih diperlukan, jumlah rounds/calls, serta alasan berhenti.
-5. Periksa apakah schema GitHub yang benar-benar dipakai runtime Clouzer berasal dari `clouzer_github_extended.py` atau disuntikkan oleh connector eksternal. Clouzer hanya dapat mengubah schema yang dimilikinya sendiri; jangan mengklaim dapat memodifikasi schema eksternal.
-6. Retry dan orchestration budget tetap finite. Perubahan ini mengurangi Resume prematur dan memulihkan interruption transient; tidak menjamin task sangat besar atau error permanen tidak pernah memerlukan Resume.
-7. Tidak ada deployment/restart produksi yang dilakukan atau diotorisasi dalam pekerjaan ini.
-
+### Batas bukti dan planning
+- Tidak ada live runtime retest, deployment, restart, atau perubahan production `main.py` dalam pekerjaan ini.
+- Audit HTTP 404, konfirmasi schema aktif runtime vs connector eksternal, dan controlled live end-to-end test setelah izin pengguna tetap menjadi pekerjaan berikutnya (lihat F9).
