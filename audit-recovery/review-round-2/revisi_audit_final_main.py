@@ -7702,37 +7702,42 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         raise RuntimeError("Checkpoint GitHub tidak dapat disiapkan sebelum pembacaan.")
                                     await self.save_memory()
 
+                                    github_read_checkpoint_state = {"enabled": True}
                                     async def _github_read_progress(progress):
-                                        checkpoint = normalize_pending_resume_turn(
-                                            guild_state.get("pending_resume_turn")
-                                        )
-                                        if checkpoint is None or checkpoint.get("message_id") != int(status_msg.id):
-                                            raise RuntimeError("Checkpoint pembacaan GitHub hilang saat proses berjalan.")
-                                        chunk_content = progress.get("chunk_content")
-                                        if not isinstance(chunk_content, str):
-                                            raise RuntimeError("Konten chunk tidak tersedia untuk checkpoint.")
-                                        previous = checkpoint.get("github_read_progress") or {}
-                                        prefix = str(previous.get("content") or "")
-                                        if len(prefix) != int(progress.get("offset") or 0):
-                                            raise RuntimeError("Offset checkpoint tidak berurutan; chunk tidak disimpan.")
-                                        combined = prefix + chunk_content
-                                        checkpoint["github_read_progress"] = {
-                                            "content": combined,
-                                            "repository": str(progress.get("repository") or ""),
-                                            "path": str(progress.get("path") or ""),
-                                            "ref": github_args.get("ref"),
-                                            "offset": len(combined),
-                                            "total_chars": int(progress.get("total_chars") or 0),
-                                            "size_bytes": int(progress.get("size_bytes") or 0),
-                                            "sha": str(progress.get("sha") or ""),
-                                            "chunks_read": int(progress.get("chunks_read") or 0),
-                                        }
-                                        checkpoint["updated_at"] = time.time()
-                                        normalized = normalize_pending_resume_turn(checkpoint)
-                                        if normalized is None or not normalized.get("github_read_progress"):
-                                            raise RuntimeError("Checkpoint chunk tidak lolos validasi atau batas penyimpanan.")
-                                        guild_state["pending_resume_turn"] = normalized
-                                        await self.save_memory()
+                                        if github_read_checkpoint_state["enabled"]:
+                                            checkpoint = normalize_pending_resume_turn(
+                                                guild_state.get("pending_resume_turn")
+                                            )
+                                            if checkpoint is None or checkpoint.get("message_id") != int(status_msg.id):
+                                                raise RuntimeError("Checkpoint pembacaan GitHub hilang saat proses berjalan.")
+                                            normalized, persisted, reason = build_github_read_progress_checkpoint(
+                                                checkpoint, progress, github_args.get("ref")
+                                            )
+                                            if not persisted:
+                                                github_read_checkpoint_state["enabled"] = False
+                                                logging.warning(
+                                                    "[GITHUB-READ] durable checkpoint disabled; continuing verified in-memory read path=%s reason=%s",
+                                                    str(progress.get("path") or github_args.get("path") or "")[:180],
+                                                    reason,
+                                                )
+                                            if normalized is not None:
+                                                guild_state["pending_resume_turn"] = normalized
+                                                try:
+                                                    await self.save_memory()
+                                                except Exception:
+                                                    github_read_checkpoint_state["enabled"] = False
+                                                    logging.warning(
+                                                        "[GITHUB-READ] checkpoint storage failed; continuing verified in-memory read path=%s",
+                                                        str(progress.get("path") or github_args.get("path") or "")[:180],
+                                                        exc_info=True,
+                                                    )
+                                                    fallback = dict(normalized)
+                                                    fallback.pop("github_read_progress", None)
+                                                    guild_state["pending_resume_turn"] = fallback
+                                                    try:
+                                                        await self.save_memory()
+                                                    except Exception:
+                                                        logging.warning("[GITHUB-READ] fallback checkpoint could not be saved", exc_info=True)
 
                                         total = max(1, int(progress.get("total_chars") or 1))
                                         done = min(total, int(progress.get("read_chars") or 0))
