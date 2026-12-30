@@ -6742,7 +6742,43 @@ Automatic CLOUZER → Box hanya boleh dinaikkan menjadi PASS setelah satu tes li
 ### Candidate local overhead — not yet measured
 - Main and Resume progress callbacks concatenate the saved prefix and new chunk, run full `normalize_pending_resume_turn`, persist memory, then edit Discord status per chunk.
 - `normalize_pending_resume_turn` recursively cleans messages/extra_input/progress and serializes the whole checkpoint to JSON to enforce a 5 MB cap.
-- `save_memory()` deep-copies all `mem## 52.98 GitHub orchestration reliability, merge contract, and capability limits — 30 Desember 2026
+- `save_memory()` deep-copies all `memory_data` on the event loop, then `_write_memory_snapshot` sanitizes/normalizes again, pretty-serializes JSON, encodes the serialized string again for the size check, fsyncs, and atomically replaces the file in a worker thread. This is a plausible CPU/copy/I/O hotspot for large Resume history, not a measured bottleneck or proven runtime regression.
+- Do not reduce per-chunk durability or weaken Resume guarantees without benchmark and fault-injection tests. Add per-stage timing and compare representative checkpoint sizes before optimizing.
+
+### Test/CI coverage gap
+- `audit-candidate-check.yml` triggers on changes to both `clouzer_github_read.py` and `clouzer_github_app.py`, but its `py_compile` and Bandit commands currently scan only `revisi_audit_final_main.py` and `clouzer_file_creation.py`.
+- `clouzer_github_read.py` contains `run_github_integrity_self_tests`, but the inspected required workflow has no step that invokes it. The inspected `test_github_continuation_retry.py` tests retry orchestration, and `test_stream_resume.py` tests checkpoint normalization; neither directly exercises the full chunk reader/cache implementation.
+- Required follow-up: add direct deterministic tests for single/multi-chunk reads, offsets/gaps, EOF, SHA mismatch, Unicode byte length, Resume prefix, context budget, path matching, and cache continuation; compile and Bandit-scan GitHub helper modules in the required workflow.
+
+### PDF pipeline evidence
+- `clouzer_file_creation.py` already emits timings for baseline render, baseline validation, appendix/render/merge, final deep validation, and deep-inspection substages. Use these stage logs to identify PDF bottlenecks rather than replacing the renderer/validator blindly.
+
+### Verdict and limits
+- Read-only source audit only. No code patch, benchmark, test execution, runtime X Systems inspection, deployment, or restart occurred in this audit.
+- Exact X Systems runtime performance, CPU quota/throttling under load, memory checkpoint latency, provider latency, and end-to-end p50/p95 remain NOT VERIFIED.
+
+
+## 52.97 PR #112 — single-encode memory persistence, diagnostics, dan GitHub reader tests — 29 Desember 2026
+
+- PR: https://github.com/Cluzere/Main-py/pull/112
+- Target: `audit-recovery-gpt-2026-11-23` (bukan `main`).
+- PR head: `f3681dd83b68043c1a80fdebbeefb1524d300985`.
+- CI exact-head: 5/5 completed/success: Audit candidate syntax check (run 796), GitHub Finalization Regression Tests (run 95), Clouzer Runtime Syntax (run 356), GitHub context budget regression (run 74), Plugin Platform Tests (run 465). Audit candidate run juga lulus dependency consistency, compile semua helper GitHub, Bandit, file creation, archive/core regressions, GitHub continuation retry, reader regression baru, identity prompt, Pillow security, stream Resume, GitHub integration, dan pip-audit.
+- Squash merge commit: `f9904317a64d7207b05e36378a9c262cfd66ef31`; PR status closed/merged. Fetch-back pada audit branch mengonfirmasi blob entrypoint `a5a816d55820a2605032f3df96cf1cddd97cc112`, reader test `738ed0a2335ec7f70cd4c23be6fb625bd219ba32`, workflow `fcc2a5a00b6144a0fc76f0b2402588bc26e5c228`.
+- Runtime persistence change: serialize sanitized snapshot once, encode UTF-8 once, reuse exact bytes for byte-limit check and atomic binary write; retain temp-file cleanup, fsync, replace, and 0600 permissions. `_write_memory_snapshot` now returns byte count.
+- Diagnostics: `[MEMORY-SAVE-PERF]` logs snapshot deep-copy time vs worker write time, total time, bytes, and scope count only when total save time ≥0.1s. This is instrumentation, not proof of speedup.
+- Tests: direct deterministic chunk reader tests cover multi-chunk Unicode, exact offsets/cache continuation, SHA validation, Resume prefix/EOF, context budget, checkpoint mismatch, and requested path matching. Existing reader self-tests are now run in CI. Workflow py_compile/Bandit now includes GitHub app/read/continuation/finalization modules.
+- CI first attempt exposed an overly narrow expected-error substring in one test; assertion was corrected to match the existing precise error message. The final exact-head run passed 5/5.
+- No change to production root `main.py`; no merge to `main`; no X Systems deploy or restart. Runtime performance, actual memory file size, snapshot copy/write times, CPU quota, and p50/p95 still NOT VERIFIED.
+
+### Next measurable actions
+1. After the user explicitly authorizes an X Systems restart/deploy window, collect several `[MEMORY-SAVE-PERF]` samples across small/large memory states; separate snapshot-copy from write time and correlate with Discord turn latency.
+2. Profile checkpoint normalization/serialization in main and Resume progress callbacks. Do not reduce checkpoint frequency or durability until fault-injection proves Resume remains correct after process interruption.
+3. Run matched end-to-end workloads for simple chat, explicit GitHub file read, multi-file read, PDF generation, and document extraction; record provider first-event/total, tool rounds, checkpoint, rendering, and Discord delivery timings.
+4. Use those measurements to prioritize the next code optimization. Do not claim PR #112 produced a measured runtime speedup yet.
+
+
+## 52.98 GitHub orchestration reliability, merge contract, and capability limits — 30 Desember 2026
 
 ### Target dan batas operasional
 - Perbaikan hanya untuk branch `audit-recovery-gpt-2026-11-23`.
