@@ -52,7 +52,7 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn("max_total_chars=remaining_read_budget", self.source)
         self.assertIn("github_read_deferred_paths", self.source)
         self.assertIn("deferred=context_budget", self.source)
-        self.assertIn("github_read_completed_paths | github_read_not_found_paths | github_read_deferred_paths", self.source)
+        self.assertIn("github_read_completed_paths | github_read_selected_paths | github_read_not_found_paths | github_read_deferred_paths", self.source)
         self.assertIn("Batas konteks per giliran tercapai", self.source)
 
 
@@ -146,9 +146,10 @@ class ResumeWiringTests(unittest.TestCase):
         self.assertIn("[RESUME] github_read_progress rejected by secret scanner", self.source)
 
     def test_explicit_whole_file_segment_request_is_promoted_to_verified_full_read(self):
-        self.assertIn("explicitly_requested_full_file = github_read_intent and any(", self.source)
+        self.assertIn("explicitly_requested_full_file = (", self.source)
+        self.assertIn("and not github_read_is_selective_request(github_user_request_text)", self.source)
         self.assertIn("result = await read_complete_github_file(", self.source)
-        promoted = self.source.index("explicitly_requested_full_file = github_read_intent and any(")
+        promoted = self.source.index("explicitly_requested_full_file = (")
         budget_check = self.source.index(
             "if github_read_context_chars + read_content_chars > MAX_GITHUB_READ_CONTEXT_CHARS:",
             promoted,
@@ -160,6 +161,8 @@ class ResumeWiringTests(unittest.TestCase):
             "A requested file must not be marked complete before budget validation succeeds",
         )
         self.assertIn("promoted_segment_to_full_read", self.source)
+        self.assertIn("github_read_selected_paths.add(segment_path)", self.source)
+        self.assertIn("selective_segment_verified", self.source)
 
 
 if __name__ == "__main__":
