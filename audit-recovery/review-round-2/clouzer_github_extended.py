@@ -261,7 +261,11 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
         elif key == "sort":
             props[key] = {"type":"string","enum":["created","updated","comments"]}
         elif key == "merge_method":
-            props[key] = {"type":"string","enum":["MERGE","SQUASH","REBASE"]}
+            if name == "github_enable_auto_merge":
+                # GraphQL PullRequestMergeMethod is an uppercase enum; unlike REST.
+                props[key] = {"type":"string","enum":["MERGE","SQUASH","REBASE"],"default":"SQUASH"}
+            else:
+                props[key] = {"type":"string","enum":["merge","squash","rebase"],"default":"merge"}
         else:
             max_len = 10000 if key in {"body","query","message"} else 500
             props[key] = {"type":"string","minLength":1,"maxLength":max_len}
@@ -314,6 +318,14 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
     return {"type":"function","name":name,
             "description":description,
             "parameters":{"type":"object","properties":props,"required":list(required)}}
+
+
+def _normalize_merge_method(value: Any) -> str:
+    """Normalize legacy uppercase merge-method arguments to GitHub REST casing."""
+    normalized = str(value or "merge").strip().lower()
+    if normalized not in {"merge", "squash", "rebase"}:
+        raise ValueError("merge_method harus merge, squash, atau rebase.")
+    return normalized
 
 def extended_github_tools() -> list[dict[str, Any]]:
     return [_schema_for(name, spec) for name, spec in OPS.items()]
@@ -425,6 +437,10 @@ async def execute_extended_github_tool(discord_user_id: int, name: str, args: di
     if name == "github_run_integrity_self_tests":
         from clouzer_github_read import run_github_integrity_self_tests
         return await run_github_integrity_self_tests()
+    # Normalize legacy model/tool-call casing before validation and REST serialization.
+    # GitHub REST accepts only lowercase merge, squash, or rebase.
+    if name == "github_merge_pull_request" and isinstance(args, dict):
+        args = {**args, "merge_method": _normalize_merge_method(args.get("merge_method"))}
     spec=OPS[name]
     permissions, method, endpoint, required, optional, body_fields=spec
     if not isinstance(args,dict) or set(args)-set(required)-{x for x in optional if x}:
