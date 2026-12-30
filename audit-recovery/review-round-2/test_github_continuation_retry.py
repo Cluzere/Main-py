@@ -85,6 +85,23 @@ class GitHubContinuationRetryTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(attempts, 1)
 
+
+    async def test_retries_transient_continuation_up_to_three_attempts(self):
+        attempts = 0
+        async def continuation():
+            nonlocal attempts
+            attempts += 1
+            if attempts < 3:
+                raise TimeoutError("temporary stream interruption")
+            return "recovered"
+        async def fake_sleep(_delay):
+            return None
+        result = await run_github_continuation_with_retry(
+            continuation, sleep=fake_sleep, retry_delay=0, max_attempts=3
+        )
+        self.assertEqual(result, "recovered")
+        self.assertEqual(attempts, 3)
+
     async def test_invalid_retry_limits_are_rejected(self):
         async def continuation():
             return "unused"
