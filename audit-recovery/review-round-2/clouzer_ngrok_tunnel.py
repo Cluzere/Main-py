@@ -47,7 +47,6 @@ def _connect(local_url: str, token: str, domain: str) -> dict:
         addr=local_url,
         proto="http",
         domain=domain,
-        bind_tls=True,
     )
     public_url = str(getattr(tunnel, "public_url", "") or "").rstrip("/")
     parsed = urlsplit(public_url)
@@ -68,7 +67,14 @@ async def start_ngrok_tunnel(local_url: str, token: str, domain: str) -> dict:
     if len(secret) < 20:
         raise ValueError("NGROK_AUTHTOKEN is missing or invalid.")
     hostname = _validate_domain(domain)
-    return await asyncio.to_thread(_connect, target, secret, hostname)
+    handle = await asyncio.to_thread(_connect, target, secret, hostname)
+    try:
+        from clouzer_cloudflare_tunnel import verify_public_health
+        await verify_public_health(handle["url"])
+    except Exception:
+        await stop_ngrok_tunnel(handle)
+        raise
+    return handle
 
 
 async def stop_ngrok_tunnel(handle: dict | None) -> None:
