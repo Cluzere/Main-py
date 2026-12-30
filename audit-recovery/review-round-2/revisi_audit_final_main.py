@@ -9263,15 +9263,6 @@ async def box_test_cmd(interaction: discord.Interaction, folder_id: str = "44103
         )
 
 
-@bot.tree.command(name="channel", description="Atur izin channel bot (Khusus Admin)")
-@app_commands.describe(aksi="Pilih tindakan", target="Channel tujuan")
-@app_commands.choices(
-    aksi=[
-        app_commands.Choice(name="Izinkan Channel Ini", value="izinkan"),
-        app_commands.Choice(name="Tolak / Hapus Izin Channel", value="tolak"),
-        app_commands.Choice(name="Lihat Daftar Channel Diizinkan", value="list"),
-    ]
-)
 def _can_manage_channel_settings(interaction: discord.Interaction) -> bool:
     """Check owner/admin or effective Manage Channels permission in the invoking channel."""
     guild = interaction.guild
@@ -9291,6 +9282,15 @@ def _can_manage_channel_settings(interaction: discord.Interaction) -> bool:
     )
 
 
+@bot.tree.command(name="channel", description="Atur izin channel bot (Khusus Admin)")
+@app_commands.describe(aksi="Pilih tindakan", target="Channel tujuan")
+@app_commands.choices(
+    aksi=[
+        app_commands.Choice(name="Izinkan Channel Ini", value="izinkan"),
+        app_commands.Choice(name="Tolak / Hapus Izin Channel", value="tolak"),
+        app_commands.Choice(name="Lihat Daftar Channel Diizinkan", value="list"),
+    ]
+)
 async def channel_perm_cmd(interaction: discord.Interaction, aksi: app_commands.Choice[str], target: discord.TextChannel | None = None):
     if interaction.guild is None:
         await interaction.response.send_message("Perintah khusus server.", ephemeral=True)
