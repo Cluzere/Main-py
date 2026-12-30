@@ -28,6 +28,28 @@ def load_normalizer():
 normalize = load_normalizer()
 
 
+def load_progress_checkpoint_builder(secret_scrubber=lambda value: value):
+    from clouzer_github_read import normalize_github_read_resume_state
+    nodes = [
+        item for item in TREE.body
+        if isinstance(item, ast.FunctionDef)
+        and item.name in {"normalize_pending_resume_turn", "build_github_read_progress_checkpoint"}
+    ]
+    namespace = {
+        "MAX_RECENT_MESSAGES": 40,
+        "scrub_secrets": secret_scrubber,
+        "scrub_base64_text": lambda value: value,
+        "json": __import__("json"),
+        "time": __import__("time"),
+        "logging": __import__("logging"),
+        "normalize_github_read_resume_state": normalize_github_read_resume_state,
+    }
+    module = ast.Module(body=nodes, type_ignores=[])
+    ast.fix_missing_locations(module)
+    exec(compile(module, str(SOURCE), "exec"), namespace)
+    return namespace["build_github_read_progress_checkpoint"]
+
+
 class ResumeCheckpointTests(unittest.TestCase):
     def test_keeps_original_prompt_partial_and_successful_github_results(self):
         checkpoint = normalize({
@@ -74,6 +96,59 @@ class ResumeCheckpointTests(unittest.TestCase):
         self.assertEqual(checkpoint["messages"][0]["content"], [
             {"type": "text", "text": "read this"}
         ])
+
+    def test_progress_checkpoint_persists_valid_verified_prefix(self):
+        build = load_progress_checkpoint_builder()
+        base = {
+            "owner_id": 123, "message_id": 456,
+            "messages": [{"role": "user", "content": "read file"}],
+        }
+        progress = {
+            "chunk_content": "abc", "offset": 0, "repository": "owner/repo",
+            "path": "README.md", "total_chars": 6, "size_bytes": 6,
+            "sha": "a" * 40, "chunks_read": 1,
+        }
+        checkpoint, persisted, reason = build(base, progress, "main")
+        self.assertTrue(persisted)
+        self.assertEqual(reason, "persisted")
+        self.assertEqual(checkpoint["github_read_progress"]["content"], "abc")
+        self.assertEqual(checkpoint["github_read_progress"]["offset"], 3)
+
+    def test_secret_scanner_rejection_disables_durable_prefix_without_aborting(self):
+        build = load_progress_checkpoint_builder(
+            lambda value: value.replace("SECRET_TOKEN", "[REDACTED]")
+        )
+        base = {
+            "owner_id": 123, "message_id": 456,
+            "messages": [{"role": "user", "content": "read file"}],
+        }
+        progress = {
+            "chunk_content": "public SECRET_TOKEN text", "offset": 0,
+            "repository": "owner/repo", "path": "README.md",
+            "total_chars": 24, "size_bytes": 24, "sha": "b" * 40, "chunks_read": 1,
+        }
+        checkpoint, persisted, reason = build(base, progress, "main")
+        self.assertFalse(persisted)
+        self.assertEqual(reason, "secret_scan")
+        self.assertIsNotNone(checkpoint)
+        self.assertNotIn("github_read_progress", checkpoint)
+
+    def test_checkpoint_size_rejection_falls_back_to_restartable_checkpoint(self):
+        build = load_progress_checkpoint_builder()
+        base = {
+            "owner_id": 123, "message_id": 456,
+            "messages": [{"role": "user", "content": "x" * 4_999_700}],
+        }
+        progress = {
+            "chunk_content": "abc", "offset": 0, "repository": "owner/repo",
+            "path": "README.md", "total_chars": 6, "size_bytes": 6,
+            "sha": "c" * 40, "chunks_read": 1,
+        }
+        checkpoint, persisted, reason = build(base, progress, "main")
+        self.assertFalse(persisted)
+        self.assertEqual(reason, "checkpoint_storage_limit")
+        self.assertIsNotNone(checkpoint)
+        self.assertNotIn("github_read_progress", checkpoint)
 
     def test_rejects_checkpoint_over_safe_serialized_size(self):
         checkpoint = normalize({
