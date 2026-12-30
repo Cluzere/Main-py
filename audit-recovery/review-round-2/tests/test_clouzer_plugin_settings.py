@@ -45,6 +45,41 @@ class PluginSettingsDiscordTests(unittest.IsolatedAsyncioTestCase):
         setter.assert_awaited_once_with(123, "github", False)
         parent.refresh.assert_awaited_once()
 
+    async def test_pat_connect_control_is_only_visible_for_github(self):
+        github_view = ui.PluginSettingsView(123, selected="github")
+        box_view = ui.PluginSettingsView(123, selected="box")
+        drive_view = ui.PluginSettingsView(123, selected="google_drive")
+        base_policy = {"mode": "ask_first", "access_level": "read_only"}
+        settings = {
+            "github": {"connected": False, "enabled": True, "policy": base_policy},
+            "box": {"connected": False, "enabled": True, "policy": base_policy},
+            "google_drive": {"connected": None, "enabled": True, "policy": base_policy},
+        }
+        with patch.object(ui, "_user_settings", new=AsyncMock(return_value=settings)):
+            await github_view.render()
+            await box_view.render()
+            await drive_view.render()
+        self.assertIn(github_view.pat_connect_button, github_view.children)
+        self.assertNotIn(box_view.pat_connect_button, box_view.children)
+        self.assertNotIn(drive_view.pat_connect_button, drive_view.children)
+
+    async def test_pat_control_is_removed_when_switching_away_from_github(self):
+        view = ui.PluginSettingsView(123, selected="github")
+        settings = {
+            "github": {"connected": False, "enabled": True,
+                       "policy": {"mode": "allow_all", "access_level": "read_write"}},
+            "box": {"connected": False, "enabled": True,
+                    "policy": {"mode": "ask_first", "access_level": "read_only"}},
+        }
+        with patch.object(ui, "_user_settings", new=AsyncMock(return_value=settings)):
+            await view.render()
+            self.assertIn(view.pat_connect_button, view.children)
+            view.selected = "box"
+            await view.render()
+        self.assertNotIn(view.pat_connect_button, view.children)
+        self.assertEqual(view.mode_select.options[0].label, "Ask First")
+        self.assertTrue(any(option.label == "Allow All" for option in view.mode_select.options))
+
     async def test_box_panel_enables_connect_when_user_is_not_connected(self):
         view = ui.PluginSettingsView(123, selected="box")
         settings = {
