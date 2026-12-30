@@ -156,11 +156,10 @@ async def evaluate_plugin_call(
     *,
     requires_approval: bool,
 ) -> dict[str, Any]:
-    """Enforce access level first, then the separate invocation mode.
+    """Enforce the user's access level and selected invocation mode.
 
-    Read-only blocks every write. Read/write grants write capability but never
-    bypasses the exact-action approval required for mutations. Ask First and
-    Manual ask before every invocation; Allow All auto-allows safe reads only.
+    Read-only blocks writes. Read/write enables writes. Ask First and Manual
+    require an explicit per-action approval; Allow All never prompts.
     """
     required = set(declared_permissions)
     if not required or not required.issubset(PERMISSIONS):
@@ -171,9 +170,9 @@ async def evaluate_plugin_call(
     if "write" in required and policy["access_level"] != "read_write":
         raise PluginPolicyError("Akses plugin disetel ke Hanya membaca; tindakan perubahan ditolak.")
 
+    # The selected mode is authoritative: Allow All means no extra prompt,
+    # while Ask First/Manual always require an explicit approval interaction.
     needs_user_approval = mode in {"ask_first", "manual"}
-    if "write" in required or requires_approval:
-        needs_user_approval = True
 
     return {
         "allowed": True,
