@@ -57,15 +57,14 @@ class GitHubReadPerformanceRegressionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 3)
 
 
-    async def test_resume_crosses_per_attempt_chunk_cap_without_resetting_cumulative_count(self):
+    async def test_single_attempt_reads_beyond_128_chunks_without_manual_resume(self):
         source = "R" * 129_000
         sha = git_blob_sha(source)
         checkpoint = None
-        calls_first = 0
+        calls = []
 
-        async def execute_first(user_id, tool_name, args, session):
-            nonlocal calls_first
-            calls_first += 1
+        async def execute_tool(user_id, tool_name, args, session):
+            calls.append(dict(args))
             offset = args["offset"]
             end = min(len(source), offset + 1000)
             return {
@@ -85,38 +84,19 @@ class GitHubReadPerformanceRegressionTests(unittest.IsolatedAsyncioTestCase):
                 "chunks_read": progress["chunks_read"],
             }
 
-        with self.assertRaisesRegex(RuntimeError, "per sesi"):
-            await read_complete_github_file(
-                execute_first, 123, {"repository": "owner/repo", "path": "big.txt", "max_chars": 1000},
-                None, progress_callback=capture_progress,
-            )
-
-        self.assertEqual(calls_first, 128)
-        self.assertIsNotNone(checkpoint)
-        self.assertEqual(checkpoint["offset"], 128_000)
-        self.assertEqual(checkpoint["chunks_read"], 128)
-
-        calls_resume = []
-        async def execute_resume(user_id, tool_name, args, session):
-            calls_resume.append(dict(args))
-            offset = args["offset"]
-            end = min(len(source), offset + 1000)
-            return {
-                "content": source[offset:end], "offset": offset,
-                "next_offset": end if end < len(source) else None,
-                "total_chars": len(source), "size_bytes": len(source.encode("utf-8")),
-                "sha": sha, "complete": end == len(source), "truncated": end < len(source),
-            }
-
         result = await read_complete_github_file(
-            execute_resume, 123, {"repository": "owner/repo", "path": "big.txt", "max_chars": 1000},
-            None, resume_state=checkpoint,
+            execute_tool, 123, {"repository": "owner/repo", "path": "big.txt", "max_chars": 1000},
+            None, progress_callback=capture_progress,
         )
+
         self.assertTrue(result["complete"])
         self.assertEqual(result["content"], source)
         self.assertEqual(result["chunks_read"], 129)
-        self.assertEqual(len(calls_resume), 1)
-        self.assertEqual(calls_resume[0]["offset"], 128_000)
+        self.assertEqual(len(calls), 129)
+        self.assertEqual(calls[128]["offset"], 128_000)
+        self.assertIsNotNone(checkpoint)
+        self.assertEqual(checkpoint["offset"], len(source))
+        self.assertEqual(checkpoint["chunks_read"], 129)
 
     async def test_single_chunk_read_has_no_continuation_overhead(self):
         source = "small file"
