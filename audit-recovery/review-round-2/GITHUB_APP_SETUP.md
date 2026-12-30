@@ -1,72 +1,40 @@
 # Clouzer GitHub App setup
 
-This is the recommended GitHub integration. It uses one Clouzer-owned GitHub App with per-user installations. A separate Fine-grained PAT alternative is documented in [GITHUB_PAT_SETUP.md](./GITHUB_PAT_SETUP.md); PAT mode is limited to standard repository tools.
+Use one Clouzer-owned GitHub App with per-user installations. The Fine-grained PAT alternative is documented in [GITHUB_PAT_SETUP.md](./GITHUB_PAT_SETUP.md).
 
 ## GitHub App registration
-
 - **App name:** Clouzer Ai
 - **Homepage URL:** https://github.com/Cluzere/Main-py
-- **Setup URL:** Set this in GitHub App settings to the stable named Cloudflare Tunnel callback `https://<your-tunnel-host>/github/callback`. Quick Tunnel (`trycloudflare.com`) is temporary and must not be used for the GitHub App Setup URL.
-- **Webhook:** inactive; no webhook events are required for repository operations.
+- **Setup URL:** Stable public tunnel callback: `https://<your-tunnel-host>/github/callback`. Supported options are an ngrok reserved domain (`NGROK_DOMAIN`) or a named Cloudflare Tunnel. Cloudflare Quick Tunnel URLs are temporary and must not be used here.
+- **Webhook:** inactive; no webhook events are required.
 - **User authorization during installation:** not required.
-- **Repository permissions required by the expanded GitHub workspace:**
-  - Metadata: Read-only
-  - Contents: Read & write
-  - Actions: Read & write (workflow dispatch, run inspection, cancellation/reruns, artifacts)
-  - Workflows: Read & write (create/update workflow YAML under .github/workflows)
-  - Issues: Read & write
-  - Pull requests: Read & write
-  - Checks: Read-only
-  - Commit statuses: Read-only
-  - Administration: Read-only (collaborator access inspection)
+- **Permissions:** Metadata read; Contents read/write; Actions read/write; Workflows read/write; Issues read/write; Pull requests read/write; Checks read; Commit statuses read; Administration read.
 - **Subscribe to events:** none.
-- **Installation scope:** Any account, so each Discord user can install it on their own account or organization and select only the repositories Clouzer may access.
+- **Installation scope:** Any account.
 
-The Setup URL is a public HTTPS route to the bot's `/github/callback` handler, forwarded by Cloudflare Tunnel to the bot's local HTTP listener. The listener port must never appear in the public URL. The named Tunnel hostname must remain stable and the GitHub App Setup URL must match it exactly.
+The Setup URL forwards to the bot's `/github/callback` handler. The local listener port must not appear in the public URL. Enable **Redirect on update** under GitHub App → Post installation.
 
-**Important for existing installations:** enable **Redirect on update** in the GitHub App settings under **Post installation**. GitHub only redirects after an installation update when this option is enabled. When a user connects an App that is already installed, the installation page must complete an update (for example, save the repository selection) so GitHub invokes the Setup URL and returns the one-time `state`. Without this setting, the Discord-to-GitHub account mapping cannot be created by this setup-URL flow.
+## Bot environment
+Add `cryptography` and `pyngrok` to the bot service runtime requirements before enabling Connect. Set environment variables in the bot service, never in Git:
+- `GITHUB_APP_ID`: numeric App ID.
+- `GITHUB_APP_SLUG`: exact App slug.
+- `NGROK_AUTHTOKEN`: secret ngrok account token.
+- `NGROK_DOMAIN`: reserved static hostname only, without scheme.
+- Alternative named Cloudflare: `CLOUDFLARE_TUNNEL_TOKEN` and `CLOUZER_PUBLIC_OAUTH_URL`.
 
-## CLOUZER bot environment
+The bot derives `GITHUB_APP_SETUP_URL` as the selected stable tunnel URL plus `/github/callback` after public `/health` verification. ngrok takes priority when both ngrok variables are present; otherwise a named Cloudflare Tunnel is used when configured. Quick Tunnel is diagnostic-only.
 
-Add `cryptography` to the host's `/home/container/requirements.txt` before enabling Connect. Set the following values in the **bot service** environment (never in Git):
+Keep `GITHUB_APP_PRIVATE_KEY_BASE64` secret. Persist `GITHUB_APP_INSTALLATIONS_FILE` and optional `GITHUB_APP_PENDING_FILE` outside the repository. Never commit private keys or share them in chat.
 
-- `GITHUB_APP_ID`: numeric App ID (not Client ID).
-- `GITHUB_APP_SLUG`: exact slug from the GitHub App page URL.
-- `CLOUDFLARE_TUNNEL_TOKEN`: Cloudflare Tunnel token for the named tunnel.
-- `CLOUZER_PUBLIC_OAUTH_URL`: stable HTTPS origin assigned to that named tunnel (for example `https://oauth.example.com`).
+## User flow
+1. Open `/plugin` and select GitHub.
+2. Connect creates a one-time state bound to the Discord user.
+3. GitHub lets the user choose an account and repositories.
+4. GitHub redirects to the Setup URL; the callback consumes the state and binds the installation.
+5. Connected status comes from the installation mapping.
+6. Disconnect removes that user's local mapping.
 
-The bot derives `GITHUB_APP_SETUP_URL` at startup as `CLOUZER_PUBLIC_OAUTH_URL + /github/callback` only after the named Tunnel passes its public health check. The GitHub App's Setup URL in GitHub settings must be set to that exact derived URL.
-- `GITHUB_APP_PRIVATE_KEY_BASE64`: base64-encoded contents of the downloaded PEM private key. This avoids newline handling issues. Keep it secret.
-- `GITHUB_APP_INSTALLATIONS_FILE`: `/home/container/github_app_installations.json` so mappings survive process restarts and do not depend on the working directory.
-- `GITHUB_APP_PENDING_FILE` (optional): `/home/container/github_app_pending.json`. If omitted, the pending-state file is created beside the installations file. This persists the one-time Discord-to-GitHub callback state across a bot restart during the installation flow.
-
-Alternatively, use `GITHUB_APP_PRIVATE_KEY` with the PEM contents and preserved newlines instead of the base64 variable. Set only one private-key variable.
-
-Never commit the private key or paste it into Discord/chat. Installation access tokens are minted on demand, cached in memory briefly, and never written to disk. The local JSON file stores only Discord-user-to-installation mappings.
-
-For the alternative encrypted Fine-grained PAT connection, configure `GITHUB_PAT_ENCRYPTION_KEY` and `GITHUB_PAT_STORE_FILE` as described in [GITHUB_PAT_SETUP.md](./GITHUB_PAT_SETUP.md). The PAT key must remain stable across restarts. PAT login does not use this callback.
-
-## User flow and safety boundary
-
-1. A user opens `/plugin` and selects GitHub.
-2. Connect creates a random one-time state bound to that Discord user for up to 10 minutes.
-3. GitHub asks the user to choose an account/organization and repositories.
-4. GitHub redirects to the Setup URL. The callback consumes the state, verifies the installation with the App credentials, and binds it to the initiating Discord user.
-5. The plugin panel derives Connected status from the installation mapping, not a manually editable UI flag.
-6. Disconnect removes only that Discord user's local mapping and cached token. To revoke the GitHub-side installation too, uninstall Clouzer from GitHub Settings → Applications → Installed GitHub Apps.
-
-Available model tools (59 total at this release):
-- Repository/code: installed repository listing, repository metadata, recursive Git tree, directory browsing, file read/create/update/delete, code search, branch/commit/issue/PR search, branches, commits, compare, tags, and releases.
-- GitHub Actions/CI: workflow discovery, workflow dispatch, run listing/details, bounded wait/polling, job listing, job logs, reruns, artifact listing, and temporary artifact download URLs. This supports APK builds when the target repository already has a compatible Android workflow (or Clouzer creates one with Workflows: write).
-- Pull requests/reviews: list/read PRs and changed files, create/update/merge PRs, inspect reviews/comments, submit reviews, and request reviewers.
-- Issues: search/list/read/create/update/comment, labels, and collaborator access inspection.
-- Checks: check runs, combined commit status, and API rate-limit inspection.
-- Not exposed: secrets, arbitrary API URLs, organization administration, changing repository security settings, or direct writes to the default branch through file operations.
-
-Every mutation requires one-time DM approval bound to the Discord user and exact tool arguments. Allow All never bypasses write confirmation. File edits must target a working branch and use the latest blob SHA. Installation tokens are minted per operation using the narrow permission profile required by that tool; workflow-file changes additionally require Workflows: write.
+Every mutation requires one-time DM approval. File edits must target a working branch and use the latest blob SHA.
 
 ## Operational checks
-
-Before asking users to Connect, confirm all four required GitHub App settings are present, `cryptography` imports in the running Python environment, the callback route is reachable over HTTPS, and the installation mapping path is writable. The OAuth listener and `cloudflared` are started by the existing bot process; code and environment changes do not take effect in an already-running process until a controlled restart. Do not restart production without explicit authorization.
-
-Do not change the existing X Systems startup command as part of this setup.
+Verify the GitHub App settings, `cryptography` and `pyngrok` imports, public callback reachability, and writable persistence paths. Tunnel and listener start inside the bot process. Changes require a controlled restart; production must not be restarted without explicit authorization.
