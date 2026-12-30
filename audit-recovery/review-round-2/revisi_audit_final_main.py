@@ -203,9 +203,9 @@ def _env_bool(name: str, default: bool = False) -> bool:
 MAX_VISION_IMAGES_PER_TURN = _env_int_capped("MAX_VISION_IMAGES_PER_TURN", 10, minimum=1, maximum=10)
 MAX_GITHUB_READ_CONTEXT_CHARS = _env_int_capped("MAX_GITHUB_READ_CONTEXT_CHARS", 700_000, minimum=32_000, maximum=1_500_000)
 # GitHub orchestration uses fixed minimum budgets: ENV overrides cannot silently
-# restore the old 16-round/64-call ceiling or lower the 64-round/256-call targets.
-MAX_GITHUB_ORCHESTRATION_ROUNDS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_ROUNDS", 64, minimum=64, maximum=64)
-MAX_GITHUB_ORCHESTRATION_CALLS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_CALLS", 256, minimum=256, maximum=256)
+# restore old orchestration ceilings or lower the enforced 128-round/512-call targets.
+MAX_GITHUB_ORCHESTRATION_ROUNDS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_ROUNDS", 128, minimum=128, maximum=128)
+MAX_GITHUB_ORCHESTRATION_CALLS = _env_int_capped("MAX_GITHUB_ORCHESTRATION_CALLS", 512, minimum=512, maximum=512)
 
 
 def _env_id_set(name: str) -> frozenset[int]:
