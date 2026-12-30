@@ -430,23 +430,44 @@ def github_read_request_metadata(request_text: str) -> tuple[bool, set[str]]:
 
 
 
-def github_read_is_selective_request(request_text: str) -> bool:
-    """True only when the user explicitly asks for a bounded part of a file."""
+def github_read_is_explicit_full_file_request(request_text: str) -> bool:
+    """Return true only for an affirmative, non-negated whole-file request."""
     text = request_text if isinstance(request_text, str) else str(request_text or "")
-    explicit_full = re.search(
-        r"\b(?:entire|whole|full|complete)\s+(?:the\s+)?file\b"
-        r"|\b(?:seluruh|segenap)\s+file\b"
-        r"|\bfile\s+(?:secara\s+)?(?:lengkap|penuh)\b",
-        text, re.I,
+    positive_text = re.sub(
+        r"\b(?:jangan|tidak|dilarang|do not|don't|never|without|tanpa)\b.*?(?=,|[.;\n]|\b(?:tapi|tetapi|but|however|melainkan)\b|$)",
+        " ",
+        text,
+        flags=re.I,
     )
-    if explicit_full:
+    patterns = (
+        r"\b(?:entire|whole|full|complete)\s+(?:the\s+)?file\b",
+        r"\b(?:seluruh|segenap)\s+file\b",
+        r"\bfile\s+(?:secara\s+)?(?:lengkap|penuh)\b",
+        r"\bfull[\s-]*file\s+(?:read|reading|content|source)\b",
+        r"\b(?:read|baca|membaca)\s+(?:the\s+)?(?:entire|whole|full|complete)\s+file\b",
+        r"\b(?:baca|membaca)\s+(?:seluruh|segenap)\s+file\b",
+    )
+    return any(re.search(pattern, positive_text, re.I) for pattern in patterns)
+
+
+def github_read_is_selective_request(request_text: str) -> bool:
+    """True when the user asks for bounded content or explicitly forbids a full read."""
+    text = request_text if isinstance(request_text, str) else str(request_text or "")
+    if re.search(
+        r"\b(?:jangan|tidak|dilarang|do not|don't|never|without|tanpa)\b.{0,140}\b(?:EOF|full[\s-]*file|entire file|whole file|seluruh file|full read)\b",
+        text, re.I,
+    ):
+        return True
+    if github_read_is_explicit_full_file_request(text):
         return False
     patterns = (
-        r"\b(?:selective(?:ly)?|specific|particular|relevant|targeted)\b.{0,100}\b(?:section|part|function|method|class|line|range|snippet|block)\b",
+        r"\b(?:selective(?:ly)?|specific|particular|relevant|targeted)\b.{0,100}\b(?:section|part|function|method|class|line|range|snippet|block|blok)\b",
         r"\b(?:function|method|class|fungsi|metode|kelas)\s+[A-Za-z_][A-Za-z0-9_]*",
+        r"\b(?:definition|definisi)\s+(?:of\s+)?(?:function|method|class|fungsi|metode|kelas)\b.{0,80}\b(?:related|relevant|terkait|tertentu|specific)\b",
         r"\b(?:lines?|baris)\s*#?\s*\d+(?:\s*(?:-|–|to|sampai)\s*#?\s*\d+)?",
-        r"\b(?:section|part|bagian|rentang|range|snippet|potongan|cuplikan)\b",
-        r"\b(?:only|hanya|cuma)\b.{0,80}\b(?:function|method|class|section|part|lines?|baris|bagian)\b",
+        r"\b(?:section|part|bagian|rentang|range|snippet|potongan|cuplikan|block|blok)\b",
+        r"\b(?:minimum|minimal)\s+(?:context|konteks)\b|\b(?:context|konteks)\s+(?:minimum|minimal)\b",
+        r"\b(?:only|hanya|cuma)\b.{0,80}\b(?:function|method|class|section|part|lines?|baris|bagian|block|blok)\b",
     )
     return any(re.search(pattern, text, re.I) for pattern in patterns)
 
