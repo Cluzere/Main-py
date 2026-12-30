@@ -53,6 +53,7 @@ from clouzer_github_read import (
     GitHubReadContextBudgetExceeded,
     github_read_request_metadata,
     github_read_is_selective_request,
+    github_read_is_explicit_full_file_request,
     normalize_github_read_resume_state,
     github_requested_file_matches,
     select_github_read_recovery_tools,
@@ -7843,7 +7844,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     segment_path = str(github_args.get("path") or "").replace("\\", "/").strip("/").casefold()
                                     explicitly_requested_full_file = (
                                         github_read_intent
-                                        and not github_read_is_selective_request(github_user_request_text)
+                                        and github_read_is_explicit_full_file_request(github_user_request_text)
                                         and any(
                                             github_requested_file_matches(requested_path, segment_path)
                                             for requested_path in requested_file_paths
