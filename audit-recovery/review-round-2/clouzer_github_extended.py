@@ -261,7 +261,11 @@ def _schema_for(name: str, spec: tuple) -> dict[str, Any]:
         elif key == "sort":
             props[key] = {"type":"string","enum":["created","updated","comments"]}
         elif key == "merge_method":
-            props[key] = {"type":"string","enum":["merge","squash","rebase"],"default":"merge"}
+            if name == "github_enable_auto_merge":
+                # GraphQL PullRequestMergeMethod is an uppercase enum; unlike REST.
+                props[key] = {"type":"string","enum":["MERGE","SQUASH","REBASE"],"default":"SQUASH"}
+            else:
+                props[key] = {"type":"string","enum":["merge","squash","rebase"],"default":"merge"}
         else:
             max_len = 10000 if key in {"body","query","message"} else 500
             props[key] = {"type":"string","minLength":1,"maxLength":max_len}
