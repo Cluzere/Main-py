@@ -1,4 +1,5 @@
 import ast
+import asyncio
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,93 +11,133 @@ def load_permission_gate():
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     node = next(
         item for item in tree.body
-        if isinstance(item, ast.FunctionDef)
+        if isinstance(item, ast.AsyncFunctionDef)
         and item.name == "_can_manage_channel_settings"
     )
     module = ast.Module(body=[node], type_ignores=[])
-    namespace = {"discord": SimpleNamespace(Interaction=object)}
+    namespace = {
+        "discord": SimpleNamespace(Interaction=object),
+        "logging": SimpleNamespace(exception=lambda *args, **kwargs: None,
+                                   warning=lambda *args, **kwargs: None),
+    }
     exec(compile(module, str(SOURCE), "exec"), namespace)
     return namespace[node.name]
+
+
+def perms(*, manage_channels=False, administrator=False):
+    return SimpleNamespace(
+        manage_channels=manage_channels,
+        administrator=administrator,
+    )
+
+
+def role(name, *, manage_channels=False, administrator=False, role_id=0):
+    return SimpleNamespace(
+        id=role_id,
+        name=name,
+        permissions=perms(
+            manage_channels=manage_channels,
+            administrator=administrator,
+        ),
+    )
 
 
 class ChannelPermissionGateTests(unittest.TestCase):
     def setUp(self):
         self.check = load_permission_gate()
 
-    @staticmethod
-    def role(*, manage_channels=False, administrator=False, name="role"):
-        return SimpleNamespace(
-            name=name,
-            permissions=SimpleNamespace(
-                manage_channels=manage_channels,
-                administrator=administrator,
-            ),
+    def run_check(self, interaction):
+        return asyncio.run(self.check(interaction))
+
+    def interaction(self, *, roles=(), aggregate=None, owner_id=1, user_id=2,
+                    interaction_member=None, cached_member=None, fetched_member=None):
+        user = SimpleNamespace(id=user_id)
+        guild = SimpleNamespace(
+            id=77,
+            owner_id=owner_id,
+            get_member=lambda _user_id: cached_member,
         )
 
-    def interaction(self, *, owner_id=1, user_id=2, roles=None,
-                    aggregate_manage=False, aggregate_admin=False,
-                    include_roles=True, channel_manage=False):
-        user = SimpleNamespace(
+        async def fetch_member(_user_id):
+            if isinstance(fetched_member, Exception):
+                raise fetched_member
+            return fetched_member
+
+        guild.fetch_member = fetch_member
+        member = SimpleNamespace(
             id=user_id,
-            guild_permissions=SimpleNamespace(
-                manage_channels=aggregate_manage,
-                administrator=aggregate_admin,
-            ),
-        )
-        if include_roles:
-            user.roles = list(roles or ())
-        # A channel overwrite must not be consulted for this guild-level gate.
-        channel = SimpleNamespace(
-            permissions_for=lambda _member: SimpleNamespace(
-                manage_channels=channel_manage,
-                administrator=False,
-            )
+            roles=list(roles),
+            guild_permissions=aggregate or perms(),
         )
         return SimpleNamespace(
-            guild=SimpleNamespace(owner_id=owner_id),
+            guild=guild,
             user=user,
-            channel=channel,
+            member=interaction_member if interaction_member is not None else member,
         )
 
-    def test_admin_role_grants_even_when_printilan_role_has_no_permission(self):
+    def test_admin_plus_printilan_roles_grant_access(self):
         interaction = self.interaction(roles=[
-            self.role(name="Printilan"),
-            self.role(manage_channels=True, name="Admin"),
+            role("Printilan"),
+            role("Admin", manage_channels=True),
         ])
-        self.assertTrue(self.check(interaction))
+        self.assertTrue(self.run_check(interaction))
 
-    def test_permission_is_independent_of_role_order(self):
+    def test_role_order_does_not_change_access(self):
         interaction = self.interaction(roles=[
-            self.role(manage_channels=True, name="Admin"),
-            self.role(name="Printilan"),
+            role("Admin", administrator=True),
+            role("Printilan"),
         ])
-        self.assertTrue(self.check(interaction))
+        self.assertTrue(self.run_check(interaction))
 
-    def test_administrator_role_grants_access(self):
-        self.assertTrue(self.check(self.interaction(
-            roles=[self.role(administrator=True, name="Admin")]
-        )))
+    def test_interaction_member_is_used_when_user_is_plain_user(self):
+        member = SimpleNamespace(
+            roles=[role("Admin", manage_channels=True)],
+            guild_permissions=perms(),
+        )
+        interaction = self.interaction(interaction_member=member)
+        self.assertTrue(self.run_check(interaction))
 
-    def test_channel_overwrite_cannot_cancel_role_grant(self):
-        self.assertTrue(self.check(self.interaction(
-            roles=[self.role(manage_channels=True, name="Admin")],
-            channel_manage=False,
-        )))
+    def test_guild_cache_member_is_used_when_interaction_member_missing(self):
+        member = SimpleNamespace(
+            roles=[role("Admin", manage_channels=True)],
+            guild_permissions=perms(),
+        )
+        interaction = self.interaction(interaction_member=None)
+        interaction.member = None
+        interaction.guild.get_member = lambda _user_id: member
+        self.assertTrue(self.run_check(interaction))
+
+    def test_api_fetch_member_is_used_on_cache_miss(self):
+        member = SimpleNamespace(
+            roles=[role("Admin", administrator=True)],
+            guild_permissions=perms(),
+        )
+        interaction = self.interaction(interaction_member=None, fetched_member=member)
+        interaction.member = None
+        self.assertTrue(self.run_check(interaction))
+
+    def test_aggregate_guild_permission_grants_access(self):
+        interaction = self.interaction(
+            roles=[role("Printilan")],
+            aggregate=perms(manage_channels=True),
+        )
+        self.assertTrue(self.run_check(interaction))
 
     def test_owner_grants_access_without_role_permission(self):
-        self.assertTrue(self.check(self.interaction(
-            owner_id=2, user_id=2, roles=[self.role(name="Printilan")]
-        )))
-
-    def test_aggregate_permission_fallback_when_roles_are_unavailable(self):
-        self.assertTrue(self.check(self.interaction(
-            include_roles=False, aggregate_manage=True
-        )))
+        interaction = self.interaction(owner_id=2, user_id=2)
+        self.assertTrue(self.run_check(interaction))
 
     def test_member_without_permission_is_denied(self):
-        self.assertFalse(self.check(self.interaction(
-            roles=[self.role(name="Printilan")]
-        )))
+        interaction = self.interaction(roles=[role("Printilan")])
+        self.assertFalse(self.run_check(interaction))
+
+    def test_failed_member_fetch_fails_closed(self):
+        interaction = self.interaction(
+            interaction_member=None,
+            fetched_member=RuntimeError("API unavailable"),
+        )
+        interaction.member = None
+        self.assertFalse(self.run_check(interaction))
 
 
 if __name__ == "__main__":
