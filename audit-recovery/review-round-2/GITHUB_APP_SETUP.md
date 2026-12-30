@@ -22,7 +22,7 @@ This is the recommended GitHub integration. It uses one Clouzer-owned GitHub App
 - **Subscribe to events:** none.
 - **Installation scope:** Any account, so each Discord user can install it on their own account or organization and select only the repositories Clouzer may access.
 
-The Setup URL is a public HTTPS route to the bot's `/github/callback` handler, forwarded by Cloudflare Tunnel to the bot's local HTTP listener. The listener port must never appear in the public URL. The named Tunnel hostname must remain stable and the GitHub App Setup URL must match it exactly.
+The Setup URL is a public HTTPS route to the bot's `/github/callback` handler, forwarded by ngrok or Cloudflare Tunnel to the bot's local HTTP listener. The listener port must never appear in the public URL. The selected stable tunnel hostname must remain unchanged and the GitHub App Setup URL must match it exactly.
 
 **Important for existing installations:** enable **Redirect on update** in the GitHub App settings under **Post installation**. GitHub only redirects after an installation update when this option is enabled. When a user connects an App that is already installed, the installation page must complete an update (for example, save the repository selection) so GitHub invokes the Setup URL and returns the one-time `state`. Without this setting, the Discord-to-GitHub account mapping cannot be created by this setup-URL flow.
 
@@ -32,8 +32,9 @@ Add `cryptography` and `pyngrok` to the host's `/home/container/requirements.txt
 
 - `GITHUB_APP_ID`: numeric App ID (not Client ID).
 - `GITHUB_APP_SLUG`: exact slug from the GitHub App page URL.
-- `CLOUDFLARE_TUNNEL_TOKEN`: Cloudflare Tunnel token for the named tunnel.
-- `CLOUZER_PUBLIC_OAUTH_URL`: stable HTTPS origin assigned to that named tunnel (for example `https://oauth.example.com`).
+- `NGROK_AUTHTOKEN`: ngrok account authentication token (secret).
+- `NGROK_DOMAIN`: the reserved static hostname assigned to your ngrok account (hostname only, no `https://`).
+- **Alternative Cloudflare named tunnel:** `CLOUDFLARE_TUNNEL_TOKEN` and `CLOUZER_PUBLIC_OAUTH_URL`.
 
 The bot derives `GITHUB_APP_SETUP_URL` at startup as the selected stable tunnel URL plus `/github/callback`, only after the public `/health` endpoint is verified. ngrok takes priority when both `NGROK_AUTHTOKEN` and `NGROK_DOMAIN` are configured; otherwise the bot uses a named Cloudflare Tunnel when configured, or a diagnostic-only Quick Tunnel.
 - `GITHUB_APP_PRIVATE_KEY_BASE64`: base64-encoded contents of the downloaded PEM private key. This avoids newline handling issues. Keep it secret.
