@@ -540,10 +540,10 @@ def github_read_is_contextual_selective_request(
     if github_read_is_selective_request(text):
         return True
     investigative_action = re.search(
-        r"\\b(?:audit|review|debug|diagnos(?:e|is)|trace|locate|find|explain|"
+        r"\b(?:audit|review|debug|diagnos(?:e|is)|trace|locate|find|explain|"
         r"why|investigate|inspect|check|verify|fix|repair|optimi[sz]e|"
         r"anal(?:y[sz]e|isis)|periksa|cek|telusuri|jelaskan|analisis|"
-        r"debugging|troubleshoot)\\b",
+        r"debugging|troubleshoot)\b",
         text,
         re.I,
     )
