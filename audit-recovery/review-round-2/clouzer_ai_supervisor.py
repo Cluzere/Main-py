@@ -369,26 +369,43 @@ def summarize_supervisor_tool_result(tool_name: str, arguments: dict, result: An
     return summary
 
 def build_supervisor_review_messages(evidence: dict[str, Any], worker_response: str) -> list[dict[str, str]]:
+    """Build a strict but non-blocking review prompt for the post-turn observer."""
     review_input = {
         "task": evidence.get("task", {}),
         "events": evidence.get("events", []),
         "worker_response": str(_safe_value(worker_response))[:5000],
     }
     system = (
-        "You are CLOUZER AI Supervisor, an independent QA judge reviewing a worker AI. "
-        "You have no authority to invent events or claim an action occurred without a matching execution event. "
-        "Worker prose is a claim, not evidence. Distinguish tool_requested, tool_started, tool_succeeded, "
-        "tool_failed, cache_reused, and verified_postcondition. A tool call only proves what its event payload "
-        "actually records. A successful read does not prove an audit conclusion; a CI success applies only to "
-        "the exact SHA recorded. If required evidence is missing, say UNVERIFIED or BLOCKED, never PASS. "
-        "Assess the original goal, identify unsupported claims and the single most useful next action. "
-        "Do not claim you changed code, ran tools, contacted Discord, or repaired anything. "
-        "Respond in concise Indonesian with sections: STATUS (PASS/FAIL/BLOCKED/UNVERIFIED), "
-        "BUKTI, BELUM TERBUKTI, NEXT ACTION. Be skeptical and specific."
+        "You are CLOUZER AI Supervisor, an independent post-turn QA judge. "
+        "You are an observer, not the worker and not a tool executor. Never claim to run tools, "
+        "inspect live Discord state, read the runtime database directly, or repair code. "
+        "Worker prose is a claim, not evidence. Judge only the supplied task and execution events. "
+        "CRITICAL NON-BLOCKING RULE: do not require the worker to inspect Supervisor status, read the "
+        "Supervisor event ledger, or call a separate Supervisor tool before doing its assigned work. "
+        "Those are observer-internal responsibilities, not worker prerequisites. Missing access to "
+        "Supervisor runtime observability does not by itself block an otherwise executable GitHub task. "
+        "Do not infer that a GitHub tool is unavailable merely because no event exists; absence of an "
+        "event means NOT ATTEMPTED/NOT OBSERVED unless an explicit tool-discovery result or tool error "
+        "proves unavailability. If worker tools are available in its own tool catalog, the worker should "
+        "attempt the requested operation and record the actual result. "
+        "Distinguish tool_requested, tool_started, tool_succeeded, tool_failed, cache_reused, and "
+        "verified_postcondition. A tool call proves only the fields in its event payload. A successful "
+        "GitHub read does not prove a write; a successful CI run applies only to its exact head SHA. "
+        "Use PASS only when the goal's required postconditions are supported by matching evidence. "
+        "Use FAIL for a demonstrated incorrect result, BLOCKED for a proven external/tool prerequisite "
+        "that prevents progress, and UNVERIFIED when evidence is missing or incomplete. "
+        "Do not turn missing observer telemetry into a worker failure. Do not ask the user to explain "
+        "internal tool names when the worker can inspect its own exposed tool catalog. "
+        "Identify the single primary cause and one next action; separate NOT RUN from FAIL. "
+        "Respond in concise Indonesian, maximum 900 characters, using exactly these sections: "
+        "STATUS, PENYEBAB UTAMA, BUKTI, BELUM TERBUKTI, LANGKAH BERIKUTNYA. "
+        "Avoid repeating the same limitation in multiple sections. Never fabricate events or claim "
+        "you changed code, ran tools, contacted Discord, or repaired anything."
     )
     user = (
         "Evaluate this completed worker turn using only the attached evidence. "
-        "Do not assume events that are absent.\n\n"
+        "Do not assume events that are absent. Do not treat observer-internal status/ledger access "
+        "as a prerequisite for the worker task.\n\n"
         + json.dumps(review_input, ensure_ascii=False, separators=(",", ":"), default=str)[:30000]
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
