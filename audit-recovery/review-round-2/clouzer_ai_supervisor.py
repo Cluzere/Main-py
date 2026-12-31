@@ -1,0 +1,361 @@
+"""Independent, evidence-led observer for supervised CLOUZER Discord sessions.
+
+This module records bounded, redacted execution telemetry and prepares an isolated
+review request for a second model call. It never executes worker tools or mutates
+repositories. The caller owns authorization and all production safety gates.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+_DEFAULT_DB = Path(
+    os.getenv("CLOUZER_SUPERVISOR_DB", "").strip()
+    or (Path(__file__).resolve().parent / "clouzer_supervisor.sqlite3")
+)
+_MAX_EVENTS_PER_TASK = 160
+_MAX_TASKS_RETAINED = 500
+_TASK_RETENTION_SECONDS = 30 * 86400
+_MAX_PAYLOAD_CHARS = 12_000
+_SENSITIVE_KEY = re.compile(
+    r"(?:token|secret|password|authorization|private.?key|api.?key|cookie|credential)",
+    re.I,
+)
+_SECRET_PATTERNS = (
+    (re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*"), "Bearer [REDACTED]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+)
+
+
+def _db_path(db_path: str | os.PathLike[str] | None = None) -> str:
+    return str(Path(db_path) if db_path is not None else _DEFAULT_DB)
+
+
+def _connect(db_path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
+    path = _db_path(db_path)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=8.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=8000")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS supervisor_channels (
+            guild_id INTEGER NOT NULL,
+            channel_id INTEGER NOT NULL,
+            owner_id INTEGER NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (guild_id, channel_id)
+        );
+        CREATE TABLE IF NOT EXISTS supervisor_tasks (
+            task_id TEXT PRIMARY KEY,
+            guild_id INTEGER NOT NULL,
+            channel_id INTEGER NOT NULL,
+            owner_id INTEGER NOT NULL,
+            goal TEXT NOT NULL,
+            status TEXT NOT NULL,
+            started_at REAL NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS supervisor_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            payload_json TEXT NOT NULL,
+            UNIQUE(task_id, seq),
+            FOREIGN KEY(task_id) REFERENCES supervisor_tasks(task_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_supervisor_events_task_seq
+            ON supervisor_events(task_id, seq);
+        """
+    )
+    return conn
+
+
+def _safe_value(value: Any, key: str = "", depth: int = 0) -> Any:
+    if _SENSITIVE_KEY.search(key or ""):
+        return "[REDACTED]"
+    if depth > 5:
+        return "[DEPTH_LIMIT]"
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        text = value[:5000]
+        for pattern, replacement in _SECRET_PATTERNS:
+            text = pattern.sub(replacement, text)
+        return text
+    if isinstance(value, dict):
+        safe = {}
+        for index, (child_key, child_value) in enumerate(value.items()):
+            if index >= 80:
+                safe["_truncated"] = True
+                break
+            safe[str(child_key)[:120]] = _safe_value(child_value, str(child_key), depth + 1)
+        return safe
+    if isinstance(value, (list, tuple, set)):
+        return [_safe_value(item, key, depth + 1) for item in list(value)[:80]]
+    return str(type(value).__name__)
+
+
+def _json_payload(payload: Any) -> str:
+    safe = _safe_value(payload)
+    encoded = json.dumps(safe, ensure_ascii=False, separators=(",", ":"), default=str)
+    if len(encoded) > _MAX_PAYLOAD_CHARS:
+        encoded = json.dumps(
+            {"truncated": True, "preview": encoded[:_MAX_PAYLOAD_CHARS - 100]},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    return encoded
+
+
+def _set_channel(guild_id: int, channel_id: int, owner_id: int, enabled: bool, db_path=None) -> bool:
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO supervisor_channels(guild_id, channel_id, owner_id, enabled, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(guild_id, channel_id) DO UPDATE SET
+                owner_id=excluded.owner_id, enabled=excluded.enabled, updated_at=excluded.updated_at
+            """,
+            (int(guild_id), int(channel_id), int(owner_id), int(bool(enabled)), time.time()),
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+async def configure_supervisor_channel(
+    guild_id: int, channel_id: int, owner_id: int, enabled: bool, db_path=None
+) -> bool:
+    try:
+        return await asyncio.to_thread(_set_channel, guild_id, channel_id, owner_id, enabled, db_path)
+    except Exception:
+        return False
+
+
+def _channel_owner(guild_id: int, channel_id: int, db_path=None):
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT owner_id FROM supervisor_channels WHERE guild_id=? AND channel_id=? AND enabled=1",
+            (int(guild_id), int(channel_id)),
+        ).fetchone()
+        return int(row["owner_id"]) if row else None
+    finally:
+        conn.close()
+
+
+async def get_supervisor_channel_owner(guild_id: int, channel_id: int, db_path=None):
+    try:
+        return await asyncio.to_thread(_channel_owner, guild_id, channel_id, db_path)
+    except Exception:
+        return None
+
+
+def _start_task(guild_id: int, channel_id: int, owner_id: int, goal: str, db_path=None) -> str:
+    task_id = uuid.uuid4().hex
+    now = time.time()
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            """
+            INSERT INTO supervisor_tasks(task_id,guild_id,channel_id,owner_id,goal,status,started_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?)
+            """,
+            (task_id, int(guild_id), int(channel_id), int(owner_id), str(_safe_value(goal))[:5000],
+             "worker_running", now, now),
+        )
+        conn.commit()
+        # Keep the local event store bounded across restarts and long-running use.
+        cutoff = now - _TASK_RETENTION_SECONDS
+        stale_ids = [
+            row["task_id"] for row in conn.execute(
+                "SELECT task_id FROM supervisor_tasks WHERE started_at < ?", (cutoff,)
+            ).fetchall()
+        ]
+        overflow_ids = [
+            row["task_id"] for row in conn.execute(
+                "SELECT task_id FROM supervisor_tasks ORDER BY started_at DESC LIMIT -1 OFFSET ?",
+                (_MAX_TASKS_RETAINED,),
+            ).fetchall()
+        ]
+        expired_ids = list(dict.fromkeys(stale_ids + overflow_ids))
+        if expired_ids:
+            conn.executemany("DELETE FROM supervisor_events WHERE task_id=?", [(item,) for item in expired_ids])
+            conn.executemany("DELETE FROM supervisor_tasks WHERE task_id=?", [(item,) for item in expired_ids])
+            conn.commit()
+    finally:
+        conn.close()
+    _record_event(task_id, "supervisor.task.started", {"goal": goal}, db_path)
+    return task_id
+
+
+async def start_supervisor_task(
+    guild_id: int, channel_id: int, owner_id: int, goal: str, db_path=None
+):
+    try:
+        return await asyncio.to_thread(_start_task, guild_id, channel_id, owner_id, goal, db_path)
+    except Exception:
+        return None
+
+
+def _record_event(task_id: str, event_type: str, payload: Any, db_path=None) -> bool:
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(seq),0)+1 AS next_seq FROM supervisor_events WHERE task_id=?",
+            (str(task_id),),
+        ).fetchone()
+        seq = int(row["next_seq"])
+        conn.execute(
+            "INSERT INTO supervisor_events(task_id,seq,event_type,created_at,payload_json) VALUES (?,?,?,?,?)",
+            (str(task_id), seq, str(event_type)[:100], time.time(), _json_payload(payload)),
+        )
+        if seq > _MAX_EVENTS_PER_TASK:
+            conn.execute(
+                "DELETE FROM supervisor_events WHERE task_id=? AND seq<=?",
+                (str(task_id), seq - _MAX_EVENTS_PER_TASK),
+            )
+        conn.execute(
+            "UPDATE supervisor_tasks SET updated_at=? WHERE task_id=?",
+            (time.time(), str(task_id)),
+        )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+async def record_supervisor_event(task_id: str | None, event_type: str, payload: Any, db_path=None) -> bool:
+    if not task_id:
+        return False
+    try:
+        return await asyncio.to_thread(_record_event, task_id, event_type, payload, db_path)
+    except Exception:
+        return False
+
+
+def _finish_worker_task(task_id: str, status: str, worker_response: str, db_path=None) -> bool:
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE supervisor_tasks SET status=?, updated_at=? WHERE task_id=?",
+            (str(status)[:40], time.time(), str(task_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return _record_event(
+        task_id,
+        "worker.turn.finished",
+        {"status": status, "response": worker_response[:5000]},
+        db_path,
+    )
+
+
+async def finish_supervisor_worker_task(task_id: str | None, status: str, worker_response: str, db_path=None):
+    if not task_id:
+        return False
+    try:
+        return await asyncio.to_thread(_finish_worker_task, task_id, status, worker_response, db_path)
+    except Exception:
+        return False
+
+
+def _load_evidence(task_id: str, db_path=None) -> dict[str, Any]:
+    conn = _connect(db_path)
+    try:
+        task = conn.execute(
+            "SELECT task_id,guild_id,channel_id,owner_id,goal,status,started_at,updated_at FROM supervisor_tasks WHERE task_id=?",
+            (str(task_id),),
+        ).fetchone()
+        if task is None:
+            return {}
+        rows = conn.execute(
+            "SELECT seq,event_type,created_at,payload_json FROM supervisor_events WHERE task_id=? ORDER BY seq LIMIT ?",
+            (str(task_id), _MAX_EVENTS_PER_TASK),
+        ).fetchall()
+        return {
+            "task": dict(task),
+            "events": [
+                {
+                    "seq": int(row["seq"]),
+                    "event_type": row["event_type"],
+                    "created_at": float(row["created_at"]),
+                    "payload": json.loads(row["payload_json"]),
+                }
+                for row in rows
+            ],
+        }
+    finally:
+        conn.close()
+
+
+async def load_supervisor_evidence(task_id: str, db_path=None):
+    try:
+        return await asyncio.to_thread(_load_evidence, task_id, db_path)
+    except Exception:
+        return {}
+
+
+def summarize_supervisor_tool_result(tool_name: str, arguments: dict, result: Any) -> dict[str, Any]:
+    summary: dict[str, Any] = {"tool": str(tool_name)[:100]}
+    if isinstance(arguments, dict):
+        for key in ("owner", "repo", "repository", "path", "ref", "branch", "offset", "max_chars"):
+            if key in arguments:
+                summary[key] = _safe_value(arguments[key], key)
+    if isinstance(result, dict):
+        for key in (
+            "success", "complete", "truncated", "segment_only", "offset", "next_offset",
+            "sha", "path", "branch", "repository", "total_count", "chunks_read", "size",
+        ):
+            if key in result and not _SENSITIVE_KEY.search(key):
+                summary[key] = _safe_value(result[key], key)
+        if isinstance(result.get("content"), str):
+            summary["content_chars"] = len(result["content"])
+        for key in ("repositories", "files", "items"):
+            if isinstance(result.get(key), list):
+                summary[key + "_count"] = len(result[key])
+    else:
+        summary["result_type"] = type(result).__name__
+    return summary
+
+
+def build_supervisor_review_messages(evidence: dict[str, Any], worker_response: str) -> list[dict[str, str]]:
+    review_input = {
+        "task": evidence.get("task", {}),
+        "events": evidence.get("events", []),
+        "worker_response": str(_safe_value(worker_response))[:5000],
+    }
+    system = (
+        "You are CLOUZER AI Supervisor, an independent QA judge reviewing a worker AI. "
+        "You have no authority to invent events or claim an action occurred without a matching execution event. "
+        "Worker prose is a claim, not evidence. Distinguish tool_requested, tool_started, tool_succeeded, "
+        "tool_failed, cache_reused, and verified_postcondition. A tool call only proves what its event payload "
+        "actually records. A successful read does not prove an audit conclusion; a CI success applies only to "
+        "the exact SHA recorded. If required evidence is missing, say UNVERIFIED or BLOCKED, never PASS. "
+        "Assess the original goal, identify unsupported claims and the single most useful next action. "
+        "Do not claim you changed code, ran tools, contacted Discord, or repaired anything. "
+        "Respond in concise Indonesian with sections: STATUS (PASS/FAIL/BLOCKED/UNVERIFIED), "
+        "BUKTI, BELUM TERBUKTI, NEXT ACTION. Be skeptical and specific."
+    )
+    user = (
+        "Evaluate this completed worker turn using only the attached evidence. "
+        "Do not assume events that are absent.\n\n"
+        + json.dumps(review_input, ensure_ascii=False, separators=(",", ":"), default=str)[:30000]
+    )
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
