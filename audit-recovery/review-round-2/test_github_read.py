@@ -6,6 +6,7 @@ from clouzer_github_read import (
     GitHubReadContextBudgetExceeded,
     github_requested_file_matches,
     github_read_is_selective_request,
+    github_read_tool_choice,
     read_complete_github_file,
     run_github_integrity_self_tests,
 )
@@ -201,6 +202,36 @@ class GitHubRequestedPathTests(unittest.TestCase):
         self.assertFalse(github_read_is_selective_request("Read app.py"))
         self.assertFalse(github_read_is_selective_request("Read the entire file app.py"))
         self.assertFalse(github_read_is_selective_request("Baca seluruh file app.py, termasuk semua bagian"))
+
+    def test_contextual_investigation_uses_segment_even_when_file_path_is_known(self):
+        cases = (
+            "Audit src/auth.py and identify the cause of the login bug",
+            "Review src/bot.py for unnecessary tool calls",
+            "Debug src/client.py and explain why requests repeat",
+            "Analisis src/router.py untuk menemukan kesalahan routing",
+            "Periksa src/worker.py dan jelaskan bagian yang menyebabkan duplikasi",
+        )
+        for prompt in cases:
+            with self.subTest(prompt=prompt):
+                self.assertEqual(
+                    github_read_tool_choice(prompt, {"src/auth.py"}),
+                    {"type": "function", "name": "github_read_file_segment"},
+                )
+
+    def test_explicit_whole_file_request_overrides_investigative_default(self):
+        self.assertEqual(
+            github_read_tool_choice("Audit the entire file src/auth.py", {"src/auth.py"}),
+            {"type": "function", "name": "github_read_file"},
+        )
+
+    def test_plain_read_request_preserves_full_file_semantics(self):
+        self.assertEqual(
+            github_read_tool_choice("Read src/auth.py", {"src/auth.py"}),
+            {"type": "function", "name": "github_read_file"},
+        )
+
+    def test_repository_discovery_remains_model_selected_without_known_path(self):
+        self.assertEqual(github_read_tool_choice("Audit the repository"), "required")
 
 
     def test_matches_case_insensitive_repository_relative_suffix(self):
