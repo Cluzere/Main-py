@@ -359,3 +359,92 @@ def build_supervisor_review_messages(evidence: dict[str, Any], worker_response: 
         + json.dumps(review_input, ensure_ascii=False, separators=(",", ":"), default=str)[:30000]
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+async def run_llmsrelay_supervisor_review(messages: list[dict[str, str]], *, session_factory=None) -> str:
+    """Run an isolated Claude review through the OpenAI-compatible LLMsRelay API.
+
+    Opus is the default judge. Sonnet is used only when the relay explicitly
+    rejects the configured primary model as unavailable/unsupported.
+    """
+    import aiohttp
+
+    api_key = (os.getenv("LLMSRELAY_API_KEY") or "").strip()
+    if not api_key:
+        raise RuntimeError("LLMSRELAY_API_KEY belum diatur di environment X Systems.")
+
+    base_url = (os.getenv("LLMSRELAY_BASE_URL") or "https://api.llmsrelay.com/v1").strip().rstrip("/")
+    from urllib.parse import urlsplit
+    parsed = urlsplit(base_url)
+    if (parsed.scheme.lower() != "https" or not parsed.hostname
+            or parsed.username or parsed.password or parsed.query or parsed.fragment):
+        raise RuntimeError("LLMSRELAY_BASE_URL harus berupa URL HTTPS yang valid tanpa kredensial.")
+
+    primary = (os.getenv("LLMSRELAY_SUPERVISOR_MODEL") or "claude-opus-5-5").strip()
+    fallback = (os.getenv("LLMSRELAY_SUPERVISOR_FALLBACK_MODEL") or "claude-sonnet-4.6").strip()
+    models = [primary]
+    if fallback and fallback != primary:
+        models.append(fallback)
+
+    timeout = aiohttp.ClientTimeout(total=90, connect=15, sock_read=75)
+    factory = session_factory or aiohttp.ClientSession
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    last_error = None
+    async with factory(timeout=timeout) as session:
+        for index, model in enumerate(models):
+            payload = {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.1,
+                "max_tokens": 1200,
+                "stream": False,
+            }
+            async with session.post(
+                base_url + "/chat/completions", headers=headers, json=payload
+            ) as response:
+                if response.status in {400, 404, 422} and index + 1 < len(models):
+                    body = (await response.text())[:1000]
+                    lowered = body.lower()
+                    if any(marker in lowered for marker in (
+                        "model_not_found", "model_not_supported", "model not found",
+                        "model not supported", "unsupported model", "does not exist",
+                    )):
+                        last_error = RuntimeError(
+                            f"LLMsRelay model {model} tidak tersedia (HTTP {response.status}); mencoba fallback."
+                        )
+                        continue
+                if response.status < 200 or response.status >= 300:
+                    body = (await response.text())[:1000]
+                    raise RuntimeError(f"LLMsRelay HTTP {response.status}: {body}")
+                data = await response.json(content_type=None)
+                content = _extract_llmsrelay_message_content(data)
+                if not content:
+                    raise RuntimeError("LLMsRelay mengembalikan respons tanpa teks review.")
+                return content
+    if last_error:
+        raise last_error
+    raise RuntimeError("LLMsRelay tidak mengembalikan hasil review.")
+
+
+def _extract_llmsrelay_message_content(data: Any) -> str:
+    """Normalize standard Chat Completions text content without trusting shape."""
+    if not isinstance(data, dict):
+        return ""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return ""
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        return ""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "\n".join(parts).strip()
+    return ""

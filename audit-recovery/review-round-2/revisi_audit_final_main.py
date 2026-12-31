@@ -52,6 +52,7 @@ from clouzer_ai_supervisor import (
     load_supervisor_evidence,
     summarize_supervisor_tool_result,
     build_supervisor_review_messages,
+    run_llmsrelay_supervisor_review,
 )
 from clouzer_github_continuation import (
     run_github_continuation_with_retry,
@@ -7135,7 +7136,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             return
 
         _supervisor_owner_id = await get_supervisor_channel_owner(guild_id, channel_id)
-        if _supervisor_owner_id is not None and int(_supervisor_owner_id) == int(user.id):
+        if _supervisor_owner_id is not None:
             supervisor_task_id = await start_supervisor_task(guild_id, channel_id, int(user.id), clean_content)
             if supervisor_task_id:
                 await record_supervisor_event(
@@ -7153,13 +7154,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     "🛡️ **AI Supervisor** · memverifikasi bukti eksekusi CLOUZER..."
                 )
                 try:
-                    _supervisor_review_text, _supervisor_review_calls = await self.run_responses_ai(
-                        build_supervisor_review_messages(_supervisor_evidence, str(worker_response or "")),
-                        _supervisor_status_msg,
-                        mode="fast",
-                        allow_tools=False,
-                        allow_image_tool=False,
+                    _supervisor_review_text = await run_llmsrelay_supervisor_review(
+                        build_supervisor_review_messages(_supervisor_evidence, str(worker_response or ""))
                     )
+                    _supervisor_review_calls = []
                     if _supervisor_review_calls:
                         logging.warning(
                             "[AI-SUPERVISOR] unexpected_tool_calls task_id=%s count=%d",
