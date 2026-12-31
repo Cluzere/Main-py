@@ -8073,6 +8073,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         github_history.extend(round_outputs)
                         # The next model-authored activity describes the next meaningful step.
                         try:
+                            # A verified selective segment satisfies a selective path request; do not escalate it to a whole-file read.
                             remaining_requested_files = {
                                 requested_path for requested_path in requested_file_paths
                                 if not any(
