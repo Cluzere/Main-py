@@ -189,6 +189,40 @@ def normalize_github_read_resume_state(raw: object) -> dict[str, Any] | None:
     }
 
 
+def mark_github_segment_promotion_for_resume(pending_call: dict[str, Any]) -> dict[str, Any]:
+    """Persist that a segment tool call was promoted to a verified whole-file read."""
+    if not isinstance(pending_call, dict) or pending_call.get("name") != "github_read_file_segment":
+        raise ValueError("Checkpoint promosi GitHub harus berasal dari github_read_file_segment.")
+    raw_arguments = pending_call.get("arguments")
+    try:
+        arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Argumen checkpoint promosi GitHub tidak valid.") from exc
+    if not isinstance(arguments, dict):
+        raise ValueError("Argumen checkpoint promosi GitHub harus berupa objek.")
+    repository = arguments.get("repository")
+    path = arguments.get("path")
+    if not isinstance(repository, str) or not repository.strip():
+        raise ValueError("Repository checkpoint promosi GitHub tidak valid.")
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Path checkpoint promosi GitHub tidak valid.")
+    normalized_path = path.replace(chr(92), "/").strip("/")
+    if not normalized_path or any(part in {"", ".", ".."} for part in normalized_path.split("/")):
+        raise ValueError("Path checkpoint promosi GitHub tidak menunjuk file yang valid.")
+    promoted = dict(pending_call)
+    promoted["resume_as_full_file"] = True
+    return promoted
+
+
+def github_resume_call_requires_full_read(pending_call: object) -> bool:
+    """Recognize direct full reads and segment calls explicitly promoted to full reads."""
+    if not isinstance(pending_call, dict):
+        return False
+    name = pending_call.get("name")
+    return name == "github_read_file" or (
+        name == "github_read_file_segment" and pending_call.get("resume_as_full_file") is True
+    )
+
 async def read_complete_github_file(
     execute_tool: Callable[..., Awaitable[dict[str, Any]]],
     discord_user_id: int,
@@ -590,6 +624,48 @@ async def run_github_integrity_self_tests() -> dict[str, Any]:
     await run_case("missing_next_offset", [response("abc", 0, 6, "a" * 40, 6, False, None)], True)
     await run_case("non_advancing_offset", [response("abc", 0, 6, "a" * 40, 6, False, 0)], True)
 
+    promoted_call = {
+        "type": "function_call",
+        "name": "github_read_file_segment",
+        "call_id": "segment-call-1",
+        "arguments": json.dumps({
+            "repository": "self-test/repo",
+            "path": "nested/fixture.txt",
+            "offset": 1200,
+            "max_chars": 25000,
+        }),
+    }
+    marked_call = mark_github_segment_promotion_for_resume(promoted_call)
+    cases.append({
+        "name": "promoted_segment_resume_preserves_full_read_mode",
+        "passed": (
+            marked_call.get("resume_as_full_file") is True
+            and marked_call.get("name") == "github_read_file_segment"
+            and marked_call.get("call_id") == "segment-call-1"
+            and json.loads(marked_call.get("arguments") or "{}").get("path") == "nested/fixture.txt"
+            and github_resume_call_requires_full_read(marked_call)
+            and not github_resume_call_requires_full_read(promoted_call)
+        ),
+        "expected_rejection": False,
+        "rejected": False,
+        "error": None,
+    })
+    malformed_call = {
+        "name": "github_read_file_segment",
+        "arguments": json.dumps({"repository": "self-test/repo", "path": "nested/../"}),
+    }
+    try:
+        mark_github_segment_promotion_for_resume(malformed_call)
+        malformed_rejected = False
+    except ValueError:
+        malformed_rejected = True
+    cases.append({
+        "name": "promoted_segment_resume_rejects_invalid_path",
+        "passed": malformed_rejected,
+        "expected_rejection": True,
+        "rejected": malformed_rejected,
+        "error": None if malformed_rejected else "invalid path accepted",
+    })
     return {
         "executed": len(cases),
         "passed": sum(1 for item in cases if item["passed"]),

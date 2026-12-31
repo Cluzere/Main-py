@@ -1110,7 +1110,7 @@ class ExtendedGitHubTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["canonical_verification"]["sha_match"])
         self.assertEqual(result["canonical_verification"]["computed_blob_sha"], canonical_sha)
         self.assertEqual(result["canonical_verification"]["byte_length"], len(content))
-        self.assertEqual(result["self_tests_executed"], 8)
+        self.assertEqual(result["self_tests_executed"], 10)
         self.assertEqual(result["self_tests_failed"], 0)
         self.assertTrue(result["all_passed"])
         self.assertEqual(result["mutations"], 0)

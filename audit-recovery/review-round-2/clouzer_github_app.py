@@ -1209,7 +1209,15 @@ async def execute_github_tool(
         _require_github_shape(data, list, response, tool_name)
     elif tool_name in {"github_get_repository", "github_read_file", "github_create_branch",
                        "github_create_file", "github_update_file"}:
-        _require_github_shape(data, dict, response, tool_name)
+        try:
+            _require_github_shape(data, dict, response, tool_name)
+        except RuntimeError as exc:
+            if tool_name == "github_read_file":
+                raise RuntimeError(
+                    f"{exc} repository={arguments.get('repository')!s}; "
+                    f"path={path!s}; ref={arguments.get('ref') or '(default)'}."
+                ) from exc
+            raise
 
     if tool_name in {"github_create_file", "github_update_file"}:
         commit_data = data.get("commit")
