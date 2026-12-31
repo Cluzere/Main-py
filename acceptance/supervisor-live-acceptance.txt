@@ -1,0 +1,8 @@
+GitHub live acceptance test
+Purpose: Verify isolated branch creation, file commit, and GitHub Actions execution with direct API evidence.
+Branch: test/supervisor-live-acceptance-20270101
+Base branch: audit-recovery-gpt-2026-11-23
+Base commit: 0d4049b9d2ca3562940f4072a5a103fa3f8f8b2e
+Reference timestamp UTC: 2026-12-31T20:18:11Z (base commit timestamp returned by GitHub; not execution time).
+Execution timestamp UTC: recorded authoritatively in this file's GitHub commit metadata.
+Constraints: No merge, main modification, deployment, or server restart.
