@@ -1,0 +1,31 @@
+name: Isolated calculate_average tests
+
+on:
+  push:
+    branches:
+      - test/calculate-average-isolated-20261231
+    paths:
+      - test_average.py
+      - .github/workflows/calculate-average-isolated.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify checked-out commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD
+      - name: Run six average tests
+        run: python -m unittest -v test_average
