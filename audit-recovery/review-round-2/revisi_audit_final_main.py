@@ -7121,7 +7121,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             if _supervisor_command == "!supervise on":
                 _supervisor_saved = await configure_supervisor_channel(guild_id, channel_id, int(user.id), True)
                 _supervisor_text = (
-                    "🛡️ **AI Supervisor AKTIF**\nPesan berikutnya dari akun pengaktif di channel ini akan dipantau otomatis. Gunakan !supervise off untuk menonaktifkan."
+                    "🛡️ **AI Supervisor AKTIF**\nPesan dari semua pengguna di channel ini akan dipantau otomatis. Gunakan !supervise off untuk menonaktifkan."
                     if _supervisor_saved else
                     "⚠️ AI Supervisor gagal diaktifkan karena penyimpanan konfigurasi tidak tersedia."
                 )
@@ -8151,9 +8151,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 if supervisor_task_id:
                                     await record_supervisor_event(
                                         supervisor_task_id, "worker.tool.succeeded",
-                                        summarize_supervisor_tool_result(
-                                            github_call.get("name", ""), github_args, result
-                                        ),
+                                        {
+                                            "call_id": str(call_id or "")[:120],
+                                            "round": github_round,
+                                            "duration_ms": int((time.monotonic() - github_tool_started) * 1000),
+                                            "result": summarize_supervisor_tool_result(
+                                                github_call.get("name", ""), github_args, result
+                                            ),
+                                        },
                                     )
                                 result_text = json.dumps(
                                     {"success": True, "data": result}, ensure_ascii=False
@@ -8177,6 +8182,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         supervisor_task_id, "worker.tool.failed",
                                         {
                                             "tool": github_call.get("name"),
+                                            "call_id": str(call_id or "")[:120],
+                                            "round": github_round,
+                                            "duration_ms": int((time.monotonic() - github_tool_started) * 1000),
                                             "error_type": type(plugin_exc).__name__,
                                             "error": safe_exc_text(plugin_exc)[:600],
                                         },

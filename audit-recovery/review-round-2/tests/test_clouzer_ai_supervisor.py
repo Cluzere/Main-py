@@ -58,15 +58,41 @@ class SupervisorStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("[REDACTED]", serialized)
         self.assertEqual(evidence["task"]["status"], "worker_completed")
 
-    async def test_tool_summary_omits_source_content(self):
+    async def test_tool_summary_preserves_bounded_source_evidence_and_redacts_secrets(self):
+        source = "private source text"
         summary = summarize_supervisor_tool_result(
             "github_read_file",
             {"owner": "Cluzere", "repo": "Main-py", "path": "src/a.py", "token": "secret"},
-            {"complete": True, "sha": "abc123", "content": "private source text"},
+            {"success": True, "complete": True, "sha": "abc123",
+             "content": source + "\\nAuthorization: Bearer ghp_" + ("A" * 30)},
         )
-        self.assertEqual(summary["content_chars"], len("private source text"))
-        self.assertNotIn("private source text", json.dumps(summary))
-        self.assertNotIn("secret", json.dumps(summary))
+        serialized = json.dumps(summary)
+        self.assertEqual(summary["content_chars"], len(source + "\\nAuthorization: Bearer ghp_" + ("A" * 30)))
+        self.assertIn("private source text", summary["content_excerpt"])
+        self.assertNotIn("ghp_" + ("A" * 30), serialized)
+        self.assertNotIn("secret", serialized)
+        self.assertEqual(summary["sha"], "abc123")
+        self.assertEqual(summary["evidence_schema_version"], 2)
+
+    async def test_tool_summary_keeps_ci_identity_and_log_tail(self):
+        log = "START-OF-LOG\\n" + ("middle\\n" * 1800) + "Ran 6 tests in 0.005s\\nOK"
+        summary = summarize_supervisor_tool_result(
+            "github_fetch_workflow_job_logs",
+            {"repo": "Cluzere/Main-py"},
+            {"content": log, "run_id": 53028725436, "job_id": 164199577859,
+             "head_sha": "9dda5ac290b5175a6fd77863fac62981d3190783",
+             "status": "completed", "conclusion": "success",
+             "html_url": "https://github.com/Cluzere/Main-py/actions/runs/53028725436"},
+        )
+        self.assertEqual(summary["run_id"], 53028725436)
+        self.assertEqual(summary["job_id"], 164199577859)
+        self.assertEqual(summary["head_sha"], "9dda5ac290b5175a6fd77863fac62981d3190783")
+        self.assertEqual(summary["conclusion"], "success")
+        self.assertTrue(summary["content_truncated"])
+        self.assertIn("START-OF-LOG", summary["content_excerpt"])
+        self.assertIn("Ran 6 tests", summary["content_excerpt"])
+        self.assertIn("OK", summary["content_excerpt"])
+        self.assertNotIn("middle\\n" * 500, summary["content_excerpt"])
 
     async def test_review_context_separates_worker_claim_from_events(self):
         task_id = await start_supervisor_task(1, 2, 99, "Read source and prove caller", self.db_path)
