@@ -14,6 +14,8 @@ from clouzer_github_read import (
     github_read_is_explicit_full_file_request,
     github_requested_file_matches,
     select_github_read_recovery_tools,
+    mark_github_segment_promotion_for_resume,
+    github_resume_call_requires_full_read,
 )
 
 
@@ -394,6 +396,37 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
             [tool["name"] for tool in selected],
             ["github_get_repository_tree", "github_list_directory", "github_read_file", "github_read_file_segment"],
         )
+
+
+class GitHubResumePromotionTests(unittest.TestCase):
+    def test_promoted_segment_checkpoint_is_marked_for_full_file_resume(self):
+        pending = {
+            "type": "function_call",
+            "name": "github_read_file_segment",
+            "arguments": '{"repository":"owner/repo","path":"src/app.py","offset":0}',
+        }
+        promoted = mark_github_segment_promotion_for_resume(pending)
+        self.assertTrue(promoted["resume_as_full_file"])
+        self.assertTrue(github_resume_call_requires_full_read(promoted))
+        self.assertNotIn("resume_as_full_file", pending)
+
+    def test_direct_full_file_checkpoint_does_not_use_segment_promotion_marker(self):
+        pending = {
+            "type": "function_call",
+            "name": "github_read_file",
+            "arguments": '{"repository":"owner/repo","path":"src/app.py"}',
+        }
+        self.assertTrue(github_resume_call_requires_full_read(pending))
+        with self.assertRaisesRegex(ValueError, "harus berasal dari github_read_file_segment"):
+            mark_github_segment_promotion_for_resume(pending)
+
+    def test_ordinary_segment_resume_remains_selective(self):
+        pending = {
+            "type": "function_call",
+            "name": "github_read_file_segment",
+            "arguments": '{"repository":"owner/repo","path":"src/app.py","offset":120}',
+        }
+        self.assertFalse(github_resume_call_requires_full_read(pending))
 
 
 if __name__ == "__main__":
