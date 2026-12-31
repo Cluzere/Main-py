@@ -30,19 +30,13 @@ class GitHubOrchestrationResilienceTests(unittest.TestCase):
             "github_read_completed_paths | github_read_failed_paths | github_read_selected_paths",
             source,
         )
-        direct_start = source.index(
-            'if github_call["name"] == "github_read_file":\\n'
-            '                                    guild_state["pending_resume_turn"]'
-        )
+        direct_start = source.index('if github_call["name"] == "github_read_file":')
         direct_end = source.index("github_read_checkpoint_state", direct_start)
         direct_checkpoint = source[direct_start:direct_end]
         self.assertIn('"github_pending_calls": [copy.deepcopy(github_call)],', direct_checkpoint)
         self.assertNotIn("mark_github_segment_promotion_for_resume", direct_checkpoint)
 
-        promoted_start = source.index(
-            "if explicitly_requested_full_file:\\n"
-            "                                        # The promoted reader"
-        )
+        promoted_start = source.index("if explicitly_requested_full_file:")
         promoted_end = source.index("promoted_checkpoint_state", promoted_start)
         promoted_checkpoint = source[promoted_start:promoted_end]
         self.assertIn(
