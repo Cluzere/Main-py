@@ -8077,7 +8077,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 requested_path for requested_path in requested_file_paths
                                 if not any(
                                     github_requested_file_matches(requested_path, actual_path)
-                                    for actual_path in github_read_completed_paths | github_read_failed_paths
+                                    for actual_path in github_read_completed_paths | github_read_failed_paths | github_read_selected_paths
                                 )
                             }
                             explicit_requested_paths = bool(requested_file_paths) and all(
