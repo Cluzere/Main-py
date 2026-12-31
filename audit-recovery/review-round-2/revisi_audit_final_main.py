@@ -2873,18 +2873,6 @@ class AIResponseView(discord.ui.View):
                                 github_args = json.loads(github_call.get("arguments") or "{}")
                                 if not isinstance(github_args, dict):
                                     raise ValueError("Argumen GitHub harus berupa objek.")
-                                if supervisor_task_id:
-                                    await record_supervisor_event(
-                                        supervisor_task_id, "worker.tool.started",
-                                        {
-                                            "tool": github_call.get("name"),
-                                            "arguments": summarize_supervisor_tool_result(
-                                                github_call.get("name", ""), github_args, {}
-                                            ),
-                                            "round": github_round,
-                                            "call_id": call_id,
-                                        },
-                                    )
                                 await edit_turn_status_message(
                                     interaction.message, stage="regenerate_github_tool",
                                     content=github_tool_progress_text(github_call.get("name"), github_args),
@@ -7884,6 +7872,18 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 github_args = json.loads(github_call.get("arguments") or "{}")
                                 if not isinstance(github_args, dict):
                                     raise ValueError("Argumen GitHub harus berupa objek.")
+                                if supervisor_task_id:
+                                    await record_supervisor_event(
+                                        supervisor_task_id, "worker.tool.started",
+                                        {
+                                            "tool": github_call.get("name"),
+                                            "arguments": summarize_supervisor_tool_result(
+                                                github_call.get("name", ""), github_args, {}
+                                            ),
+                                            "round": github_round,
+                                            "call_id": call_id,
+                                        },
+                                    )
                                 if not await is_plugin_enabled(user.id, "github"):
                                     raise PluginPolicyError("Plugin GitHub sedang dinonaktifkan.")
                                 from clouzer_github_extended import github_tool_permission, is_extended_github_tool
