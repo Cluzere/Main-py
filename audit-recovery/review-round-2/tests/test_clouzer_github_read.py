@@ -12,6 +12,7 @@ from clouzer_github_read import (
     github_read_request_metadata,
     github_read_is_selective_request,
     github_read_is_explicit_full_file_request,
+    github_read_tool_choice,
     github_requested_file_matches,
     select_github_read_recovery_tools,
     mark_github_segment_promotion_for_resume,
@@ -376,6 +377,23 @@ class CompleteGitHubReadTests(unittest.IsolatedAsyncioTestCase):
     def test_negated_full_file_request_is_not_promoted(self):
         self.assertFalse(github_read_is_explicit_full_file_request("Baca README.md, tapi jangan full-file read"))
         self.assertFalse(github_read_is_explicit_full_file_request("Do not read the whole file"))
+
+    def test_selective_request_routes_to_segment_reader_even_with_qualified_path(self):
+        prompt = (
+            "Audit src/revisi_audit_final_main.py. Read only the relevant functions and minimum context; "
+            "do not read the entire file or EOF."
+        )
+        choice = github_read_tool_choice(prompt, {"src/revisi_audit_final_main.py"})
+        self.assertEqual(choice, {"type": "function", "name": "github_read_file_segment"})
+
+    def test_explicit_full_file_request_keeps_full_reader_for_qualified_path(self):
+        prompt = "Read the entire file src/revisi_audit_final_main.py"
+        choice = github_read_tool_choice(prompt, {"src/revisi_audit_final_main.py"})
+        self.assertEqual(choice, {"type": "function", "name": "github_read_file"})
+
+    def test_unqualified_ordinary_read_keeps_required_tool_choice(self):
+        choice = github_read_tool_choice("Read README.md from GitHub", {"readme.md"})
+        self.assertEqual(choice, "required")
 
     def test_requested_file_matching_uses_path_and_supports_basename_requests(self):
         self.assertTrue(github_requested_file_matches("docs/master.md", "repo/docs/master.md"))
