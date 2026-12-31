@@ -7209,6 +7209,10 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             scope_key, status_message=status_msg
         ) as _queue_acquired:
             if not _queue_acquired:
+                await _publish_supervisor_review(
+                    "worker_blocked",
+                    "Task tidak memperoleh slot antrean percakapan; worker tidak mulai menjalankan permintaan.",
+                )
                 return
             _turn_diag["queue_wait_seconds"] = _turn_loop.time() - _queue_wait_started
             guild_state = self.get_guild_state(guild, user.id, channel_id)
@@ -8503,6 +8507,15 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     ) + "⚠️ Permintaan baca GitHub terdeteksi, tetapi pemanggilan tool tidak berhasil: " + github_route_failure
 
                 unsupported_calls = [fc for fc in function_calls if fc.get("name") != "generate_image"]
+                if unsupported_calls and supervisor_task_id:
+                    for _unsupported_call in unsupported_calls[:8]:
+                        await record_supervisor_event(
+                            supervisor_task_id, "worker.tool.rejected",
+                            {
+                                "tool": str(_unsupported_call.get("name") or "unknown")[:100],
+                                "reason": "Tool tidak didukung oleh dispatcher aktif.",
+                            },
+                        )
                 if unsupported_calls:
                     rejected_items = build_failure_tool_continuation(
                         function_calls,
