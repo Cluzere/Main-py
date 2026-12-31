@@ -55,6 +55,8 @@ from clouzer_github_read import (
     github_read_is_selective_request,
     github_read_is_explicit_full_file_request,
     normalize_github_read_resume_state,
+    mark_github_segment_promotion_for_resume,
+    github_resume_call_requires_full_read,
     github_requested_file_matches,
     select_github_read_recovery_tools,
     serialize_github_tool_output,
@@ -2300,7 +2302,8 @@ class AIResumeView(discord.ui.View):
                                     tool_name, tool_args, pending_index, len(pending_calls)
                                 ),
                             )
-                            if tool_name == "github_read_file":
+                            is_full_file_read = github_resume_call_requires_full_read(pending_call)
+                            if is_full_file_read:
                                 resume_checkpoint_state = {"enabled": True}
                                 async def _resume_github_read_progress(progress):
                                     if resume_checkpoint_state["enabled"]:
@@ -2373,7 +2376,7 @@ class AIResumeView(discord.ui.View):
                                     "call_id": call_id,
                                     "output": (
                                         json.dumps({"success": True, "data": tool_result}, ensure_ascii=False)
-                                        if tool_name == "github_read_file"
+                                        if is_full_file_read
                                         else serialize_github_tool_output(
                                             tool_name,
                                             json.dumps({"success": True, "data": tool_result}, ensure_ascii=False),
@@ -7752,7 +7755,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         "extra_input": copy.deepcopy(github_history + round_outputs),
                                         "partial_text": "",
                                         "resume_kind": "github_read",
-                                        "github_pending_calls": [copy.deepcopy(github_call)],
+                                        "github_pending_calls": [mark_github_segment_promotion_for_resume(copy.deepcopy(github_call))],
                                         "created_at": time.time(),
                                         "updated_at": time.time(),
                                     })
