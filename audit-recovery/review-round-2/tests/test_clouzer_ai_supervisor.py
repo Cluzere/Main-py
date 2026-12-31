@@ -104,6 +104,26 @@ class SupervisorStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("supervisor.task.started", messages[1]["content"])
 
 
+    async def test_review_does_not_gate_worker_on_observer_runtime_access(self):
+        task_id = await start_supervisor_task(1, 2, 99, "Create a test branch and run CI", self.db_path)
+        evidence = await load_supervisor_evidence(task_id, self.db_path)
+        system = build_supervisor_review_messages(evidence, "Worker could not inspect supervisor ledger.")
+        prompt = system[0]["content"].lower()
+        self.assertIn("do not require the worker to inspect supervisor status", prompt)
+        self.assertIn("does not by itself block", prompt)
+        self.assertIn("absence of an event means not attempted/not observed", prompt)
+        self.assertIn("do not turn missing observer telemetry into a worker failure", prompt)
+
+    async def test_review_requires_compact_single_cause_report(self):
+        task_id = await start_supervisor_task(1, 2, 99, "Run tests", self.db_path)
+        evidence = await load_supervisor_evidence(task_id, self.db_path)
+        system = build_supervisor_review_messages(evidence, "No tests run.")
+        prompt = system[0]["content"]
+        self.assertIn("maximum 900 characters", prompt)
+        self.assertIn("PENYEBAB UTAMA", prompt)
+        self.assertIn("LANGKAH BERIKUTNYA", prompt)
+        self.assertIn("Avoid repeating the same limitation", prompt)
+
     async def test_llmsrelay_payload_uses_opus_and_standard_chat_completions(self):
         from clouzer_ai_supervisor import _extract_llmsrelay_message_content
         self.assertEqual(
