@@ -524,6 +524,16 @@ def github_read_is_selective_request(request_text: str) -> bool:
     return any(re.search(pattern, text, re.I) for pattern in patterns)
 
 
+def github_read_tool_choice(request_text: str, requested_paths: set[str] | None = None) -> str | dict[str, str]:
+    """Choose a read tool without promoting bounded requests to whole-file reads."""
+    paths = requested_paths or set()
+    if github_read_is_selective_request(request_text) and not github_read_is_explicit_full_file_request(request_text):
+        return {"type": "function", "name": "github_read_file_segment"}
+    if paths and all("/" in str(path) for path in paths):
+        return {"type": "function", "name": "github_read_file"}
+    return "required"
+
+
 def github_requested_file_matches(requested_path: str, actual_path: str) -> bool:
     """Match a requested basename or repository-relative suffix to an actual file path."""
     import os
