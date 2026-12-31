@@ -7698,6 +7698,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     github_failed_calls = []
                     github_read_context_chars = 0
                     github_orchestration_started = time.monotonic()
+                    # Reuse successful identical read outputs across model rounds. The call_id
+                    # is intentionally excluded: a model may re-issue the same read with a new ID.
+                    github_read_call_cache = {}
                     # Keep the model/tool exchange alive until the model has no more GitHub
                     # calls. Force github_read_file after discovery when the user asked for
                     # content, and force further chunks until complete=true.
@@ -7715,6 +7718,24 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     progress_args = {}
                             except Exception:
                                 progress_args = {}
+                            github_read_cache_key = None
+                            if github_call.get("name") in {"github_read_file", "github_read_file_segment"}:
+                                github_read_cache_key = json.dumps(
+                                    {"name": github_call.get("name"), "arguments": progress_args},
+                                    ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                                )
+                                cached_read_output = github_read_call_cache.get(github_read_cache_key)
+                                if cached_read_output is not None and call_id:
+                                    round_outputs.extend([
+                                        github_call,
+                                        {"type": "function_call_output", "call_id": call_id, "output": cached_read_output},
+                                    ])
+                                    logging.info(
+                                        "[GITHUB-READ-ORCHESTRATION] user_id=%s round=%d tool=%s deduplicated=true path=%s",
+                                        user.id, github_round, github_call.get("name"),
+                                        str(progress_args.get("path") or "")[:180],
+                                    )
+                                    continue
                             await edit_turn_status_message(
                                 status_msg,
                                 stage="github_tool_started",
@@ -7996,6 +8017,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 result_text = json.dumps(
                                     {"success": True, "data": result}, ensure_ascii=False
                                 )
+                                if github_read_cache_key is not None:
+                                    github_read_call_cache[github_read_cache_key] = result_text
                                 if github_call.get("name") == "github_read_file":
                                     guild_state.pop("pending_resume_turn", None)
                                     await self.save_memory()
@@ -8135,8 +8158,14 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     allow_image_tool=False,
                                     extra_input=github_history,
                                     additional_tools=turn_plugin_tools,
+                                    # Keep the user's original read intent on every continuation:
+                                    # selective audits stay on the segment reader; only affirmative
+                                    # whole-file requests may force the deterministic full reader.
                                     tool_choice=(
-                                        {"type": "function", "name": "github_read_file"}
+                                        github_read_tool_choice(
+                                            github_user_request_text,
+                                            requested_file_paths or github_requested_paths,
+                                        )
                                         if force_content_read else None
                                     ),
                                 ),
