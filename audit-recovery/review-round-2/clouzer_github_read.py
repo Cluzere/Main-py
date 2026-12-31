@@ -524,10 +524,38 @@ def github_read_is_selective_request(request_text: str) -> bool:
     return any(re.search(pattern, text, re.I) for pattern in patterns)
 
 
-def github_read_tool_choice(request_text: str, requested_paths: set[str] | None = None) -> str | dict[str, str]:
-    """Choose a read tool without promoting bounded requests to whole-file reads."""
+def github_read_is_contextual_selective_request(
+    request_text: str, requested_paths: set[str] | None = None
+) -> bool:
+    """Prefer bounded reads for investigative work unless the user asks for the whole file.
+
+    A file path alone is not evidence that the entire file is needed. Audit,
+    debugging, diagnosis, explanation and code-tracing requests normally need
+    only the relevant definitions and their immediate dependencies.
+    """
+    text = request_text if isinstance(request_text, str) else str(request_text or "")
     paths = requested_paths or set()
-    if github_read_is_selective_request(request_text) and not github_read_is_explicit_full_file_request(request_text):
+    if not paths or github_read_is_explicit_full_file_request(text):
+        return False
+    if github_read_is_selective_request(text):
+        return True
+    investigative_action = re.search(
+        r"\\b(?:audit|review|debug|diagnos(?:e|is)|trace|locate|find|explain|"
+        r"why|investigate|inspect|check|verify|fix|repair|optimi[sz]e|"
+        r"anal(?:y[sz]e|isis)|periksa|cek|telusuri|jelaskan|analisis|"
+        r"debugging|troubleshoot)\\b",
+        text,
+        re.I,
+    )
+    return bool(investigative_action)
+
+
+def github_read_tool_choice(request_text: str, requested_paths: set[str] | None = None) -> str | dict[str, str]:
+    """Choose the narrowest read tool that matches the user's intent."""
+    paths = requested_paths or set()
+    if github_read_is_explicit_full_file_request(request_text):
+        return {"type": "function", "name": "github_read_file"}
+    if github_read_is_contextual_selective_request(request_text, paths):
         return {"type": "function", "name": "github_read_file_segment"}
     if paths and all("/" in str(path) for path in paths):
         return {"type": "function", "name": "github_read_file"}
