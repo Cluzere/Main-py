@@ -7755,7 +7755,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         "extra_input": copy.deepcopy(github_history + round_outputs),
                                         "partial_text": "",
                                         "resume_kind": "github_read",
-                                        "github_pending_calls": [mark_github_segment_promotion_for_resume(copy.deepcopy(github_call))],
+                                        "github_pending_calls": [copy.deepcopy(github_call)],
                                         "created_at": time.time(),
                                         "updated_at": time.time(),
                                     })
@@ -7863,7 +7863,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                             "extra_input": copy.deepcopy(github_history + round_outputs),
                                             "partial_text": "",
                                             "resume_kind": "github_read",
-                                            "github_pending_calls": [copy.deepcopy(github_call)],
+                                            "github_pending_calls": [mark_github_segment_promotion_for_resume(copy.deepcopy(github_call))],
                                             "created_at": time.time(),
                                             "updated_at": time.time(),
                                         })
