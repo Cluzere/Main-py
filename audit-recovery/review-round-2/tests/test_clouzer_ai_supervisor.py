@@ -78,5 +78,72 @@ class SupervisorStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("supervisor.task.started", messages[1]["content"])
 
 
+    async def test_llmsrelay_payload_uses_opus_and_standard_chat_completions(self):
+        from clouzer_ai_supervisor import _extract_llmsrelay_message_content
+        self.assertEqual(
+            _extract_llmsrelay_message_content({
+                "choices": [{"message": {"content": "STATUS: PASS"}}]
+            }),
+            "STATUS: PASS",
+        )
+        self.assertEqual(
+            _extract_llmsrelay_message_content({
+                "choices": [{"message": {"content": [{"type": "text", "text": "STATUS: "}, {"text": "PASS"}]}}]
+            }),
+            "STATUS: \nPASS",
+        )
+
+    async def test_llmsrelay_review_uses_opus_default_and_openai_compatible_endpoint(self):
+        import os
+        from unittest.mock import patch
+        from clouzer_ai_supervisor import run_llmsrelay_supervisor_review
+
+        class FakeResponse:
+            status = 200
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def json(self, content_type=None):
+                return {"choices": [{"message": {"content": "STATUS: UNVERIFIED"}}]}
+            async def text(self):
+                return ""
+
+        captured = {}
+        class FakeSession:
+            def __init__(self, **kwargs):
+                self.timeout = kwargs.get("timeout")
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            def post(self, url, headers, json):
+                captured["request"] = {"url": url, "headers": headers, "json": json}
+                return FakeResponse()
+
+        with patch.dict(os.environ, {
+            "LLMSRELAY_API_KEY": "test-key",
+            "LLMSRELAY_BASE_URL": "https://api.llmsrelay.com/v1",
+        }, clear=False):
+            os.environ.pop("LLMSRELAY_SUPERVISOR_MODEL", None)
+            os.environ.pop("LLMSRELAY_SUPERVISOR_FALLBACK_MODEL", None)
+            result = await run_llmsrelay_supervisor_review(
+                [{"role": "system", "content": "judge"}],
+                session_factory=FakeSession,
+            )
+        self.assertEqual(result, "STATUS: UNVERIFIED")
+        self.assertEqual(captured["request"]["url"], "https://api.llmsrelay.com/v1/chat/completions")
+        self.assertEqual(captured["request"]["json"]["model"], "claude-opus-5-5")
+        self.assertEqual(captured["request"]["headers"]["Authorization"], "Bearer test-key")
+
+    async def test_llmsrelay_review_fails_closed_without_key(self):
+        import os
+        from unittest.mock import patch
+        from clouzer_ai_supervisor import run_llmsrelay_supervisor_review
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "LLMSRELAY_API_KEY"):
+                await run_llmsrelay_supervisor_review([])
+
+
 if __name__ == "__main__":
     unittest.main()
