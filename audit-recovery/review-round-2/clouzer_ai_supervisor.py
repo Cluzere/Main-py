@@ -313,27 +313,60 @@ async def load_supervisor_evidence(task_id: str, db_path=None):
 
 
 def summarize_supervisor_tool_result(tool_name: str, arguments: dict, result: Any) -> dict[str, Any]:
-    summary: dict[str, Any] = {"tool": str(tool_name)[:100]}
+    """Keep bounded, redacted result evidence rather than metadata-only summaries.
+
+    GitHub file reads and workflow/log fetches must remain inspectable by the
+    independent reviewer. Large payloads retain both the beginning and end so
+    source identity and final CI verdict lines are not lost.
+    """
+    summary: dict[str, Any] = {
+        "evidence_schema_version": 2,
+        "tool": str(tool_name)[:100],
+    }
     if isinstance(arguments, dict):
         for key in ("owner", "repo", "repository", "path", "ref", "branch", "offset", "max_chars"):
             if key in arguments:
                 summary[key] = _safe_value(arguments[key], key)
-    if isinstance(result, dict):
-        for key in (
-            "success", "complete", "truncated", "segment_only", "offset", "next_offset",
-            "sha", "path", "branch", "repository", "total_count", "chunks_read", "size",
-        ):
-            if key in result and not _SENSITIVE_KEY.search(key):
-                summary[key] = _safe_value(result[key], key)
-        if isinstance(result.get("content"), str):
-            summary["content_chars"] = len(result["content"])
-        for key in ("repositories", "files", "items"):
-            if isinstance(result.get(key), list):
-                summary[key + "_count"] = len(result[key])
-    else:
-        summary["result_type"] = type(result).__name__
-    return summary
 
+    source = result if isinstance(result, dict) else {}
+    if isinstance(source.get("data"), dict):
+        nested = source["data"]
+        if "success" in source:
+            summary["success"] = _safe_value(source["success"], "success")
+        source = nested
+
+    for key in (
+        "success", "complete", "truncated", "segment_only", "offset", "next_offset",
+        "sha", "content_sha", "commit_sha", "head_sha", "head_commit_sha",
+        "path", "branch", "repository", "total_count", "chunks_read", "size",
+        "run_id", "run_number", "job_id", "workflow_id", "check_suite_id",
+        "status", "conclusion", "event", "name", "html_url", "url",
+    ):
+        if key in source and not _SENSITIVE_KEY.search(key):
+            summary[key] = _safe_value(source[key], key)
+
+    content = source.get("content")
+    if isinstance(content, str):
+        summary["content_chars"] = len(content)
+        excerpt_limit = 4600
+        if len(content) <= excerpt_limit:
+            excerpt = content
+            summary["content_truncated"] = False
+        else:
+            head_chars = 1400
+            tail_chars = excerpt_limit - head_chars
+            excerpt = (
+                content[:head_chars]
+                + "\n...[middle omitted; original content retained only by source]...\n"
+                + content[-tail_chars:]
+            )
+            summary["content_truncated"] = True
+        summary["content_excerpt"] = _safe_value(excerpt, "content")
+
+    for key in ("repositories", "files", "items", "jobs", "workflow_runs", "check_runs"):
+        if isinstance(source.get(key), list):
+            summary[key + "_count"] = len(source[key])
+    return summary
 
 def build_supervisor_review_messages(evidence: dict[str, Any], worker_response: str) -> list[dict[str, str]]:
     review_input = {
