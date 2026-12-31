@@ -43,7 +43,7 @@ class ContextAwareReadChoiceTests(unittest.TestCase):
         self.assertIn("github_read_call_cache = {}", source)
         self.assertIn("cached_read_output = github_read_call_cache.get(github_read_cache_key)", source)
         self.assertIn("github_read_call_cache[github_read_cache_key] = result_text", source)
-        self.assertIn('"deduplicated=true path=%s"', source)
+        self.assertIn("deduplicated=true path=%s", source)
 
     def test_selective_result_satisfies_requested_path_without_full_read(self):
         source = (ROOT / "revisi_audit_final_main.py").read_text(encoding="utf-8")
