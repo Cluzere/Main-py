@@ -24,6 +24,21 @@ class GitHubOrchestrationResilienceTests(unittest.TestCase):
         self.assertIn("retry_delay=1.2,", source)
         self.assertIn("max_attempts=3,", source)
 
+    def test_selective_reads_satisfy_requested_paths_without_forcing_full_read(self):
+        source = RUNTIME.read_text(encoding="utf-8")
+        self.assertIn(
+            "github_read_completed_paths | github_read_failed_paths | github_read_selected_paths",
+            source,
+        )
+        self.assertIn(
+            '"github_pending_calls": [mark_github_segment_promotion_for_resume(copy.deepcopy(github_call))],',
+            source,
+        )
+        self.assertIn(
+            '"github_pending_calls": [copy.deepcopy(github_call)],',
+            source,
+        )
+
     def test_merge_method_schema_matches_github_rest_enum(self):
         source = EXTENDED.read_text(encoding="utf-8")
         self.assertIn('"enum":["merge","squash","rebase"]', source)
