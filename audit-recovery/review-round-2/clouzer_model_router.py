@@ -4,10 +4,10 @@ from __future__ import annotations
 import re
 
 
-def build_model_candidates(primary: str, fallback: str = "") -> tuple[str, ...]:
-    """Return a stable, de-duplicated model order; primary is always tried first."""
+def build_model_candidates(primary: str, fallback: str = "", *additional: str) -> tuple[str, ...]:
+    """Return stable model order, de-duplicated; primary is always tried first."""
     candidates: list[str] = []
-    for raw in (primary, fallback):
+    for raw in (primary, fallback, *additional):
         model = str(raw or "").strip()
         if model and model not in candidates:
             candidates.append(model)
