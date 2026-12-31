@@ -43,6 +43,16 @@ from clouzer_progress import file_generation_timeout_values, github_tool_progres
 from clouzer_model_router import build_model_candidates, is_model_unavailable_error
 from clouzer_activity import ACTIVITY_TOOL_NAME, activity_tool_definition, activity_tool_output, normalize_activity_message
 from clouzer_github_finalization import synthesize_github_final_response
+from clouzer_ai_supervisor import (
+    configure_supervisor_channel,
+    get_supervisor_channel_owner,
+    start_supervisor_task,
+    record_supervisor_event,
+    finish_supervisor_worker_task,
+    load_supervisor_evidence,
+    summarize_supervisor_tool_result,
+    build_supervisor_review_messages,
+)
 from clouzer_github_continuation import (
     run_github_continuation_with_retry,
     should_inject_github_continuation_test_failure,
@@ -2863,6 +2873,18 @@ class AIResponseView(discord.ui.View):
                                 github_args = json.loads(github_call.get("arguments") or "{}")
                                 if not isinstance(github_args, dict):
                                     raise ValueError("Argumen GitHub harus berupa objek.")
+                                if supervisor_task_id:
+                                    await record_supervisor_event(
+                                        supervisor_task_id, "worker.tool.started",
+                                        {
+                                            "tool": github_call.get("name"),
+                                            "arguments": summarize_supervisor_tool_result(
+                                                github_call.get("name", ""), github_args, {}
+                                            ),
+                                            "round": github_round,
+                                            "call_id": call_id,
+                                        },
+                                    )
                                 await edit_turn_status_message(
                                     interaction.message, stage="regenerate_github_tool",
                                     content=github_tool_progress_text(github_call.get("name"), github_args),
@@ -7083,6 +7105,104 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
         # Kirim status segera sebelum menunggu lock; asyncio.Lock melayani waiter secara FIFO.
         _queue_status_started = _turn_loop.time()
         status_msg = status_message or await send_turn_status_message(target_channel, reply_to_message)
+
+        # Enable supervision once per channel. Only the activating user's turns are observed.
+        supervisor_task_id = None
+        _supervisor_command = str(clean_content or "").strip().lower()
+        _supervisor_permissions = getattr(user, "guild_permissions", None)
+        _supervisor_is_admin = bool(
+            str(getattr(user, "id", "")) == str(CREATOR_DISCORD_ID or "")
+            or (
+                guild is not None and _supervisor_permissions
+                and (
+                    getattr(_supervisor_permissions, "manage_channels", False)
+                    or getattr(_supervisor_permissions, "administrator", False)
+                )
+            )
+        )
+        if _supervisor_command in {"!supervise on", "!supervise off", "!supervise status"}:
+            _supervisor_owner_id = await get_supervisor_channel_owner(guild_id, channel_id)
+            if _supervisor_command == "!supervise status":
+                _supervisor_status = "AKTIF." if _supervisor_owner_id is not None else "NONAKTIF."
+                await status_msg.edit(content="🛡️ **CLOUZER AI Supervisor**\nStatus channel: " + _supervisor_status)
+                return
+            if not _supervisor_is_admin:
+                await status_msg.edit(content="⛔ Hanya pembuat bot atau admin dengan Manage Channels yang dapat mengatur AI Supervisor.")
+                return
+            if _supervisor_command == "!supervise on":
+                _supervisor_saved = await configure_supervisor_channel(guild_id, channel_id, int(user.id), True)
+                _supervisor_text = (
+                    "🛡️ **AI Supervisor AKTIF**\nPesan berikutnya dari akun pengaktif di channel ini akan dipantau otomatis. Gunakan !supervise off untuk menonaktifkan."
+                    if _supervisor_saved else
+                    "⚠️ AI Supervisor gagal diaktifkan karena penyimpanan konfigurasi tidak tersedia."
+                )
+            else:
+                _supervisor_saved = await configure_supervisor_channel(guild_id, channel_id, int(user.id), False)
+                _supervisor_text = (
+                    "🛡️ **AI Supervisor NONAKTIF** untuk channel ini."
+                    if _supervisor_saved else
+                    "⚠️ AI Supervisor gagal dinonaktifkan karena penyimpanan konfigurasi tidak tersedia."
+                )
+            await status_msg.edit(content=_supervisor_text)
+            return
+
+        _supervisor_owner_id = await get_supervisor_channel_owner(guild_id, channel_id)
+        if _supervisor_owner_id is not None and int(_supervisor_owner_id) == int(user.id):
+            supervisor_task_id = await start_supervisor_task(guild_id, channel_id, int(user.id), clean_content)
+            if supervisor_task_id:
+                await record_supervisor_event(
+                    supervisor_task_id, "worker.turn.started",
+                    {"goal": clean_content[:4000], "mode": "pending"},
+                )
+
+        async def _publish_supervisor_review(worker_status: str, worker_response: str):
+            if not supervisor_task_id:
+                return
+            try:
+                await finish_supervisor_worker_task(supervisor_task_id, worker_status, str(worker_response or ""))
+                _supervisor_evidence = await load_supervisor_evidence(supervisor_task_id)
+                _supervisor_status_msg = await target_channel.send(
+                    "🛡️ **AI Supervisor** · memverifikasi bukti eksekusi CLOUZER..."
+                )
+                try:
+                    _supervisor_review_text, _supervisor_review_calls = await self.run_responses_ai(
+                        build_supervisor_review_messages(_supervisor_evidence, str(worker_response or "")),
+                        _supervisor_status_msg,
+                        mode="fast",
+                        allow_tools=False,
+                        allow_image_tool=False,
+                    )
+                    if _supervisor_review_calls:
+                        logging.warning(
+                            "[AI-SUPERVISOR] unexpected_tool_calls task_id=%s count=%d",
+                            supervisor_task_id, len(_supervisor_review_calls),
+                        )
+                    _supervisor_review_text = str(_supervisor_review_text or "").strip()
+                    if not _supervisor_review_text:
+                        _supervisor_review_text = (
+                            "STATUS: UNVERIFIED\nBUKTI: Hasil evaluasi kosong.\n"
+                            "BELUM TERBUKTI: Keberhasilan worker belum dapat disahkan.\n"
+                            "NEXT ACTION: Periksa event store dan jalankan review ulang."
+                        )
+                    await record_supervisor_event(
+                        supervisor_task_id, "supervisor.review.completed",
+                        {"review": _supervisor_review_text[:3500]},
+                    )
+                    await _supervisor_status_msg.edit(
+                        content=("🛡️ **AI SUPERVISOR — HASIL PENGAWASAN**\n\n" + _supervisor_review_text)[:1950]
+                    )
+                except Exception as _supervisor_review_exc:
+                    logging.exception("[AI-SUPERVISOR] independent review failed task_id=%s", supervisor_task_id)
+                    await _supervisor_status_msg.edit(
+                        content=(
+                            "🛡️ **AI SUPERVISOR — UNVERIFIED**\nPemeriksaan independen gagal: "
+                            + safe_exc_text(_supervisor_review_exc)[:700]
+                            + "\nTidak ada klaim PASS."
+                        )[:1950]
+                    )
+            except Exception:
+                logging.exception("[AI-SUPERVISOR] event finalization failed task_id=%s", supervisor_task_id)
+
         _turn_diag["queue_status_send_seconds"] = _turn_loop.time() - _queue_status_started
         _queue_wait_started = _turn_loop.time()
         async with self.guild_lock(
@@ -7727,6 +7847,17 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 )
                                 cached_read_output = github_read_call_cache.get(github_read_cache_key)
                                 if cached_read_output is not None and call_id:
+                                    if supervisor_task_id:
+                                        await record_supervisor_event(
+                                            supervisor_task_id, "worker.tool.cache_reused",
+                                            {
+                                                "tool": github_call.get("name"),
+                                                "arguments": summarize_supervisor_tool_result(
+                                                    github_call.get("name", ""), progress_args, {}
+                                                ),
+                                                "round": github_round,
+                                            },
+                                        )
                                     round_outputs.extend([
                                         github_call,
                                         {"type": "function_call_output", "call_id": call_id, "output": cached_read_output},
@@ -8015,6 +8146,13 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                         github_read_incomplete = False
                                     else:
                                         github_read_incomplete = True
+                                if supervisor_task_id:
+                                    await record_supervisor_event(
+                                        supervisor_task_id, "worker.tool.succeeded",
+                                        summarize_supervisor_tool_result(
+                                            github_call.get("name", ""), github_args, result
+                                        ),
+                                    )
                                 result_text = json.dumps(
                                     {"success": True, "data": result}, ensure_ascii=False
                                 )
@@ -8032,6 +8170,15 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     time.monotonic() - github_tool_started,
                                 )
                             except Exception as plugin_exc:
+                                if supervisor_task_id:
+                                    await record_supervisor_event(
+                                        supervisor_task_id, "worker.tool.failed",
+                                        {
+                                            "tool": github_call.get("name"),
+                                            "error_type": type(plugin_exc).__name__,
+                                            "error": safe_exc_text(plugin_exc)[:600],
+                                        },
+                                    )
                                 context_budget_deferred = isinstance(plugin_exc, GitHubReadContextBudgetExceeded)
                                 github_error_text = safe_exc_text(plugin_exc)
                                 logging.warning(
@@ -8794,9 +8941,30 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             action_badge = "🖌️ *Sedang mengedit gambar...*" if is_edit else "🎨 *Sedang membuat gambar...*"
                             await status_msg.edit(content=action_badge)
 
+                            if supervisor_task_id:
+                                await record_supervisor_event(
+                                    supervisor_task_id, "worker.tool.started",
+                                    {
+                                        "tool": "generate_or_edit_image",
+                                        "operation": "edit" if wants_edit else "generate",
+                                        "prompt_chars": len(img_prompt),
+                                        "has_source_image": bool(source_imgs),
+                                    },
+                                )
                             img_bytes, out_filename, out_mime, engine_used = await self.generate_or_edit_image(
                                 img_prompt, source_images=source_imgs, aspect_ratio=req_ratio
                             )
+                            if supervisor_task_id:
+                                await record_supervisor_event(
+                                    supervisor_task_id, "worker.tool.succeeded",
+                                    {
+                                        "tool": "generate_or_edit_image",
+                                        "operation": "edit" if is_edit else "generate",
+                                        "engine": engine_used,
+                                        "filename": out_filename,
+                                        "output_bytes": len(img_bytes),
+                                    },
+                                )
 
                             continuation_items: list[dict] = []
                             p_call_id = primary_call.get("call_id")
@@ -8882,8 +9050,21 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             await status_msg.edit(content=first_caption, embed=embed, attachments=[file])
                             for extra_chunk in caption_chunks[1:]:
                                 await target_channel.send(extra_chunk)
+                            await _publish_supervisor_review(
+                                "worker_completed",
+                                combined_text or "Image generation/edit completed and attached to Discord.",
+                            )
                             return
                         except Exception as img_exc:
+                            if supervisor_task_id:
+                                await record_supervisor_event(
+                                    supervisor_task_id, "worker.tool.failed",
+                                    {
+                                        "tool": "generate_or_edit_image",
+                                        "error_type": type(img_exc).__name__,
+                                        "error": safe_exc_text(img_exc)[:600],
+                                    },
+                                )
                             if unresolved_img_calls:
                                 fail_items = build_failure_tool_continuation(
                                     unresolved_img_calls,
@@ -9020,6 +9201,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     _turn_diag.get("discord_delivery_seconds", 0.0),
                     _turn_diag["total_seconds"],
                 )
+                await _publish_supervisor_review("worker_completed", reply_text)
             except Exception as e:
                 logging.exception(
                     "[TURN-EXCEPTION] message_id=%s mode=%s request_id=%s stage=message_pipeline",
@@ -9167,6 +9349,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                     _turn_diag["total_seconds"],
                     type(e).__name__,
                 )
+                await _publish_supervisor_review("worker_failed", err_msg)
 
 
 bot = ClouzerBot()
