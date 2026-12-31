@@ -21,6 +21,8 @@ _DEFAULT_DB = Path(
     or (Path(__file__).resolve().parent / "clouzer_supervisor.sqlite3")
 )
 _MAX_EVENTS_PER_TASK = 160
+_MAX_TASKS_RETAINED = 500
+_TASK_RETENTION_SECONDS = 30 * 86400
 _MAX_PAYLOAD_CHARS = 12_000
 _SENSITIVE_KEY = re.compile(
     r"(?:token|secret|password|authorization|private.?key|api.?key|cookie|credential)",
@@ -178,6 +180,24 @@ def _start_task(guild_id: int, channel_id: int, owner_id: int, goal: str, db_pat
              "worker_running", now, now),
         )
         conn.commit()
+        # Keep the local event store bounded across restarts and long-running use.
+        cutoff = now - _TASK_RETENTION_SECONDS
+        stale_ids = [
+            row["task_id"] for row in conn.execute(
+                "SELECT task_id FROM supervisor_tasks WHERE started_at < ?", (cutoff,)
+            ).fetchall()
+        ]
+        overflow_ids = [
+            row["task_id"] for row in conn.execute(
+                "SELECT task_id FROM supervisor_tasks ORDER BY started_at DESC LIMIT -1 OFFSET ?",
+                (_MAX_TASKS_RETAINED,),
+            ).fetchall()
+        ]
+        expired_ids = list(dict.fromkeys(stale_ids + overflow_ids))
+        if expired_ids:
+            conn.executemany("DELETE FROM supervisor_events WHERE task_id=?", [(item,) for item in expired_ids])
+            conn.executemany("DELETE FROM supervisor_tasks WHERE task_id=?", [(item,) for item in expired_ids])
+            conn.commit()
     finally:
         conn.close()
     _record_event(task_id, "supervisor.task.started", {"goal": goal}, db_path)
@@ -205,6 +225,11 @@ def _record_event(task_id: str, event_type: str, payload: Any, db_path=None) -> 
             "INSERT INTO supervisor_events(task_id,seq,event_type,created_at,payload_json) VALUES (?,?,?,?,?)",
             (str(task_id), seq, str(event_type)[:100], time.time(), _json_payload(payload)),
         )
+        if seq > _MAX_EVENTS_PER_TASK:
+            conn.execute(
+                "DELETE FROM supervisor_events WHERE task_id=? AND seq<=?",
+                (str(task_id), seq - _MAX_EVENTS_PER_TASK),
+            )
         conn.execute(
             "UPDATE supervisor_tasks SET updated_at=? WHERE task_id=?",
             (time.time(), str(task_id)),
