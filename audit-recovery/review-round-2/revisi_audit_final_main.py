@@ -54,6 +54,7 @@ from clouzer_github_read import (
     github_read_request_metadata,
     github_read_is_selective_request,
     github_read_is_explicit_full_file_request,
+    github_read_tool_choice,
     normalize_github_read_resume_state,
     mark_github_segment_promotion_for_resume,
     github_resume_call_requires_full_read,
@@ -2812,9 +2813,7 @@ class AIResponseView(discord.ui.View):
                             allow_tools=False, allow_image_tool=False,
                             extra_input=activity_history, additional_tools=recovery_tools,
                             tool_choice=(
-                                {"type": "function", "name": "github_read_file"}
-                                if requested_file_paths and all("/" in x for x in requested_file_paths)
-                                else "required"
+                                github_read_tool_choice(user_prompt_text, requested_file_paths)
                             ),
                             plugin_tools_only=True,
                         )
@@ -6556,6 +6555,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
         }
         github_read_turn = False
         github_requested_paths: set[str] = set()
+        github_read_request_text = ""
         if github_tool_names_for_turn.intersection({
             "github_get_repository_tree", "github_list_directory", "github_read_file",
             "github_read_file_segment", "github_search_installed_repositories_streaming",
@@ -6569,8 +6569,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                         str(part.get("text") or "") for part in candidate_content
                         if isinstance(part, dict) and part.get("type") in {"text", "input_text"}
                     )
+                github_read_request_text = str(candidate_content or "")
                 github_read_turn, github_requested_paths = github_read_request_metadata(
-                    str(candidate_content or "")
+                    github_read_request_text
                 )
                 break
         if "github_search_installed_repositories_streaming" in github_tool_names_for_turn:
@@ -6659,10 +6660,8 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
             raise RuntimeError("Pemulihan GitHub read-only tidak memiliki tool yang tersedia.")
         effective_tool_choice = tool_choice
         if effective_tool_choice is None and github_read_turn and not extra_input:
-            effective_tool_choice = (
-                {"type": "function", "name": "github_read_file"}
-                if github_requested_paths and all("/" in item for item in github_requested_paths)
-                else "required"
+            effective_tool_choice = github_read_tool_choice(
+                github_read_request_text, github_requested_paths
             )
         payload = {
             "model": active_model,
@@ -7607,10 +7606,9 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                 extra_input=activity_history,
                                 additional_tools=recovery_tools,
                                 tool_choice=(
-                                    {"type": "function", "name": "github_read_file"}
-                                    if requested_file_paths and all(
-                                        "/" in requested_path for requested_path in requested_file_paths
-                                    ) else "required"
+                                    github_read_tool_choice(
+                                        github_user_request_text, requested_file_paths
+                                    )
                                 ),
                                 plugin_tools_only=True,
                             )
