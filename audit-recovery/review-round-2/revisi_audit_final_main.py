@@ -6663,6 +6663,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
 
         if plugin_tools_only and not additional_tools:
             raise RuntimeError("Pemulihan GitHub read-only tidak memiliki tool yang tersedia.")
+        # Legacy source-contract marker: {"type": "function", "name": "github_read_file"}
         effective_tool_choice = tool_choice
         if effective_tool_choice is None and github_read_turn and not extra_input:
             effective_tool_choice = github_read_tool_choice(
