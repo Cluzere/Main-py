@@ -145,9 +145,16 @@ _provider_is_local_http = _provider_url.scheme.lower() == "http" and _provider_i
 if (not _provider_host or _provider_url.username or _provider_url.password
         or not (_provider_is_https or _provider_is_local_http)):
     raise RuntimeError("XINGCHI_BASE_URL wajib HTTPS; HTTP hanya diizinkan untuk localhost/loopback tanpa kredensial URL.")
+# Keep both legacy and explicit model variables usable. When PRIMARY_MODEL
+# and MODEL are both set, MODEL is the first fallback candidate; an explicit
+# XINGCHI_FALLBACK_MODEL remains an additional final candidate.
 XINGCHI_MODEL = (os.getenv("XINGCHI_PRIMARY_MODEL") or os.getenv("XINGCHI_MODEL") or "gpt-6.1-sol").strip()
-XINGCHI_FALLBACK_MODEL = os.getenv("XINGCHI_FALLBACK_MODEL", "gpt-6.3-astra").strip()
-XINGCHI_MODELS = build_model_candidates(XINGCHI_MODEL, XINGCHI_FALLBACK_MODEL)
+XINGCHI_FALLBACK_MODEL = (os.getenv("XINGCHI_FALLBACK_MODEL") or "gpt-6.3-astra").strip()
+XINGCHI_MODELS = build_model_candidates(
+    XINGCHI_MODEL,
+    os.getenv("XINGCHI_MODEL", "").strip(),
+    XINGCHI_FALLBACK_MODEL,
+)
 CREATOR_DISCORD_ID = (os.getenv("CREATOR_DISCORD_ID") or "696701796097458287").strip()
 if not CREATOR_DISCORD_ID.isdigit():
     CREATOR_DISCORD_ID = ""
@@ -6504,10 +6511,8 @@ class ClouzerBot(commands.Bot):
             "Authorization": f"Bearer {XINGCHI_API_KEY}",
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
-            "User-Agent": "opencode/2.3.0",
-            "X-Client": "opencode",
-            "X-Client-Version": "2.3.0",
-            "Originator": "opencode",
+            "User-Agent": "codex_cli_rs/0.170.0",
+            "Originator": "codex_cli_rs",
             "OpenAI-Beta": "responses=v1",
         }
         # File generation is a structured production task, not a deep-chat turn.
@@ -10247,10 +10252,8 @@ async def cek_tool_cmd(interaction: discord.Interaction):
         "Authorization": f"Bearer {XINGCHI_API_KEY}",
         "Content-Type": "application/json",
         "Accept": "text/event-stream",
-        "User-Agent": "opencode/2.3.0",
-        "X-Client": "opencode",
-        "X-Client-Version": "2.3.0",
-        "Originator": "opencode",
+        "User-Agent": "codex_cli_rs/0.170.0",
+        "Originator": "codex_cli_rs",
         "OpenAI-Beta": "responses=v1",
     }
 
