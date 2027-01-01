@@ -8322,7 +8322,7 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                                     tool_choice=(
                                         github_read_tool_choice(
                                             github_user_request_text,
-                                            requested_file_paths or github_requested_paths,
+                                            requested_file_paths,
                                         )
                                         if force_content_read else None
                                     ),
