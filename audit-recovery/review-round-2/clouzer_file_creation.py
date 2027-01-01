@@ -110,6 +110,30 @@ def detect_requested_file_format(prompt: str) -> str | None:
     if not value:
         return None
     low = value.lower()
+
+    # GitHub/repository writes are remote tool operations, not requests for the
+    # local Discord attachment generator. This guard runs before clause parsing:
+    # otherwise "buat file Markdown lewat GitHub API. Jangan buat file lokal"
+    # is split into a positive Markdown clause and a separate prohibition.
+    remote_file_operation = re.search(
+        r"\\b(?:buat|membuat|buatkan|bikinkan|bikin|create|generate|menyusun|simpan)\\b"
+        r"[^.!?;\\n]{0,180}\\b(?:file|dokumen|berkas)\\b"
+        r"[^.!?;\\n]{0,180}\\b(?:github(?:\\s*(?:api(?:/tools?)?|tools?))?|repository|repo|branch)\\b",
+        low,
+    )
+    if remote_file_operation:
+        return None
+
+    local_output_prohibition = re.search(
+        r"\\b(?:jangan|jgn|dilarang|hindari|do not|don't|must not|never)\\b"
+        r"[^.!?;\\n]{0,140}\\b(?:buat|membuat|bikin|generate|create|menghasilkan|unggah|upload|kirim)\\b"
+        r"[^.!?;\\n]{0,100}\\b(?:file|dokumen|berkas|lampiran|attachment)\\b"
+        r"[^.!?;\\n]{0,60}\\b(?:lokal|discord|lampiran|attachment)\\b",
+        low,
+    )
+    if local_output_prohibition:
+        return None
+
     starts_as_question = bool(re.match(
         r"^\s*(?:apakah|bisakah|dapatkah|mampukah|sudahkah|udahkah)\b", low
     ))
