@@ -117,8 +117,8 @@ def detect_requested_file_format(prompt: str) -> str | None:
     # is split into a positive Markdown clause and a separate prohibition.
     remote_file_operation = re.search(
         r"\b(?:buat|membuat|buatkan|bikinkan|bikin|create|generate|menyusun|simpan)\b"
-        r"[^.!?;\n]{0,180}\b(?:file|dokumen|berkas)\b"
-        r"[^.!?;\n]{0,180}\b(?:github(?:\s*(?:api(?:/tools?)?|tools?))?|repository|repo|branch)\b",
+        r"[^!?;\n]{0,180}\b(?:file|dokumen|berkas)\b"
+        r"[^!?;\n]{0,180}\b(?:github(?:\s*(?:api(?:/tools?)?|tools?))?|repository|repo|branch)\b",
         low,
     )
     if remote_file_operation:
