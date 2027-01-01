@@ -116,19 +116,19 @@ def detect_requested_file_format(prompt: str) -> str | None:
     # otherwise "buat file Markdown lewat GitHub API. Jangan buat file lokal"
     # is split into a positive Markdown clause and a separate prohibition.
     remote_file_operation = re.search(
-        r"\\b(?:buat|membuat|buatkan|bikinkan|bikin|create|generate|menyusun|simpan)\\b"
-        r"[^.!?;\\n]{0,180}\\b(?:file|dokumen|berkas)\\b"
-        r"[^.!?;\\n]{0,180}\\b(?:github(?:\\s*(?:api(?:/tools?)?|tools?))?|repository|repo|branch)\\b",
+        r"\b(?:buat|membuat|buatkan|bikinkan|bikin|create|generate|menyusun|simpan)\b"
+        r"[^.!?;\n]{0,180}\b(?:file|dokumen|berkas)\b"
+        r"[^.!?;\n]{0,180}\b(?:github(?:\s*(?:api(?:/tools?)?|tools?))?|repository|repo|branch)\b",
         low,
     )
     if remote_file_operation:
         return None
 
     local_output_prohibition = re.search(
-        r"\\b(?:jangan|jgn|dilarang|hindari|do not|don't|must not|never)\\b"
-        r"[^.!?;\\n]{0,140}\\b(?:buat|membuat|bikin|generate|create|menghasilkan|unggah|upload|kirim)\\b"
-        r"[^.!?;\\n]{0,100}\\b(?:file|dokumen|berkas|lampiran|attachment)\\b"
-        r"[^.!?;\\n]{0,60}\\b(?:lokal|discord|lampiran|attachment)\\b",
+        r"\b(?:jangan|jgn|dilarang|hindari|do not|don't|must not|never)\b"
+        r"[^.!?;\n]{0,140}\b(?:buat|membuat|bikin|generate|create|menghasilkan|unggah|upload|kirim)\b"
+        r"[^.!?;\n]{0,100}\b(?:file|dokumen|berkas|lampiran|attachment)\b"
+        r"[^.!?;\n]{0,60}\b(?:lokal|discord|lampiran|attachment)\b",
         low,
     )
     if local_output_prohibition:
