@@ -2862,6 +2862,12 @@ class AIResponseView(discord.ui.View):
                         os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE"),
                         str(original_messages),
                     )
+                    logging.warning(
+                        "[GITHUB-READ-ORCHESTRATION] regenerate_fault_injection_gate env_enabled=%s marker_present=%s armed=%s",
+                        str(os.getenv("CLOUZER_TEST_GITHUB_CONTINUATION_FAIL_ONCE") or "").strip() == "1",
+                        "[CLOUZER-CONTINUATION-FAIL-ONCE-TEST]" in str(original_messages),
+                        github_continuation_test_fail_pending,
+                    )
                     while (pending_github_calls and github_round < MAX_GITHUB_ORCHESTRATION_ROUNDS
                            and github_total_calls < MAX_GITHUB_ORCHESTRATION_CALLS):
                         github_round += 1
