@@ -44,6 +44,14 @@ class GitHubOrchestrationResilienceTests(unittest.TestCase):
             promoted_checkpoint,
         )
 
+    def test_continuation_uses_paths_from_current_orchestration_scope(self):
+        source = RUNTIME.read_text(encoding="utf-8")
+        continuation_start = source.index("plugin_follow_text, next_calls = await run_github_continuation_with_retry(")
+        continuation_end = source.index("on_retry=_on_github_continuation_retry", continuation_start)
+        continuation = source[continuation_start:continuation_end]
+        self.assertIn("requested_file_paths,", continuation)
+        self.assertNotIn("github_requested_paths", continuation)
+
     def test_merge_method_schema_matches_github_rest_enum(self):
         source = EXTENDED.read_text(encoding="utf-8")
         self.assertIn('"enum":["merge","squash","rebase"]', source)
