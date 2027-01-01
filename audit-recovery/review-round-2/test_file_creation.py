@@ -186,6 +186,26 @@ Jangan mengklaim berhasil jika file belum benar-benar dibuat dan dikirim."""
             with self.subTest(prompt=prompt):
                 self.assertIsNotNone(detect_requested_file_format(prompt))
 
+    def test_remote_github_file_operations_never_use_local_attachment_generator(self):
+        prompts = (
+            "Buat satu file Markdown kecil langsung melalui GitHub API/tools. Jangan membuat file lokal atau attachment Discord.",
+            "Buat file README.md di repository Cluzere/Main-py melalui GitHub tools.",
+            "Create a Markdown file in the GitHub repository using the GitHub API.",
+        )
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(detect_requested_file_format(prompt))
+
+    def test_explicit_local_file_request_still_uses_local_generator(self):
+        self.assertEqual(
+            detect_requested_file_format("Buat file Markdown lokal bernama catatan.md"),
+            "md",
+        )
+
+    def test_explicit_local_output_prohibition_cancels_generation(self):
+        prompt = "Buat file Markdown kecil. Jangan membuat file lokal atau attachment Discord."
+        self.assertIsNone(detect_requested_file_format(prompt))
+
     def test_positive_generation_after_negative_clause_is_still_detected(self):
         prompts = {
             "Jangan buat dokumen Markdown, tapi buat laporan PDF": "pdf",
