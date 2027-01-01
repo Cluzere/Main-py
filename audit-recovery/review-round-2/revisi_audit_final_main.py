@@ -8372,15 +8372,27 @@ PROTOKOL FULL THINKING — WAJIB UNTUK MODE MENDALAM:
                             function_calls = [
                                 fc for fc in next_calls if fc.get("name") not in github_tool_names
                             ]
-                        except Exception:
+                        except Exception as continuation_exc:
+                            continuation_error = safe_exc_text(continuation_exc, limit=500)
                             logging.exception(
-                                "[PLUGIN] GitHub multi-step continuation failed user_id=%s round=%d",
-                                user.id, github_round,
+                                "[PLUGIN] GitHub multi-step continuation failed user_id=%s round=%d "
+                                "error_type=%s error=%s history_items=%d completed_files=%d",
+                                user.id, github_round, type(continuation_exc).__name__,
+                                continuation_error, len(github_history),
+                                len(github_read_completed_paths),
                             )
-                            github_last_error = "continuation_failed"
+                            # Keep the real, redacted failure class/message instead of collapsing
+                            # every provider, timeout, protocol, and local error into one label.
+                            # Tool outputs already appended to github_history remain checkpointable;
+                            # do not replay completed GitHub operations here.
+                            github_last_error = "continuation_failed: " + continuation_error
                             pending_github_calls = []
                             if not reply_text:
-                                reply_text = "⚠️ GitHub berhasil menjalankan sebagian langkah, tetapi kelanjutan pembacaan gagal."
+                                reply_text = (
+                                    "⚠️ GitHub berhasil menjalankan sebagian langkah, tetapi kelanjutan "
+                                    "gagal setelah retry. Hasil tool yang sudah sukses dipertahankan. "
+                                    "Detail: `" + continuation_error + "`."
+                                )
                             break
                     if pending_github_calls:
                         logging.error(
