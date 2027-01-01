@@ -24,6 +24,12 @@ class GitHubOrchestrationResilienceTests(unittest.TestCase):
         self.assertIn("retry_delay=1.2,", source)
         self.assertIn("max_attempts=3,", source)
 
+    def test_fault_injection_gate_is_logged_in_chat_and_regenerate_paths(self):
+        source = RUNTIME.read_text(encoding="utf-8")
+        self.assertIn("fault_injection_gate env_enabled=%s marker_present=%s armed=%s", source)
+        self.assertIn("regenerate_fault_injection_gate env_enabled=%s marker_present=%s armed=%s", source)
+        self.assertIn("injected_test_failure=continuation_once", source)
+
     def test_selective_reads_satisfy_requested_paths_without_forcing_full_read(self):
         source = RUNTIME.read_text(encoding="utf-8")
         self.assertIn(
