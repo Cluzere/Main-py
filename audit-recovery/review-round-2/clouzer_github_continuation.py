@@ -36,7 +36,8 @@ async def run_github_continuation_with_retry(
             if on_retry is not None:
                 await on_retry(exc, attempt)
             if retry_delay:
-                await sleep(retry_delay)
+                # Back off progressively to avoid hammering a provider during a short outage.
+                await sleep(retry_delay * attempt)
 
     raise RuntimeError("unreachable continuation retry state")
 
